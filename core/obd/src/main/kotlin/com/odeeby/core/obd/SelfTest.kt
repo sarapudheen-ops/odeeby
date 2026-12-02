@@ -168,11 +168,19 @@ class AdapterSelfTest(
             // Raw CAN presets have no ISO-TP layer, so the probe is a single
             // read-only UDS request sent as a raw frame. We never start a
             // monitor: ATMA/STM are blocked in the app (section 3).
-            BusFamily.CAN_11BIT, BusFamily.CAN_29BIT, BusFamily.MS_CAN,
-            BusFamily.SW_CAN, BusFamily.USER_CAN -> "uds-read" to "22F190"
+            BusFamily.CAN_11BIT,
+            BusFamily.CAN_29BIT,
+            BusFamily.MS_CAN,
+            BusFamily.SW_CAN,
+            BusFamily.USER_CAN,
+            -> "uds-read" to "22F190"
             BusFamily.J1939 -> "j1939-pgn" to "00FECA"
-            BusFamily.ISO_9141_2, BusFamily.KWP2000 -> "kwp-read" to "3E00"
-            BusFamily.J1850_PWM, BusFamily.J1850_VPW -> "obd-mode01" to "0100"
+            BusFamily.ISO_9141_2,
+            BusFamily.KWP2000,
+            -> "kwp-read" to "3E00"
+            BusFamily.J1850_PWM,
+            BusFamily.J1850_VPW,
+            -> "obd-mode01" to "0100"
             BusFamily.UNKNOWN -> "obd-mode01" to "0100"
         }
         val r = session.sendRaw(request)

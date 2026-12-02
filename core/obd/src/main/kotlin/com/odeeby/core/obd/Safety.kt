@@ -49,9 +49,7 @@ object CommandBlocklist {
     )
 
     /** Substrings that are never allowed through the terminal. */
-    private val fragments = listOf(
-        "ATPP ", "ATBR", "STSL", "STWBR", "VTFACT", "VTBOOT",
-    )
+    private val fragments = listOf("ATPP ", "ATBR", "STSL", "STWBR", "VTFACT", "VTBOOT")
 
     /**
      * Read-only command prefixes that are always allowed through the
