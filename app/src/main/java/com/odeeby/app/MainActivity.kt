@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.odeeby.app.ui.adapter.AdapterActions
 import com.odeeby.app.ui.adapter.AdapterScreen
 import com.odeeby.app.ui.adapter.AdapterViewModel
 import com.odeeby.app.ui.adapter.SelfTestScreen
@@ -91,14 +92,16 @@ private fun OdeebyApp(viewModel: AdapterViewModel = viewModel()) {
                 busy = ui.busy,
                 problem = ui.problem,
                 bluetoothReady = ui.bluetoothReady,
-                onRefresh = viewModel::refresh,
-                onScan = viewModel::scan,
-                onConnect = viewModel::connect,
-                onDisconnect = viewModel::disconnect,
-                onSelfTest = {
-                    screen = Screen.SELF_TEST
-                    viewModel.runSelfTest()
-                },
+                actions = AdapterActions(
+                    onRefresh = viewModel::refresh,
+                    onScan = viewModel::scan,
+                    onConnect = viewModel::connect,
+                    onDisconnect = viewModel::disconnect,
+                    onSelfTest = {
+                        screen = Screen.SELF_TEST
+                        viewModel.runSelfTest()
+                    },
+                ),
                 modifier = modifier,
             )
             Screen.SELF_TEST -> SelfTestScreen(

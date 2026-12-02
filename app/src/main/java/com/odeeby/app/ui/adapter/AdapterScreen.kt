@@ -30,6 +30,15 @@ import com.odeeby.core.obd.AdapterState
 import com.odeeby.core.obd.LinkState
 import com.odeeby.core.obd.Transport
 
+/** Everything the adapter screen can ask the app to do. */
+data class AdapterActions(
+    val onRefresh: () -> Unit,
+    val onScan: () -> Unit,
+    val onConnect: (AdapterCandidate) -> Unit,
+    val onDisconnect: () -> Unit,
+    val onSelfTest: () -> Unit,
+)
+
 /**
  * Adapter connection screen, in plain garage language.
  *
@@ -44,11 +53,7 @@ fun AdapterScreen(
     busy: Boolean,
     problem: String?,
     bluetoothReady: Boolean,
-    onRefresh: () -> Unit,
-    onScan: () -> Unit,
-    onConnect: (AdapterCandidate) -> Unit,
-    onDisconnect: () -> Unit,
-    onSelfTest: () -> Unit,
+    actions: AdapterActions,
     modifier: Modifier = Modifier,
 ) {
     LazyColumn(
@@ -61,9 +66,9 @@ fun AdapterScreen(
                 state = state,
                 busy = busy,
                 bluetoothReady = bluetoothReady,
-                onDisconnect = onDisconnect,
-                onRefresh = onRefresh,
-                onScan = onScan,
+                onDisconnect = actions.onDisconnect,
+                onRefresh = actions.onRefresh,
+                onScan = actions.onScan,
             )
         }
         if (problem != null) {
@@ -101,12 +106,12 @@ fun AdapterScreen(
             CandidateRow(
                 candidate = candidate,
                 enabled = !busy && state.link != LinkState.CONNECTING,
-                onConnect = { onConnect(candidate) },
+                onConnect = { actions.onConnect(candidate) },
             )
         }
         if (state.capabilities != null) {
             item {
-                CapabilityCard(state = state, onSelfTest = onSelfTest)
+                CapabilityCard(state = state, onSelfTest = actions.onSelfTest)
             }
         }
     }
