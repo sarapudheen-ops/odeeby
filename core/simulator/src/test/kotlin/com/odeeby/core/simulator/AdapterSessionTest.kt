@@ -106,8 +106,12 @@ class AdapterSessionTest {
         assertTrue(denied is GateDecision.Denied)
 
         // Nothing may reach the bus while the session is still read-only.
-        assertTrue(fake.busWrites.none { it.contains("2EF190") })
-        assertFalse(ecu.writesReceived.any { it.contentEquals(request) })
+        // A framed ISO-TP request is sent as a length-prefixed single frame,
+        // so look for the payload anywhere in what the fake recorded.
+        val leaked = fake.busWrites.filter { it.contains("2EF190") || it.contains("2EF1") }
+        assertTrue("read-only session leaked a write: $leaked", leaked.isEmpty())
+        val delivered = ecu.writesReceived.filter { it.contentEquals(request) }
+        assertTrue("the ECU received a write without a grant: ${delivered.size}", delivered.isEmpty())
 
         // The same request with expert mode and fresh preconditions is allowed,
         // which proves the refusal above came from the grant, not bad routing.

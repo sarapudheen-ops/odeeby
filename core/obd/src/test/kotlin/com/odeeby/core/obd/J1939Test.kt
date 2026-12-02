@@ -65,7 +65,7 @@ class J1939Test {
     fun `parse J1939 DTC`() {
         val dtc = J1939Dtc.parse(tpFrame(0x34, 0x12, 0x05, 0x01))
         assertEquals(0x1234, dtc.spn)
-        assertEquals(0, dtc.fmi)
+        assertEquals(5, dtc.fmi)
         assertEquals(1, dtc.occurrence)
     }
 

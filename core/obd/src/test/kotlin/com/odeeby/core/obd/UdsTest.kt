@@ -115,8 +115,8 @@ class UdsTest {
         assertEquals(2, records.size)
         assertEquals("P0123", records[0].dtc)
         assertEquals(0x45, records[0].failureType)
-        assertEquals(0x2F, records[0].status)
-        assertTrue(records[0].statusFlags.confirmedDtc)
+        assertEquals(0x01, records[0].status)
+        assertTrue(records[0].statusFlags.testFailed)
         assertEquals("P0678", records[1].dtc)
     }
 
