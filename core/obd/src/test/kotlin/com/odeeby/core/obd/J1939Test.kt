@@ -10,6 +10,8 @@ import org.junit.Test
 
 class J1939Test {
 
+    private fun tpFrame(vararg bytes: Int): ByteArray = ByteArray(bytes.size) { bytes[it].toByte() }
+
     @Test
     fun `parse 29-bit id with PDU1 destination`() {
         // Priority 6, PGN 0xEA11 (request to 0x11), source 0x00.
@@ -42,11 +44,11 @@ class J1939Test {
     @Test
     fun `parse DM1 message`() {
         val data = byteArrayOf(
-            0x01, // lamps: MIL on
+            // Lamps: MIL on.
+            0x01,
             0x00,
             0x00, 0x00, 0x00, 0x00,
-            0x34, 0x12, 0x05, 0x01,
-        )
+            0x34, 0x12, 0x05, 0x01)
         val dm1 = J1939Dm1.parse(data)
         assertTrue(dm1.malfunctionIndicatorLamp)
         assertFalse(dm1.redStopLamp)
@@ -74,11 +76,8 @@ class J1939Test {
 
     @Test
     fun `parse BAM`() {
-        val tp = J1939TpCodec.parse(
-            byteArrayOf(
-                0x20, 0x14, 0x00, 0x05, 0xFF.toByte(), 0xCA.toByte(), 0xFE.toByte(), 0x00,
-            ),
-        )
+        val frame = tpFrame(0x20, 0x14, 0x00, 0x05, 0xFF, 0xCA, 0xFE, 0x00)
+        val tp = J1939TpCodec.parse(frame)
         assertTrue(tp is J1939Tp.Bam)
         val bam = tp as J1939Tp.Bam
         assertEquals(20, bam.messageSize)
@@ -88,11 +87,8 @@ class J1939Test {
 
     @Test
     fun `parse RTS`() {
-        val tp = J1939TpCodec.parse(
-            byteArrayOf(
-                0x10, 0x20, 0x00, 0x08, 0x04, 0xCB.toByte(), 0xFE.toByte(), 0x00,
-            ),
-        )
+        val frame = tpFrame(0x10, 0x20, 0x00, 0x08, 0x04, 0xCB, 0xFE, 0x00)
+        val tp = J1939TpCodec.parse(frame)
         assertTrue(tp is J1939Tp.RequestToSend)
         val rts = tp as J1939Tp.RequestToSend
         assertEquals(32, rts.messageSize)
@@ -103,11 +99,8 @@ class J1939Test {
 
     @Test
     fun `parse CTS`() {
-        val tp = J1939TpCodec.parse(
-            byteArrayOf(
-                0x11, 0x02, 0x03, 0xFF.toByte(), 0xFF.toByte(), 0xCA.toByte(), 0xFE.toByte(), 0x00,
-            ),
-        )
+        val frame = tpFrame(0x11, 0x02, 0x03, 0xFF, 0xFF, 0xCA, 0xFE, 0x00)
+        val tp = J1939TpCodec.parse(frame)
         assertTrue(tp is J1939Tp.ClearToSend)
         val cts = tp as J1939Tp.ClearToSend
         assertEquals(2, cts.packets)
@@ -119,9 +112,7 @@ class J1939Test {
         val tp = J1939TpCodec.parse(
             byteArrayOf(
                 0xFF.toByte(), 0x01, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(),
-                0xDA.toByte(), 0xFE.toByte(), 0x00,
-            ),
-        )
+                0xDA.toByte(), 0xFE.toByte(), 0x00))
         assertTrue(tp is J1939Tp.Abort)
         assertEquals(1, (tp as J1939Tp.Abort).reason)
         assertEquals(0xFEDA, tp.pgn)

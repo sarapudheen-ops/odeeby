@@ -21,7 +21,7 @@ class SafetyGateTest {
         ignition: Boolean? = true,
         engineRunning: Boolean? = false,
         stationary: Boolean? = true,
-    ) = Preconditions(voltage, ignition, engineRunning, stationary, now)
+    ): Preconditions = Preconditions(voltage, ignition, engineRunning, stationary, now)
 
     private fun gate(
         expert: Boolean = true,
@@ -190,21 +190,25 @@ class SafetyGateTest {
 
     @Test
     fun `terminal blocks state-changing diagnostic payloads`() {
-        listOf(
-            "04", // OBD clear
-            "08", // OBD test control
-            "14FFFFFF", // UDS clear DTC
-            "1101", // ECU reset
-            "2701", // security access
-            "2800", // communication control
-            "2EF19801", // write DID
-            "2F010203", // input/output control
-            "3101FF00", // routine control
-            "34001122", // request download
-            "360102", // transfer data
-            "8501", // DTC setting
-            "3B01", // KWP write
-        ).forEach { assertTrue("$it should be blocked", CommandBlocklist.isBlocked(it)) }
+        // Payload to reason; every entry must be refused by the raw terminal.
+        val payloads = mapOf(
+            "04" to "OBD clear",
+            "08" to "OBD test control",
+            "14FFFFFF" to "UDS clear DTC",
+            "1101" to "ECU reset",
+            "2701" to "security access",
+            "2800" to "communication control",
+            "2EF19801" to "write DID",
+            "2F010203" to "input/output control",
+            "3101FF00" to "routine control",
+            "34001122" to "request download",
+            "360102" to "transfer data",
+            "8501" to "DTC setting",
+            "3B01" to "KWP write",
+        )
+        payloads.forEach { (payload, reason) ->
+            assertTrue("$payload ($reason) should be blocked", CommandBlocklist.isBlocked(payload))
+        }
     }
 
     @Test

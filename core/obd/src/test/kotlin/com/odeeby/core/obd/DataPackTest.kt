@@ -96,14 +96,19 @@ class DataPackTest {
 
     @Test
     fun `missing provenance rejected`() {
-        val invalid = valid.replace(""""provenance": {
-                "source": "OBDex",
-                "license": "CC0-1.0",
-                "date": "2026-01-01",
-                "verification": "source-documented"
-              }""", """provenance": null""")
-        val result = DataPackValidator.validate(invalid)
+        val withoutProvenance = """
+            {
+              "schemaVersion": "1.0",
+              "id": "toyota-generic",
+              "version": "1.0.0",
+              "pids": [],
+              "dtcs": []
+            }
+        """.trimIndent()
+        val result = DataPackValidator.validate(withoutProvenance)
         assertTrue(result is ImportResult.Rejected)
+        val errors = (result as ImportResult.Rejected).errors
+        assertTrue(errors.any { it.path == "$.provenance" })
     }
 
     @Test
