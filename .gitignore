@@ -1,0 +1,40 @@
+# Gradle
+.gradle/
+build/
+!gradle/wrapper/gradle-wrapper.jar
+local.properties
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# Android / Kotlin
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+.kotlin/
+
+# Signing - never commit
+*.jks
+*.keystore
+keystore.properties
+signing/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Captured logs / exports (user data)
+captures/
+exports/
+*.log
+
+# Large generated data packs
+**/src/main/assets/packs/*.sqlite
+**/src/main/assets/packs/*.db
+
+# Scratch
+/Unselected files/

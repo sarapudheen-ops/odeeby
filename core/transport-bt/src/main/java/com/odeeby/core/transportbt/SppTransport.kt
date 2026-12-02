@@ -1,0 +1,115 @@
+package com.odeeby.core.transportbt
+
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothSocket
+import com.odeeby.core.obd.AdapterLink
+import com.odeeby.core.obd.LinkState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.util.UUID
+
+/**
+ * Bluetooth Classic SPP transport for the vLinker MC+.
+ *
+ * SPP is the preferred Android transport: higher throughput and no GATT
+ * connection-interval surprises. The socket is created with the well-known
+ * SPP UUID; pairing is done by the user in system settings (PIN 1234).
+ */
+class SppTransport(
+    private val device: BluetoothDevice,
+    private val scope: CoroutineScope,
+) : AdapterLink {
+
+    private val _state = MutableStateFlow(LinkState.DISCONNECTED)
+    override val connectionState: Flow<LinkState> = _state.asStateFlow()
+
+    private val _incoming = MutableSharedFlow<ByteArray>(
+        extraBufferCapacity = 256,
+        onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST,
+    )
+
+    private val writeMutex = Mutex()
+    private var socket: BluetoothSocket? = null
+    private var readerJob: Job? = null
+
+    override val isConnected: Boolean
+        get() = socket?.isConnected == true && _state.value == LinkState.CONNECTED
+
+    @SuppressLint("MissingPermission")
+    suspend fun connect(): Boolean = withContext(Dispatchers.IO) {
+        if (isConnected) return@withContext true
+        _state.value = LinkState.CONNECTING
+        try {
+            val s = device.createRfcommSocketToServiceRecord(SPP_UUID)
+            socket = s
+            s.connect()
+            _state.value = LinkState.CONNECTED
+            readerJob = scope.launch(Dispatchers.IO) { readLoop(s) }
+            true
+        } catch (e: IOException) {
+            _state.value = LinkState.FAILED
+            close()
+            false
+        }
+    }
+
+    private suspend fun readLoop(s: BluetoothSocket) {
+        val buffer = ByteArray(2048)
+        try {
+            val input = s.inputStream
+            while (scope.isActive && s.isConnected) {
+                val read = try {
+                    input.read(buffer)
+                } catch (_: IOException) {
+                    break
+                }
+                if (read <= 0) break
+                _incoming.emit(buffer.copyOf(read))
+            }
+        } finally {
+            if (_state.value == LinkState.CONNECTED) _state.value = LinkState.DISCONNECTED
+        }
+    }
+
+    override suspend fun write(bytes: ByteArray) {
+        val s = socket ?: throw IOException("Not connected")
+        writeMutex.withLock {
+            withContext(Dispatchers.IO) {
+                s.outputStream.write(bytes)
+                s.outputStream.flush()
+            }
+        }
+    }
+
+    override fun incoming(): Flow<ByteArray> = _incoming.asSharedFlow()
+
+    override suspend fun close() {
+        readerJob?.cancel()
+        readerJob = null
+        withContext(Dispatchers.IO) {
+            try {
+                socket?.close()
+            } catch (_: IOException) {
+            }
+        }
+        socket = null
+        _state.value = LinkState.DISCONNECTED
+    }
+
+    companion object {
+        val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+    }
+}

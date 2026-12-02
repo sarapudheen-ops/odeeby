@@ -1,0 +1,315 @@
+package com.odeeby.core.simulator
+
+/**
+ * A stateful simulated ECU.
+ *
+ * Models the behaviour the app must survive: sessions, security access
+ * seed/key, negative response codes, response-pending (7F xx 78), busy (21),
+ * silence, and correct ISO-TP / KWP framing.
+ */
+interface SimulatedEcu {
+    val protocolId: String
+    val name: String
+
+    /** True when this ECU listens on [header] under the current routing. */
+    fun accepts(header: String?): Boolean
+
+    /** The header this ECU answers with under the current routing. */
+    fun responseHeader(requestHeader: String?): String
+
+    /**
+     * Handles one request payload. Returns null when the ECU stays silent
+     * (unknown service, wrong session, etc.).
+     */
+    fun handle(request: ByteArray, header: String?): ByteArray?
+}
+
+/** A minimal ELM OBD-II ECU: mode 01, 02, 03, 07, 09. */
+class ObdEcu(
+    override val protocolId: String = "elm-6",
+    override val name: String = "Engine",
+    private val vin: String = "1HGCM82633A004352",
+    private val dtc: List<String> = listOf("P0301"),
+    private val rpm: Int = 750,
+    private val speed: Int = 0,
+    private val coolantC: Int = 90,
+) : SimulatedEcu {
+
+    override fun accepts(header: String?): Boolean = header == null || header == "7DF" || header == "7E0"
+
+    override fun responseHeader(requestHeader: String?): String = "7E8"
+
+    override fun handle(request: ByteArray, header: String?): ByteArray? {
+        if (request.isEmpty()) return null
+        val mode = request[0].toInt() and 0xFF
+        return when (mode) {
+            0x01 -> handleMode01(request)
+            0x02 -> handleMode02(request)
+            0x03, 0x07 -> encodeDtcs(dtc)
+            0x09 -> handleMode09(request)
+            0x04 -> byteArrayOf(0x44)
+            else -> null
+        }
+    }
+
+    private fun handleMode01(request: ByteArray): ByteArray? {
+        val pid = request.getOrNull(1)?.toInt()?.and(0xFF) ?: return null
+        val data = when (pid) {
+            0x00 -> byteArrayOf(0x00, 0x00, 0x00, 0x00)
+            0x0C -> {
+                val raw = rpm * 4
+                byteArrayOf(((raw ushr 8) and 0xFF).toByte(), (raw and 0xFF).toByte())
+            }
+            0x0D -> byteArrayOf(speed.toByte())
+            0x05 -> byteArrayOf((coolantC + 40).toByte())
+            0x04 -> byteArrayOf(0x1A)
+            0x0F -> byteArrayOf(0x32)
+            else -> return null
+        }
+        return byteArrayOf(0x41, pid.toByte()) + data
+    }
+
+    private fun handleMode02(request: ByteArray): ByteArray? {
+        val pid = request.getOrNull(1)?.toInt()?.and(0xFF) ?: return null
+        return when (pid) {
+            0x02 -> byteArrayOf(0x42, 0x02, 0x01, 0x33.toByte())
+            else -> null
+        }
+    }
+
+    private fun handleMode09(request: ByteArray): ByteArray? {
+        return when (request.getOrNull(1)?.toInt()?.and(0xFF)) {
+            0x00 -> byteArrayOf(0x49, 0x00, 0x55, 0x55, 0x55, 0x55)
+            0x02 -> {
+                val count = 5
+                val vinBytes = vin.toByteArray(Charsets.US_ASCII)
+                byteArrayOf(0x49, 0x02, count.toByte()) + vinBytes
+            }
+            0x04 -> {
+                val cal = "CAL-001".toByteArray(Charsets.US_ASCII)
+                byteArrayOf(0x49, 0x04, cal.size.toByte()) + cal
+            }
+            0x06 -> byteArrayOf(0x49, 0x06, 0x01, 0x12, 0x34, 0x56, 0x78)
+            else -> null
+        }
+    }
+
+    private fun encodeDtcs(codes: List<String>): ByteArray {
+        val bytes = mutableListOf<Byte>()
+        bytes.add(0x43)
+        bytes.add(codes.size.toByte())
+        for (code in codes) {
+            val b = encodeDtc(code)
+            bytes.add(b[0])
+            bytes.add(b[1])
+        }
+        return bytes.toByteArray()
+    }
+
+    private fun encodeDtc(code: String): ByteArray {
+        val first = when (code[0]) {
+            'P' -> 0x00
+            'C' -> 0x40
+            'B' -> 0x80
+            'U' -> 0xC0
+            else -> 0x00
+        }
+        val digits = code.substring(1).toInt(16)
+        return byteArrayOf(
+            (first or ((digits ushr 8) and 0x3F)).toByte(),
+            (digits and 0xFF).toByte(),
+        )
+    }
+}
+
+/**
+ * A UDS ECU with session, security, response-pending and NRC modelling.
+ *
+ * The seed/key algorithm is a deliberately simple test algorithm. It is not
+ * copied from any manufacturer and must never be used to write to a real ECU.
+ */
+class UdsEcu(
+    override val protocolId: String = "stn-33",
+    override val name: String = "ABS",
+    private val physicalRequestHeader: String = "7E1",
+    private val responseCanId: String = "7E9",
+    private val functionalHeader: String = "7DF",
+    private val dids: Map<Int, ByteArray> = mapOf(
+        0xF190 to "WVWZZZ1JZXW000001".toByteArray(Charsets.US_ASCII),
+        0xF187 to "5Q0907801".toByteArray(Charsets.US_ASCII),
+        0xF191 to "HW01".toByteArray(Charsets.US_ASCII),
+    ),
+    val dtcStore: MutableList<UdsDtc> = mutableListOf(
+        UdsDtc(0x012345, 0x01, 0x2F),
+        UdsDtc(0x06789A, 0x08, 0x2F),
+    ),
+    var respondPendingOnSession: Boolean = false,
+    var silentOnUnknown: Boolean = true,
+) : SimulatedEcu {
+
+    data class UdsDtc(val code: Int, val status: Int, val severity: Int)
+
+    enum class Session(val id: Int) {
+        DEFAULT(0x01),
+        PROGRAMMING(0x02),
+        EXTENDED(0x03),
+    }
+
+    var session: Session = Session.DEFAULT
+        private set
+    var securityUnlocked = false
+        private set
+    private var lastSeed: Int = 0
+    private var sessionStartedAtMs: Long = 0
+    private val routineResults = mutableMapOf<Int, ByteArray>()
+
+    /** Every request that would have caused a physical write, for assertions. */
+    val writesReceived = mutableListOf<ByteArray>()
+
+    override fun accepts(header: String?): Boolean =
+        header == null || header == functionalHeader || header == physicalRequestHeader || header == "18DB33F1"
+
+    override fun responseHeader(requestHeader: String?): String = responseCanId
+
+    override fun handle(request: ByteArray, header: String?): ByteArray? {
+        if (request.isEmpty()) return null
+        val sid = request[0].toInt() and 0xFF
+        return when (sid) {
+            0x10 -> handleSession(request)
+            0x11 -> byteArrayOf(0x51, request.getOrElse(1) { 0 })
+            0x3E -> if (request.getOrElse(1) { 0 }.toInt() and 0xFF == 0x00) byteArrayOf(0x7E, 0x00) else byteArrayOf(0x7E, 0x00)
+            0x22 -> handleReadDid(request)
+            0x2E -> handleWriteDid(request)
+            0x19 -> handleReadDtc(request)
+            0x14 -> handleClearDtc(request)
+            0x27 -> handleSecurity(request)
+            0x2F -> handleIoControl(request)
+            0x31 -> handleRoutine(request)
+            0x28 -> byteArrayOf(0x68, request.getOrElse(1) { 0 })
+            0x85 -> byteArrayOf(0xC5.toByte(), request.getOrElse(1) { 0 })
+            0x34, 0x35, 0x36, 0x37, 0x3D -> byteArrayOf(0x7F, sid.toByte(), 0x7F)
+            else -> if (silentOnUnknown) null else byteArrayOf(0x7F, sid.toByte(), 0x11)
+        }
+    }
+
+    private fun handleSession(request: ByteArray): ByteArray? {
+        val target = request.getOrElse(1) { 0 }.toInt() and 0xFF
+        val known = Session.values().firstOrNull { it.id == target }
+        if (known == null) return byteArrayOf(0x7F, 0x10, 0x12)
+        session = known
+        sessionStartedAtMs = System.currentTimeMillis()
+        val body = byteArrayOf(0x50, target.toByte(), 0x00, 0x32, 0x01, 0xF4.toByte())
+        return if (respondPendingOnSession) {
+            byteArrayOf(0x7F, 0x10, 0x78) + body
+        } else body
+    }
+
+    private fun handleReadDid(request: ByteArray): ByteArray {
+        if (request.size < 3) return byteArrayOf(0x7F, 0x22, 0x13)
+        val did = ((request[1].toInt() and 0xFF) shl 8) or (request[2].toInt() and 0xFF)
+        val data = dids[did]
+        return if (data != null) {
+            byteArrayOf(0x62, request[1], request[2]) + data
+        } else {
+            byteArrayOf(0x7F, 0x22, 0x31)
+        }
+    }
+
+    private fun handleWriteDid(request: ByteArray): ByteArray {
+        val did = ((request[1].toInt() and 0xFF) shl 8) or (request[2].toInt() and 0xFF)
+        if (!securityUnlocked) return byteArrayOf(0x7F, 0x2E, 0x33)
+        if (did in 0xF180..0xF19F && did != 0xF198 && did != 0xF199) {
+            return byteArrayOf(0x7F, 0x2E, 0x31)
+        }
+        writesReceived.add(request.copyOf())
+        return byteArrayOf(0x6E, request[1], request[2])
+    }
+
+    private fun handleReadDtc(request: ByteArray): ByteArray {
+        return when (request.getOrElse(1) { 0 }.toInt() and 0xFF) {
+            0x01 -> byteArrayOf(0x59, 0x01, 0x01, 0x00, 0x00, 0x00, dtcStore.size.toByte())
+            0x02, 0x0A -> {
+                val mask = request.getOrElse(2) { 0xFF.toByte() }.toInt() and 0xFF
+                val matching = dtcStore.filter { it.status and mask != 0 }
+                val body = mutableListOf<Byte>()
+                body.add(0x59); body.add(request[1]); body.add(0x01)
+                for (d in matching) {
+                    body.add(((d.code ushr 16) and 0xFF).toByte())
+                    body.add(((d.code ushr 8) and 0xFF).toByte())
+                    body.add((d.code and 0xFF).toByte())
+                    body.add(d.status.toByte())
+                }
+                body.toByteArray()
+            }
+            0x06 -> {
+                val body = mutableListOf<Byte>()
+                body.add(0x59); body.add(0x06)
+                body.add(((request.getOrElse(2) { 0 }.toInt() and 0xFF)).toByte())
+                body.add(0x01)
+                body.addAll(listOf<Byte>(0x12, 0x34, 0x56, 0x78, 0x01, 0x00, 0x28, 0x01, 0xF4.toByte()))
+                body.toByteArray()
+            }
+            else -> byteArrayOf(0x7F, 0x19, 0x12)
+        }
+    }
+
+    private fun handleClearDtc(request: ByteArray): ByteArray {
+        if (session == Session.DEFAULT) return byteArrayOf(0x7F, 0x14, 0x7F)
+        dtcStore.clear()
+        writesReceived.add(request.copyOf())
+        return byteArrayOf(0x54)
+    }
+
+    private fun handleSecurity(request: ByteArray): ByteArray {
+        val sub = request.getOrElse(1) { 0 }.toInt() and 0xFF
+        return when {
+            sub % 2 == 1 -> {
+                lastSeed = (0x1000..0xFFFF).random()
+                byteArrayOf(0x67, sub.toByte(), (lastSeed ushr 8).toByte(), (lastSeed and 0xFF).toByte())
+            }
+            sub % 2 == 0 -> {
+                val key = ((request.getOrElse(2) { 0 }.toInt() and 0xFF) shl 8) or
+                    (request.getOrElse(3) { 0 }.toInt() and 0xFF)
+                if (key == testKey(lastSeed)) {
+                    securityUnlocked = true
+                    byteArrayOf(0x67, sub.toByte())
+                } else {
+                    securityUnlocked = false
+                    byteArrayOf(0x7F, 0x27, 0x35)
+                }
+            }
+            else -> byteArrayOf(0x7F, 0x27, 0x12)
+        }
+    }
+
+    private fun handleIoControl(request: ByteArray): ByteArray {
+        if (!securityUnlocked) return byteArrayOf(0x7F, 0x2F, 0x33)
+        writesReceived.add(request.copyOf())
+        return byteArrayOf(0x6F, request.getOrElse(1) { 0 }, request.getOrElse(2) { 0 }, 0x00)
+    }
+
+    private fun handleRoutine(request: ByteArray): ByteArray {
+        val sub = request.getOrElse(1) { 0 }.toInt() and 0xFF
+        val routineId = ((request.getOrElse(2) { 0 }.toInt() and 0xFF) shl 8) or
+            (request.getOrElse(3) { 0 }.toInt() and 0xFF)
+        return when (sub) {
+            0x01 -> {
+                if (!securityUnlocked) return byteArrayOf(0x7F, 0x31, 0x33)
+                writesReceived.add(request.copyOf())
+                routineResults[routineId] = byteArrayOf(0x00)
+                byteArrayOf(0x71, 0x01, request[2], request[3], 0x00)
+            }
+            0x03 -> byteArrayOf(0x71, 0x03, request[2], request[3], 0x00)
+            0x02 -> {
+                routineResults.remove(routineId)
+                byteArrayOf(0x71, 0x02, request[2], request[3], 0x00)
+            }
+            else -> byteArrayOf(0x7F, 0x31, 0x12)
+        }
+    }
+
+    companion object {
+        /** Test-only seed/key. Never use for a real vehicle. */
+        fun testKey(seed: Int): Int = (seed xor 0xA5A5) and 0xFFFF
+    }
+}
