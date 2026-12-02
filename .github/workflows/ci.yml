@@ -124,6 +124,12 @@ jobs:
         run: |
           set -o pipefail
           ./gradlew testDebugUnitTest test --stacktrace 2>&1 | tee test.log
+          python3 tools/ci_report_tests.py --summary | tee test-summary.txt
+          {
+            echo "### Unit tests"
+            echo
+            cat test-summary.txt
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Report test failure
         if: failure()

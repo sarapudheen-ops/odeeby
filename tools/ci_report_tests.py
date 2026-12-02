@@ -11,7 +11,9 @@ import xml.etree.ElementTree as ET
 FAULTS = ("failure", "error")
 
 
-def main() -> int:
+def collect():
+    """Returns (failed, total) by scanning Gradle's JUnit XML."""
+    failed = []
     total = 0
     for path in sorted(glob.glob("**/build/test-results/**/TEST-*.xml", recursive=True)):
         try:
@@ -19,18 +21,27 @@ def main() -> int:
         except ET.ParseError:
             continue
         for case in root.iter("testcase"):
+            total += 1
             for tag in FAULTS:
                 node = case.find(tag)
                 if node is None:
                     continue
-                total += 1
-                name = f"{case.get('classname', '?')} > {case.get('name', '?')}"
-                message = (node.get("message") or node.text or "").strip().splitlines()
-                print(f"FAILED {name}")
-                if message:
-                    print(f"  reason: {message[0][:400]}")
+                failed.append((case.get("classname", "?"), case.get("name", "?"), node))
+    return failed, total
+
+
+def main() -> int:
+    failed, total = collect()
+    if "--summary" in sys.argv:
+        print(f"{total} test cases, {len(failed)} failed.")
+        return 1 if failed else 0
+    for classname, name, node in failed:
+        message = (node.get("message") or node.text or "").strip().splitlines()
+        print(f"FAILED {classname} > {name}")
+        if message:
+            print(f"  reason: {message[0][:400]}")
     if total == 0:
-        print("No failing test cases found in JUnit XML (the failure was not a test assertion).")
+        print("No JUnit XML found (the failure was not a test assertion).")
     return 0
 
 
