@@ -1,19 +1,40 @@
 package com.odeeby.app
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import com.odeeby.feature.hello.HelloScreen
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.odeeby.app.ui.adapter.AdapterScreen
+import com.odeeby.app.ui.adapter.AdapterViewModel
+import com.odeeby.app.ui.adapter.SelfTestScreen
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -22,10 +43,85 @@ class MainActivity : ComponentActivity() {
         setContent {
             OdeebyTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    HelloScreen()
+                    OdeebyApp()
                 }
             }
         }
+    }
+}
+
+private enum class Screen { ADAPTER, SELF_TEST }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun OdeebyApp(viewModel: AdapterViewModel = viewModel()) {
+    var screen by remember { mutableStateOf(Screen.ADAPTER) }
+    val ui by viewModel.ui.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+
+    // Android 12+ needs BLUETOOTH_SCAN/CONNECT; older versions need location
+    // to enumerate nearby devices. Ask once when the screen opens.
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions(),
+    ) {
+        viewModel.refresh()
+    }
+    LaunchedEffect(Unit) {
+        val missing = BLUETOOTH_PERMISSIONS.filter {
+            ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) permissionLauncher.launch(missing.toTypedArray())
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(if (screen == Screen.ADAPTER) "Odeeby" else "Self-test")
+                },
+            )
+        },
+    ) { padding ->
+        val modifier = Modifier.padding(padding)
+        when (screen) {
+            Screen.ADAPTER -> AdapterScreen(
+                state = ui.adapter,
+                candidates = ui.candidates,
+                scanning = ui.scanning,
+                busy = ui.busy,
+                problem = ui.problem,
+                bluetoothReady = ui.bluetoothReady,
+                onRefresh = viewModel::refresh,
+                onScan = viewModel::scan,
+                onConnect = viewModel::connect,
+                onDisconnect = viewModel::disconnect,
+                onSelfTest = {
+                    screen = Screen.SELF_TEST
+                    viewModel.runSelfTest()
+                },
+                modifier = modifier,
+            )
+            Screen.SELF_TEST -> SelfTestScreen(
+                report = ui.report,
+                running = ui.selfTestRunning,
+                progress = ui.selfTestProgress,
+                onRun = viewModel::runSelfTest,
+                onBack = { screen = Screen.ADAPTER },
+                modifier = modifier,
+            )
+        }
+    }
+}
+
+private val BLUETOOTH_PERMISSIONS: List<String> = buildList {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        add(Manifest.permission.BLUETOOTH_SCAN)
+        add(Manifest.permission.BLUETOOTH_CONNECT)
+    } else {
+        add(Manifest.permission.ACCESS_FINE_LOCATION)
+    }
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        add(Manifest.permission.POST_NOTIFICATIONS)
     }
 }
 
