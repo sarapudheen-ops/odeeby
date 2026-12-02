@@ -73,7 +73,7 @@ class KlineTest {
 
     @Test
     fun `parse KWP positive response`() {
-        val parsed = KwpCodec.parse(frame(0x10, 0x85))
+        val parsed = KwpCodec.parse(frame(0x50, 0x85))
         assertTrue(parsed is KwpResponse.Positive)
         val positive = parsed as KwpResponse.Positive
         assertEquals(KwpService.START_DIAGNOSTIC_SESSION, positive.service)

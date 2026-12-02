@@ -248,9 +248,14 @@ object UdsDtcParser {
     /** Parses a 19 02 / 19 0A response (after the 0x59 service byte). */
     fun parseDtcList(data: ByteArray): List<UdsDtcRecord> {
         if (data.isEmpty()) return emptyList()
-        val body = if (data[0].toInt() and 0xFF == 0x59) data.copyOfRange(1, data.size) else data
+        val hasServiceByte = data[0].toInt() and 0xFF == 0x59
+        val body = if (hasServiceByte) data.copyOfRange(1, data.size) else data
         if (body.isEmpty()) return emptyList()
-        var offset = 1 // skip statusAvailabilityMask
+        // Body layout: subfunction, statusAvailabilityMask, then the records.
+        // Callers that already stripped 0x59 may still start with a
+        // subfunction byte, so detect it rather than assuming.
+        val first = body[0].toInt() and 0xFF
+        var offset = if (first in setOf(0x02, 0x06, 0x0A) && body.size > 1) 2 else 1
         val records = mutableListOf<UdsDtcRecord>()
         while (offset + 2 < body.size) {
             val b1 = body[offset].toInt() and 0xFF

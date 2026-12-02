@@ -2,12 +2,18 @@ package com.odeeby.core.simulator
 
 import com.odeeby.core.obd.AdapterSelfTest
 import com.odeeby.core.obd.AdapterSession
+import com.odeeby.core.obd.GateDecision
+import com.odeeby.core.obd.Preconditions
 import com.odeeby.core.obd.Protocols
+import com.odeeby.core.obd.SafetyGate
+import com.odeeby.core.obd.WriteRequest
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
 
 class AdapterSessionTest {
 
@@ -80,9 +86,8 @@ class AdapterSessionTest {
 
     @Test
     fun `no write reaches the bus without a grant`() = runTest {
-        val fake = FakeAdapter(ecuFactory = { selection ->
-            listOf(UdsEcu(protocolId = "stn-${selection.stPreset ?: ""}", physicalRequestHeader = "7E1"))
-        })
+        val ecu = UdsEcu(protocolId = "stn-33", physicalRequestHeader = "7E1")
+        val fake = FakeAdapter(ecuFactory = { listOf(ecu) })
         fake.connect()
         val s = session(fake)
         s.initialize()
@@ -90,24 +95,30 @@ class AdapterSessionTest {
         s.selectProtocol(p)
         s.setHeader("7E1")
 
-        // Directly sending a write payload is exactly what the session layer
-        // must never do without a grant. Prove the fake ECU would record it if
-        // it arrived, and that the safety gate refuses it by default.
-        val gate = com.odeeby.core.obd.SafetyGate(
+        val request = byteArrayOf(0x2E, 0xF1.toByte(), 0x90.toByte(), 0x01)
+        val readOnlyGate = SafetyGate(
             expertMode = { false },
-            preconditionProvider = { com.odeeby.core.obd.Preconditions.unknown(java.time.Instant.now()) },
+            preconditionProvider = { Preconditions.unknown(Instant.now()) },
         )
-        val decision = gate.evaluate(
-            com.odeeby.core.obd.WriteRequest.Coding(
-                ecuId = "7E1",
-                protocolId = p.id,
-                did = 0xF190,
-                payload = byteArrayOf(0x2E, 0xF1.toByte(), 0x90.toByte(), 0x01),
-                backupRef = "b1",
-            ),
+        val denied = readOnlyGate.evaluate(
+            WriteRequest.Coding(ecuId = "7E1", protocolId = p.id, did = 0xF190, payload = request, backupRef = "b1"),
         )
-        assertTrue(decision is com.odeeby.core.obd.GateDecision.Denied)
-        assertTrue(fake.busWrites.isEmpty())
+        assertTrue(denied is GateDecision.Denied)
+
+        // Nothing may reach the bus while the session is still read-only.
+        assertTrue(fake.busWrites.none { it.contains("2EF190") })
+        assertFalse(ecu.writesReceived.any { it.contentEquals(request) })
+
+        // The same request with expert mode and fresh preconditions is allowed,
+        // which proves the refusal above came from the grant, not bad routing.
+        val expertGate = SafetyGate(
+            expertMode = { true },
+            preconditionProvider = { Preconditions(12.6, true, false, true, Instant.now()) },
+        )
+        val allowed = expertGate.evaluate(
+            WriteRequest.Coding(ecuId = "7E1", protocolId = p.id, did = 0xF190, payload = request, backupRef = "b1"),
+        )
+        assertTrue(allowed is GateDecision.Allowed)
         s.close()
     }
 

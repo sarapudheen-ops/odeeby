@@ -43,8 +43,8 @@ class J1939Test {
 
     @Test
     fun `parse DM1 message`() {
-        // Lamps: MIL on.
-        val data = tpFrame(0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x34, 0x12, 0x05, 0x01)
+        // Lamps: MIL on, one reserved byte, then a single four-byte DTC.
+        val data = tpFrame(0x01, 0x00, 0x34, 0x12, 0x05, 0x01, 0xFF, 0xFF)
         val dm1 = J1939Dm1.parse(data)
         assertTrue(dm1.malfunctionIndicatorLamp)
         assertFalse(dm1.redStopLamp)
@@ -71,8 +71,8 @@ class J1939Test {
 
     @Test
     fun `J1939 DTC carries SPN bits above 16 for FMI 1 to 15`() {
-        // FMI 15 with SPN bit 16 set: the FMI byte is 0x1F.
-        val dtc = J1939Dtc.parse(tpFrame(0x34, 0x12, 0x1F, 0x01))
+        // FMI 15 with SPN bit 17 set: the combined byte is 0x2F.
+        val dtc = J1939Dtc.parse(tpFrame(0x34, 0x12, 0x2F, 0x01))
         assertEquals(0x11234, dtc.spn)
         assertEquals(15, dtc.fmi)
     }
