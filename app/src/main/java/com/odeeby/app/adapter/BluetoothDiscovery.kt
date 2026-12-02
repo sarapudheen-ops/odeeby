@@ -162,6 +162,7 @@ class BluetoothDiscovery(private val context: Context) {
         _scanning.value = true
     }
 
+    @SuppressLint("MissingPermission")
     fun stopBleScan() {
         val bleScanner = scanner
         val callback = scanCallback
