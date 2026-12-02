@@ -51,7 +51,8 @@ class Terminal(private val log: RawLog = RawLog()) {
 
     private fun isAdapterCommand(text: String): Boolean {
         val compact = text.replace(" ", "")
-        if (!compact.all { it in '0'..'9' || it in 'A'..'Z' || it in '@' }) return false
+        val allowed = compact.all { it in '0'..'9' || it in 'A'..'Z' || it == '@' }
+        if (!allowed) return false
         return ADAPTER_PREFIXES.any { compact.startsWith(it) }
     }
 
