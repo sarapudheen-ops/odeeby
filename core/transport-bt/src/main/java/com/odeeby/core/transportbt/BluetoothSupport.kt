@@ -17,6 +17,7 @@ object BluetoothSupport {
             add(Manifest.permission.BLUETOOTH_CONNECT)
         } else {
             add(Manifest.permission.ACCESS_FINE_LOCATION)
+            add(Manifest.permission.ACCESS_COARSE_LOCATION)
         }
     }.toTypedArray()
 
