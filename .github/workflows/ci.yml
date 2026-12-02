@@ -45,13 +45,12 @@ jobs:
           set -o pipefail
           ./gradlew assembleDebug --stacktrace 2>&1 | tee assemble.log
 
-      - name: Upload build log on failure
+      - name: Print build log tail
         if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: assemble-log
-          path: assemble.log
-          if-no-files-found: ignore
+        run: |
+          echo "===== ASSEMBLE LOG TAIL ====="
+          tail -n 200 assemble.log || true
+          echo "===== END ====="
 
       - name: Android lint
         run: ./gradlew lintDebug --stacktrace
