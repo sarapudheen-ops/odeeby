@@ -122,6 +122,8 @@ class AdapterSessionTest {
             expertMode = { true },
             preconditionProvider = { Preconditions(12.6, true, false, true, Instant.now()) },
         )
+        // The mechanic must explicitly confirm the exact request.
+        expertGate.setConfirmationHandler { true }
         val allowed = expertGate.evaluate(
             WriteRequest.Coding(ecuId = "7E1", protocolId = p.id, did = did, payload = request, backupRef = "b1"),
         )
