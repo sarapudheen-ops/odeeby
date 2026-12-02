@@ -108,7 +108,7 @@ class AdapterSessionTest {
         // A framed ISO-TP request is sent as a length-prefixed single frame,
         // so look for the payload anywhere in what the fake recorded.
         val leaked = fake.busWrites.filter { it.contains("2EF190") || it.contains("2EF1") }
-        assertTrue("read-only session leaked a write: $leaked", leaked.isEmpty())
+        assertTrue("read-only session leaked a write: ${fake.busWrites}\nLeaked: $leaked", leaked.isEmpty())
         val delivered = ecu.writesReceived.filter { it.contentEquals(request) }
         assertTrue("the ECU received a write without a grant: ${delivered.size}", delivered.isEmpty())
 

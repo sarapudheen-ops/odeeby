@@ -251,20 +251,20 @@ object UdsDtcParser {
         val hasServiceByte = data[0].toInt() and 0xFF == 0x59
         val body = if (hasServiceByte) data.copyOfRange(1, data.size) else data
         if (body.isEmpty()) return emptyList()
-        // Body layout: subfunction, statusAvailabilityMask, then the records.
-        // Callers that already stripped 0x59 may still start with a
-        // subfunction byte, so detect it rather than assuming.
+        // Body layout: subfunction, statusAvailabilityMask, then one or more
+        // records of exactly four bytes each: three DTC bytes followed by the
+        // status-of-DTC byte. The DTC's low byte is its failure type byte.
+        // Callers may pass the body with or without the 0x59 service byte.
         val first = body[0].toInt() and 0xFF
-        var offset = if (first in setOf(0x02, 0x06, 0x0A) && body.size > 1) 2 else 1
+        val hasSubfunction = first in setOf(0x02, 0x06, 0x0A) && body.size > 1
+        var offset = if (hasSubfunction) 2 else 1
         val records = mutableListOf<UdsDtcRecord>()
-        while (offset + 2 < body.size) {
+        while (offset + 3 < body.size) {
             val b1 = body[offset].toInt() and 0xFF
             val b2 = body[offset + 1].toInt() and 0xFF
             val b3 = body[offset + 2].toInt() and 0xFF
             val raw = (b1 shl 16) or (b2 shl 8) or b3
-            // Each record is exactly four bytes: three DTC bytes then the
-            // status-of-DTC byte. The DTC's low byte is its failure type byte.
-            val status = b3
+            val status = body[offset + 3].toInt() and 0xFF
             records.add(
                 UdsDtcRecord(
                     dtc = decodeDtc(raw),
