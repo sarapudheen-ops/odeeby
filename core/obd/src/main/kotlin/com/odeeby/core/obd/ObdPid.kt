@@ -60,8 +60,6 @@ object ObdPids {
 
     private fun voltage(v: Int) = v / 1000.0
 
-    private fun pressure(v: Int) = v / 100.0
-
     private fun timing(v: Int) = v / 2.0 - 64.0
 
     private fun lambda(v: Int) = v / 32768.0

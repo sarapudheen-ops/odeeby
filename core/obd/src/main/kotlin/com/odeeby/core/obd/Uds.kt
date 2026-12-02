@@ -31,7 +31,7 @@ enum class UdsService(val id: Int, val label: String) {
     WRITE_MEMORY_BY_ADDRESS(0x3D, "WriteMemoryByAddress"),
     TESTER_PRESENT(0x3E, "TesterPresent"),
     CONTROL_DTC_SETTING(0x85, "ControlDTCSetting"),
-    ; 
+    ;
 
     companion object {
         fun fromId(id: Int): UdsService? = entries.firstOrNull { it.id == id }
@@ -84,7 +84,7 @@ enum class Nrc(val code: Int, val description: String) {
     TORQUE_CONVERTER_CLUTCH_LOCKED(0x91, "Torque converter clutch locked"),
     VOLTAGE_TOO_HIGH(0x92, "Voltage too high"),
     VOLTAGE_TOO_LOW(0x93, "Voltage too low"),
-    ; 
+    ;
 
     companion object {
         fun fromCode(code: Int): Nrc? = entries.firstOrNull { it.code == code }
