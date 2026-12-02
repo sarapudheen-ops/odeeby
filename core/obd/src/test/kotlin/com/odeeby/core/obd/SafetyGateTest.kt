@@ -23,11 +23,7 @@ class SafetyGateTest {
         stationary: Boolean? = true,
     ): Preconditions = Preconditions(voltage, ignition, engineRunning, stationary, now)
 
-    private fun gate(
-        expert: Boolean = true,
-        confirmed: Boolean = true,
-        preconditions: Preconditions = preconditions(),
-    ): SafetyGate {
+    private fun gate(expert: Boolean = true, confirmed: Boolean = true, preconditions: Preconditions = preconditions()): SafetyGate {
         val g = SafetyGate(
             clock = clock,
             expertMode = { expert },
