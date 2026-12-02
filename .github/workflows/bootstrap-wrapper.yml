@@ -30,6 +30,19 @@ jobs:
           rm -rf gradle.zip wrapper.jar.sha256 extracted
           rm -f .github/workflows/bootstrap-wrapper.yml
 
+      - name: Report bootstrap failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "Bootstrap failed for ${GITHUB_SHA}."
+            echo '```'
+            ls -la
+            echo '```'
+          } > comment.md
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" -F body=@comment.md || true
+
       - name: Commit official wrapper
         if: success()
         run: |
