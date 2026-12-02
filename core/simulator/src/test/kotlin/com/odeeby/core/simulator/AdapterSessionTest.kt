@@ -7,12 +7,12 @@ import com.odeeby.core.obd.Preconditions
 import com.odeeby.core.obd.Protocols
 import com.odeeby.core.obd.SafetyGate
 import com.odeeby.core.obd.WriteRequest
+import java.time.Instant
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.time.Instant
 
 class AdapterSessionTest {
 
