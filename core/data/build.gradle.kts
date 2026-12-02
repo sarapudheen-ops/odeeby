@@ -29,7 +29,7 @@ dependencies {
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.room.runtime)
     implementation(libs.room.ktx)
-    implementation(libs.androidx.datastore.preferences)
+    implementation(libs.datastore.preferences)
     ksp(libs.room.compiler)
 
     testImplementation(libs.junit)
