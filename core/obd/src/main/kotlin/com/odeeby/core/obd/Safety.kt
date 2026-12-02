@@ -101,9 +101,12 @@ object CommandBlocklist {
      * 3D/85 and KWP 3B. A mechanic who needs those uses a named, gated feature.
      */
     private val READ_ONLY_SERVICES = setOf(
-        "01", "02", "03", "05", "06", "07", "09", "0A", // OBD-II read modes
-        "10", "19", "22", "23", "24", "3E", // UDS reads and session/keepalive
-        "1A", "21", "32", // KWP2000 reads
+        // OBD-II read modes.
+        "01", "02", "03", "05", "06", "07", "09", "0A",
+        // UDS reads, session control and keep-alive.
+        "10", "19", "22", "23", "24", "3E",
+        // KWP2000 reads.
+        "1A", "21", "32",
     )
 
     /** Human-readable explanation for the terminal when a command is refused. */

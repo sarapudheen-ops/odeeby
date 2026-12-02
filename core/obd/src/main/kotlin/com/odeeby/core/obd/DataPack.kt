@@ -89,7 +89,10 @@ object DataPackValidator {
         else -> message
     }
 
-    private val json = Json { ignoreUnknownKeys = false; isLenient = false }
+    private val json = Json {
+        ignoreUnknownKeys = false
+        isLenient = false
+    }
 
     private val idPattern = Regex("^[a-z0-9][a-z0-9._-]{1,63}$")
     private val versionPattern = Regex("^[0-9]+\\.[0-9]+\\.[0-9]+$")
