@@ -67,13 +67,58 @@ jobs:
           tail -n 200 assemble.log || true
 
       - name: Android lint
-        run: ./gradlew lintDebug --stacktrace
+        run: |
+          set -o pipefail
+          ./gradlew lintDebug --stacktrace 2>&1 | tee lint.log
+
+      - name: Report lint failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "CI lint failed for ${GITHUB_SHA}."
+            echo '```'
+            grep -n -A 8 -B 2 -E "Error:|error:|Warning:|Lint found|FATAL" lint.log | head -n 160 || true
+            echo '```'
+          } > comment.md
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" -F body=@comment.md || true
 
       - name: detekt
-        run: ./gradlew detekt --stacktrace
+        run: |
+          set -o pipefail
+          ./gradlew detekt --stacktrace 2>&1 | tee detekt.log
+
+      - name: Report detekt failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "CI detekt failed for ${GITHUB_SHA}."
+            echo '```'
+            grep -n -A 4 -B 1 -E "^.*\.kt:|^.*\.kts:|Complexity|style|error" detekt.log | head -n 160 || true
+            echo '```'
+          } > comment.md
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" -F body=@comment.md || true
 
       - name: ktlint
-        run: ./gradlew ktlintCheck --stacktrace
+        run: |
+          set -o pipefail
+          ./gradlew ktlintCheck --stacktrace 2>&1 | tee ktlint.log
+
+      - name: Report ktlint failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "CI ktlint failed for ${GITHUB_SHA}."
+            echo '```'
+            grep -n -A 3 -B 1 -E "^.*\.kt:|^.*\.kts:|Lint error" ktlint.log | head -n 160 || true
+            echo '```'
+          } > comment.md
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" -F body=@comment.md || true
 
       - name: Unit tests
         run: |
