@@ -43,12 +43,13 @@ class J1939Test {
 
     @Test
     fun `parse DM1 message`() {
+        // Lamps: MIL on.
         val data = byteArrayOf(
-            // Lamps: MIL on.
             0x01,
             0x00,
             0x00, 0x00, 0x00, 0x00,
-            0x34, 0x12, 0x05, 0x01)
+            0x34, 0x12, 0x05, 0x01,
+        )
         val dm1 = J1939Dm1.parse(data)
         assertTrue(dm1.malfunctionIndicatorLamp)
         assertFalse(dm1.redStopLamp)
@@ -109,10 +110,8 @@ class J1939Test {
 
     @Test
     fun `parse abort`() {
-        val tp = J1939TpCodec.parse(
-            byteArrayOf(
-                0xFF.toByte(), 0x01, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(),
-                0xDA.toByte(), 0xFE.toByte(), 0x00))
+        val frame = tpFrame(0xFF, 0x01, 0xFF, 0xFF, 0xFF, 0xDA, 0xFE, 0x00)
+        val tp = J1939TpCodec.parse(frame)
         assertTrue(tp is J1939Tp.Abort)
         assertEquals(1, (tp as J1939Tp.Abort).reason)
         assertEquals(0xFEDA, tp.pgn)

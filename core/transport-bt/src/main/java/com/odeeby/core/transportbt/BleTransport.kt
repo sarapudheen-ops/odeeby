@@ -35,10 +35,10 @@ class BleTransport(
     private val device: BluetoothDevice,
 ) : AdapterLink {
 
-    private val _state = MutableStateFlow(LinkState.DISCONNECTED)
-    override val connectionState: Flow<LinkState> = _state.asStateFlow()
+    private val linkStateFlow = MutableStateFlow(LinkState.DISCONNECTED)
+    override val connectionState: Flow<LinkState> = linkStateFlow.asStateFlow()
 
-    private val _incoming = MutableSharedFlow<ByteArray>(
+    private val incomingFlow = MutableSharedFlow<ByteArray>(
         extraBufferCapacity = 256,
         onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST,
     )
@@ -51,12 +51,12 @@ class BleTransport(
     private var mtu = 23
 
     override val isConnected: Boolean
-        get() = _state.value == LinkState.CONNECTED && writeCharacteristic != null
+        get() = linkStateFlow.value == LinkState.CONNECTED && writeCharacteristic != null
 
     @SuppressLint("MissingPermission")
     suspend fun connect(): Boolean {
         if (isConnected) return true
-        _state.value = LinkState.CONNECTING
+        linkStateFlow.value = LinkState.CONNECTING
         connected = CompletableDeferred()
         servicesDiscovered = CompletableDeferred()
         gatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -69,7 +69,7 @@ class BleTransport(
             close()
             return false
         }
-        _state.value = LinkState.CONNECTED
+        linkStateFlow.value = LinkState.CONNECTED
         return true
     }
 
@@ -139,7 +139,7 @@ class BleTransport(
                     gatt.discoverServices()
                 }
                 BluetoothProfile.STATE_DISCONNECTED -> {
-                    _state.value = LinkState.DISCONNECTED
+                    linkStateFlow.value = LinkState.DISCONNECTED
                     if (!connected.isCompleted) connected.complete(false)
                 }
             }
@@ -155,13 +155,10 @@ class BleTransport(
         }
 
         @Deprecated("Deprecated in API 33")
-        override fun onCharacteristicChanged(
-            gatt: BluetoothGatt,
-            characteristic: BluetoothGattCharacteristic,
-        ) {
+        override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
             @Suppress("DEPRECATION")
             val value = characteristic.value ?: return
-            _incoming.tryEmit(value)
+            incomingFlow.tryEmit(value)
         }
 
         override fun onCharacteristicChanged(
@@ -169,7 +166,7 @@ class BleTransport(
             characteristic: BluetoothGattCharacteristic,
             value: ByteArray,
         ) {
-            _incoming.tryEmit(value)
+            incomingFlow.tryEmit(value)
         }
     }
 
@@ -198,7 +195,7 @@ class BleTransport(
         }
     }
 
-    override fun incoming(): Flow<ByteArray> = _incoming.asSharedFlow()
+    override fun incoming(): Flow<ByteArray> = incomingFlow.asSharedFlow()
 
     @SuppressLint("MissingPermission")
     override suspend fun close() {
@@ -212,7 +209,7 @@ class BleTransport(
         }
         gatt = null
         writeCharacteristic = null
-        _state.value = LinkState.DISCONNECTED
+        linkStateFlow.value = LinkState.DISCONNECTED
     }
 
     companion object {
