@@ -1,0 +1,37 @@
+name: Bootstrap wrapper
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  bootstrap:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ github.token }}
+
+      - name: Download official Gradle distribution and extract wrapper
+        run: |
+          set -euo pipefail
+          VERSION=8.11.1
+          curl -sSL --fail -o gradle.zip "https://services.gradle.org/distributions/gradle-${VERSION}-bin.zip"
+          curl -sSL --fail -o wrapper.jar.sha256 "https://services.gradle.org/distributions/gradle-${VERSION}-wrapper.jar.sha256"
+          unzip -o gradle.zip "gradle-${VERSION}/gradle/wrapper/gradle-wrapper.jar" -d extracted
+          cp "extracted/gradle-${VERSION}/gradle/wrapper/gradle-wrapper.jar" gradle/wrapper/gradle-wrapper.jar
+          echo "Expected: $(cat wrapper.jar.sha256)"
+          echo "Actual:   $(sha256sum gradle/wrapper/gradle-wrapper.jar | cut -d' ' -f1)"
+          echo "$(cat wrapper.jar.sha256)  gradle/wrapper/gradle-wrapper.jar" | sha256sum -c -
+          rm -rf gradle.zip wrapper.jar.sha256 extracted
+          rm -f .github/workflows/bootstrap-wrapper.yml
+
+      - name: Commit official wrapper
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "build: use official Gradle 8.11.1 wrapper jar from services.gradle.org"
+          git push origin HEAD:${GITHUB_REF_NAME}
