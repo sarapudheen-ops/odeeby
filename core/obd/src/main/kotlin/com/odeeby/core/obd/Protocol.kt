@@ -165,7 +165,14 @@ object Protocols {
             sourceDocumented = true,
         )
 
-    /** All presets in the order the full detection sweep tries them. */
+    /**
+     * All presets in the order the full detection sweep tries them.
+     *
+     * The official OBDLink mapping is used for MS-CAN/SW-CAN here. The
+     * disputed alternative is deliberately not part of the automatic sweep:
+     * it is exercised only from the self-test screen so the owner can compare
+     * both on a real vehicle before pinning the verified map.
+     */
     val all: List<Protocol> = buildList {
         addAll(elmPresets)
         addAll(stnHsCanPresets)
@@ -174,7 +181,15 @@ object Protocols {
         addAll(vtPresets)
     }
 
-    fun byId(id: String): Protocol? = all.firstOrNull { it.id == id }
+    /** Both STN maps, for the adapter self-test screen only. */
+    val allWithSwappedStnMap: List<Protocol> = buildList {
+        addAll(all)
+        addAll(stnMsCanPresetsSwapped)
+        addAll(stnSwCanPresetsSwapped)
+    }
+
+    fun byId(id: String): Protocol? =
+        (all + stnMsCanPresetsSwapped + stnSwCanPresetsSwapped).firstOrNull { it.id == id }
 
     /**
      * The AT command that selects a preset. VT presets use a vendor macro
