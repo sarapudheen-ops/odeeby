@@ -12,7 +12,7 @@ package com.odeeby.core.obd
  * - The terminal can never obtain a [WriteGrant]; [SafetyGate] is not reachable
  *   from here at all.
  */
-class Terminal(private val log: RawLog = RawLog()) {
+class Terminal {
 
     /** One line the user typed, with the verdict already applied. */
     data class Submission(val command: String, val refusal: String?)
