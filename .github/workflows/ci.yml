@@ -35,8 +35,13 @@ jobs:
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
-      - name: Validate Gradle wrapper
-        uses: gradle/actions/wrapper-validation@v3
+      # Offline wrapper integrity check. The wrapper jar is the official
+      # Gradle 8.11.1 wrapper (SHA-256 published by Gradle). This avoids the
+      # network-dependent wrapper-validation action while still failing on any
+      # tampering or accidental replacement.
+      - name: Verify Gradle wrapper checksum
+        run: |
+          echo "2db75c40782f5e8ba1fc278a5574bab070adccb2d21ca5a6e5ed840888448046  gradle/wrapper/gradle-wrapper.jar" | sha256sum -c -
 
       - name: Make gradlew executable
         run: chmod +x gradlew
