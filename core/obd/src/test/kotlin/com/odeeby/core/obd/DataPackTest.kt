@@ -169,3 +169,44 @@ class DataPackTest {
         assertTrue(paths.any { it == "$.pids[0].bytes" })
     }
 }
+
+class SelfTestJsonTest {
+
+    @Test
+    fun `self test report serializes to schema-shaped JSON`() {
+        val report = SelfTestReport(
+            adapter = "vLinker MC+",
+            firmware = "2.2.92",
+            batteryVoltage = "12.6V",
+            startedAtMs = 1000,
+            finishedAtMs = 2000,
+            entries = listOf(
+                SelfTestEntry(
+                    protocolId = "stn-51",
+                    displayName = "STN MS-CAN 11/125 (official)",
+                    preset = "51",
+                    source = "STN",
+                    selected = true,
+                    stprs = "51",
+                    atdp = "ISO 15765-4 CAN 11/500",
+                    atdpn = "6",
+                    probe = ProbeResult(
+                        kind = "uds-read",
+                        request = "22F190",
+                        response = listOf("7E8 10 14 62 F1 90 57 56 57"),
+                        answered = true,
+                        timedOut = false,
+                        elapsedMs = 42,
+                    ),
+                    elapsedMs = 120,
+                ),
+            ),
+            rawLog = emptyList(),
+        )
+        val json = report.toJson()
+        assertTrue(json.contains("\"schemaVersion\": \"1.0\""))
+        assertTrue(json.contains("\"protocolId\": \"stn-51\""))
+        assertTrue(json.contains("\"request\": \"22F190\""))
+        assertTrue(json.contains("\"answered\": true"))
+    }
+}

@@ -1,5 +1,20 @@
 package com.odeeby.core.obd
 
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+@Serializable
+data class JsonReport(
+    val schemaVersion: String,
+    val adapter: String?,
+    val firmware: String?,
+    val batteryVoltage: String?,
+    val startedAtMs: Long,
+    val finishedAtMs: Long,
+    val entries: List<SelfTestEntry>,
+)
+
 /**
  * Adapter & Protocol Self-Test.
  *
@@ -11,6 +26,7 @@ package com.odeeby.core.obd
  * Read-only by construction: probes are mode 01 PID 00, UDS 3E 00 then
  * 22 F190, a J1939 PGN request, or a raw-CAN listen. Nothing here writes.
  */
+@Serializable
 data class SelfTestEntry(
     val protocolId: String,
     val displayName: String,
@@ -25,6 +41,7 @@ data class SelfTestEntry(
     val note: String? = null,
 )
 
+@Serializable
 data class ProbeResult(
     val kind: String,
     val request: String,
@@ -43,6 +60,18 @@ data class SelfTestReport(
     val entries: List<SelfTestEntry>,
     val rawLog: List<LogEntry>,
 ) {
+    fun toJson(): String = Json { prettyPrint = true }.encodeToString(JsonReport.serializer(), toJsonReport())
+
+    private fun toJsonReport(): JsonReport = JsonReport(
+        schemaVersion = "1.0",
+        adapter = adapter,
+        firmware = firmware,
+        batteryVoltage = batteryVoltage,
+        startedAtMs = startedAtMs,
+        finishedAtMs = finishedAtMs,
+        entries = entries,
+    )
+
     fun toText(): String = buildString {
         appendLine("Odeeby adapter & protocol self-test")
         appendLine("Adapter: ${adapter ?: "unknown"}")
