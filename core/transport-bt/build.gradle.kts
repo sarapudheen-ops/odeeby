@@ -24,6 +24,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":core:obd"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
 

@@ -97,7 +97,7 @@ class AdapterSelfTest(
 
     private suspend fun testOne(protocol: Protocol): SelfTestEntry {
         val started = clock()
-        val select = session.sendRaw(Protocol.selectCommand(protocol))
+        val select = session.sendRaw(Protocols.selectCommand(protocol))
         val selected = !select.unsupported && !select.timedOut
         if (!selected) {
             return SelfTestEntry(

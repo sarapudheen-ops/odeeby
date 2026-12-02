@@ -175,7 +175,7 @@ class AdapterSession(
 
     /** Selects a protocol and records the choice. Read-only. */
     suspend fun selectProtocol(protocol: Protocol): CommandResult {
-        val result = queue.send(Protocol.selectCommand(protocol))
+        val result = queue.send(Protocols.selectCommand(protocol))
         if (!result.unsupported && !result.timedOut) {
             _protocol.value = protocol
         }
