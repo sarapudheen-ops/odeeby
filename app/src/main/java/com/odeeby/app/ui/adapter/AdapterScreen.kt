@@ -39,6 +39,14 @@ data class AdapterActions(
     val onSelfTest: () -> Unit,
 )
 
+/** One immutable snapshot of everything the adapter screen draws. */
+data class AdapterList(
+    val candidates: List<AdapterCandidate>,
+    val scanning: Boolean,
+    val problem: String?,
+    val bluetoothReady: Boolean,
+)
+
 /**
  * Adapter connection screen, in plain garage language.
  *
@@ -48,14 +56,15 @@ data class AdapterActions(
 @Composable
 fun AdapterScreen(
     state: AdapterState,
-    candidates: List<AdapterCandidate>,
-    scanning: Boolean,
+    list: AdapterList,
     busy: Boolean,
-    problem: String?,
-    bluetoothReady: Boolean,
     actions: AdapterActions,
     modifier: Modifier = Modifier,
 ) {
+    val candidates = list.candidates
+    val scanning = list.scanning
+    val problem = list.problem
+    val bluetoothReady = list.bluetoothReady
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
