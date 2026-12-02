@@ -24,6 +24,7 @@ object KlineFraming {
         KWP_1_BYTE_HEADER(1),
     }
 
+    /** Additive 8-bit checksum used by ISO 9141-2 and KWP2000. */
     fun checksum(bytes: ByteArray): Byte {
         var sum = 0
         for (b in bytes) sum = (sum + (b.toInt() and 0xFF)) and 0xFF
@@ -31,13 +32,18 @@ object KlineFraming {
     }
 
     /** Appends the additive checksum byte. */
-    fun withChecksum(bytes: ByteArray): ByteArray = bytes + checksum(bytes)
+    fun withChecksum(bytes: ByteArray): ByteArray {
+        var sum = 0
+        for (b in bytes) sum = (sum + (b.toInt() and 0xFF)) and 0xFF
+        return bytes + sum.toByte()
+    }
 
     fun verifyChecksum(frame: ByteArray): Boolean {
         if (frame.size < 2) return false
-        val expected = frame.last()
-        val actual = checksum(frame.copyOf(frame.size - 1))
-        return expected == actual
+        val expected = frame.last().toInt() and 0xFF
+        var sum = 0
+        for (index in 0 until frame.size - 1) sum = (sum + (frame[index].toInt() and 0xFF)) and 0xFF
+        return expected == sum
     }
 
     /** Builds a KWP2000 physical request frame with checksum. */

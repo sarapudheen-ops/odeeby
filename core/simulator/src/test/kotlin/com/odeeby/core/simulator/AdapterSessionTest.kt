@@ -1,5 +1,6 @@
 package com.odeeby.core.simulator
 
+import com.odeeby.core.obd.AdapterSelfTest
 import com.odeeby.core.obd.AdapterSession
 import com.odeeby.core.obd.Protocols
 import kotlinx.coroutines.test.runTest

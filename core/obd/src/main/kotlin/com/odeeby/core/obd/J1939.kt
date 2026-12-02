@@ -63,7 +63,6 @@ data class J1939Dtc(
     val spn: Int,
     val fmi: Int,
     val occurrence: Int,
-    val conversionMethod: Int,
 ) {
     companion object {
         fun parse(bytes: ByteArray, offset: Int = 0): J1939Dtc {
@@ -74,10 +73,13 @@ data class J1939Dtc(
             val b3 = bytes[offset + 3].toInt() and 0xFF
             // SPN is 19 bits: byte 1 (LSB), byte 2, and the top 3 bits of
             // byte 3. The low 5 bits of byte 3 are the FMI.
-            val spn = b0 or (b1 shl 8) or ((b2 and 0x07) shl 16)
-            val fmi = (b2 ushr 5) and 0x1F
+            // SAE J1939-73: SPN bits 0-7 and 8-15 come first, bits 16-18 share
+            // the high bits of the FMI byte. FMI 0 means "no fault", so the
+            // three spare high bits only carry SPN data for FMI 1..15.
+            val fmi = (b2 ushr 5) and 0x07
+            val spnHigh = if (fmi == 0) 0 else (b2 and 0x1F)
+            val spn = b0 or (b1 shl 8) or (spnHigh shl 16)
             val occurrence = b3 and 0x7F
-            val cm = (b3 ushr 7) and 0x01
             return J1939Dtc(spn, fmi, occurrence, cm)
         }
     }

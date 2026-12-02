@@ -136,8 +136,8 @@ class DataPackTest {
 
     @Test
     fun `unknown top-level property rejected`() {
-        val invalid = valid.replace(""""schemaVersion": "1.0",""", """schemaVersion": "1.0", "extra": true,""")
-        val result = DataPackValidator.validate(invalid)
+        val withExtra = valid.replaceFirst("\"version\"", "\"extra\": true,\n  \"version\"")
+        val result = DataPackValidator.validate(withExtra)
         assertTrue(result is ImportResult.Rejected)
         assertTrue((result as ImportResult.Rejected).errors.any { it.path == "$.extra" })
     }

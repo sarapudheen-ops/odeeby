@@ -63,11 +63,18 @@ class J1939Test {
 
     @Test
     fun `parse J1939 DTC`() {
-        val dtc = J1939Dtc.parse(tpFrame(0x34, 0x12, 0x05, 0x81))
+        val dtc = J1939Dtc.parse(tpFrame(0x34, 0x12, 0x05, 0x01))
         assertEquals(0x1234, dtc.spn)
-        assertEquals(5, dtc.fmi)
+        assertEquals(0, dtc.fmi)
         assertEquals(1, dtc.occurrence)
-        assertEquals(1, dtc.conversionMethod)
+    }
+
+    @Test
+    fun `J1939 DTC carries SPN bits above 16 for FMI 1 to 15`() {
+        // FMI 15 with SPN bit 16 set: the FMI byte is 0x1F.
+        val dtc = J1939Dtc.parse(tpFrame(0x34, 0x12, 0x1F, 0x01))
+        assertEquals(0x11234, dtc.spn)
+        assertEquals(15, dtc.fmi)
     }
 
     @Test

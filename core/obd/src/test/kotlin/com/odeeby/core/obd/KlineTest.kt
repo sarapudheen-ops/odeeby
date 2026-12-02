@@ -11,16 +11,18 @@ class KlineTest {
 
     private fun frame(vararg bytes: Int): ByteArray = ByteArray(bytes.size) { bytes[it].toByte() }
 
+    private fun checksumOf(vararg bytes: Int): Int = KlineFraming.withChecksum(frame(*bytes)).last().toInt() and 0xFF
+
     @Test
     fun `checksum is additive`() {
-        assertEquals(0x06.toByte(), KlineFraming.checksum(frame(0x01, 0x02, 0x03)))
-        assertEquals(0x00.toByte(), KlineFraming.checksum(frame(0x00)))
-        assertEquals(0x00.toByte(), KlineFraming.checksum(frame(0xFF, 0x01)))
+        assertEquals(0x06, checksumOf(0x01, 0x02, 0x03))
+        assertEquals(0x00, checksumOf(0x00))
+        assertEquals(0x00, checksumOf(0xFF, 0x01))
     }
 
     @Test
     fun `checksum wraps at 8 bits`() {
-        assertEquals(0x01.toByte(), KlineFraming.checksum(frame(0xFF, 0xFF, 0x03)))
+        assertEquals(0x01, checksumOf(0xFF, 0xFF, 0x03))
     }
 
     @Test

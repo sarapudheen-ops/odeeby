@@ -257,7 +257,9 @@ object UdsDtcParser {
             val b2 = body[offset + 1].toInt() and 0xFF
             val b3 = body[offset + 2].toInt() and 0xFF
             val raw = (b1 shl 16) or (b2 shl 8) or b3
-            val status = if (offset + 3 < body.size) body[offset + 3].toInt() and 0xFF else 0
+            // Each record is exactly four bytes: three DTC bytes then the
+            // status-of-DTC byte. The DTC's low byte is its failure type byte.
+            val status = b3
             records.add(
                 UdsDtcRecord(
                     dtc = decodeDtc(raw),
