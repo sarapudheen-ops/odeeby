@@ -31,8 +31,14 @@ class Terminal {
         val command = input.trim().uppercase()
         if (command.isEmpty()) return Submission(command, "Type a command first.")
         val refusal = when {
-            CommandBlocklist.isBlocked(command) -> CommandBlocklist.reasonFor(command)
-            isAdapterCommand(command) -> null
+            // The blocklist decides almost everything: it knows the adapter
+            // commands, the state-changing services and the protected DIDs.
+            isHexPayload(command) -> {
+                if (CommandBlocklist.isBlocked(command)) CommandBlocklist.reasonFor(command) else null
+            }
+            isAdapterCommand(command) -> {
+                if (CommandBlocklist.isBlocked(command)) CommandBlocklist.reasonFor(command) else null
+            }
             else -> "Only adapter commands (AT/ST/VT) or a read-only hex message may be typed here."
         }
         if (refusal == null) {
