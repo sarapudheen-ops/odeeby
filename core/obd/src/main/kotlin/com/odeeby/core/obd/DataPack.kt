@@ -83,6 +83,12 @@ sealed interface ImportResult {
 
 object DataPackValidator {
 
+    /** Returns null when [condition] holds, otherwise the validation message. */
+    private fun expect(condition: Boolean, message: String): String? = when {
+        condition -> null
+        else -> message
+    }
+
     private val json = Json { ignoreUnknownKeys = false; isLenient = false }
 
     private val idPattern = Regex("^[a-z0-9][a-z0-9._-]{1,63}$")
@@ -113,10 +119,10 @@ object DataPackValidator {
             if (key !in allowed) errors.add(ImportError("$.$key", "Unknown property"))
         }
 
-        requireString(root, "schemaVersion", "$", errors) { value -> if (value == "1.0") null else "must be '1.0'" }
-        requireString(root, "id", "$", errors) { value -> if (idPattern.matches(value)) null else "must match $idPattern" }
+        requireString(root, "schemaVersion", "$", errors) { value -> expect(value == "1.0", "must be '1.0'") }
+        requireString(root, "id", "$", errors) { value -> expect(idPattern.matches(value), "must match $idPattern") }
         requireString(root, "version", "$", errors) { value ->
-            if (versionPattern.matches(value)) null else "must be semantic version x.y.z"
+            expect(versionPattern.matches(value), "must be semantic version x.y.z")
         }
         optionalString(root, "displayName", "$", errors, maxLength = 120)
         optionalString(root, "brand", "$", errors, maxLength = 80)
@@ -141,11 +147,11 @@ object DataPackValidator {
         }
         val allowed = setOf("id", "mode", "pid", "name", "unit", "bytes", "formula", "ecu", "minValue", "maxValue", "provenance")
         rejectUnknown(element, allowed, path, errors)
-        requireString(element, "id", path, errors) { value -> if (idPattern.matches(value)) null else "must match $idPattern" }
-        requireString(element, "mode", path, errors) { value -> if (value in modes) null else "must be one of $modes" }
-        requireString(element, "pid", path, errors) { value -> if (pidPattern.matches(value)) null else "must be 2-4 hex digits" }
-        requireString(element, "name", path, errors) { value -> if (value.isNotEmpty()) null else "must not be empty" }
-        requireString(element, "formula", path, errors) { value -> if (value.isNotEmpty()) null else "must not be empty" }
+        requireString(element, "id", path, errors) { value -> expect(idPattern.matches(value), "must match $idPattern") }
+        requireString(element, "mode", path, errors) { value -> expect(value in modes, "must be one of $modes") }
+        requireString(element, "pid", path, errors) { value -> expect(pidPattern.matches(value), "must be 2-4 hex digits") }
+        requireString(element, "name", path, errors) { value -> expect(value.isNotEmpty(), "must not be empty") }
+        requireString(element, "formula", path, errors) { value -> expect(value.isNotEmpty(), "must not be empty") }
         optionalString(element, "unit", path, errors)
         optionalString(element, "ecu", path, errors)
         requireInt(element, "bytes", path, errors, 1..8)
@@ -161,10 +167,10 @@ object DataPackValidator {
         }
         rejectUnknown(element, setOf("code", "description", "severity", "provenance"), path, errors)
         requireString(element, "code", path, errors) { value ->
-            if (dtcPattern.matches(value)) null else "must be P/C/B/U + 4-6 hex digits"
+            expect(dtcPattern.matches(value), "must be P/C/B/U + 4-6 hex digits")
         }
-        requireString(element, "description", path, errors) { value -> if (value.isNotEmpty()) null else "must not be empty" }
-        optionalString(element, "severity", path, errors) { value -> if (value in severities) null else "must be one of $severities" }
+        requireString(element, "description", path, errors) { value -> expect(value.isNotEmpty(), "must not be empty") }
+        optionalString(element, "severity", path, errors) { value -> expect(value in severities, "must be one of $severities") }
         validateProvenance(element["provenance"], "$path.provenance", errors)
     }
 
@@ -175,9 +181,9 @@ object DataPackValidator {
         }
         rejectUnknown(element, setOf("id", "name", "address", "bus", "protocol", "provenance"), path, errors)
         requireString(element, "id", path, errors) { value -> if (value.isNotEmpty()) null else "must not be empty" }
-        requireString(element, "name", path, errors) { value -> if (value.isNotEmpty()) null else "must not be empty" }
-        requireString(element, "address", path, errors) { value -> if (addressPattern.matches(value)) null else "must be 3-8 hex digits" }
-        optionalString(element, "bus", path, errors) { value -> if (value in buses) null else "must be one of $buses" }
+        requireString(element, "name", path, errors) { value -> expect(value.isNotEmpty(), "must not be empty") }
+        requireString(element, "address", path, errors) { value -> expect(addressPattern.matches(value), "must be 3-8 hex digits") }
+        optionalString(element, "bus", path, errors) { value -> expect(value in buses, "must be one of $buses") }
         optionalString(element, "protocol", path, errors)
         validateProvenance(element["provenance"], "$path.provenance", errors)
     }
@@ -192,11 +198,11 @@ object DataPackValidator {
             return
         }
         rejectUnknown(element, setOf("source", "license", "date", "verification", "notes"), path, errors)
-        requireString(element, "source", path, errors) { value -> if (value.isNotEmpty()) null else "must not be empty" }
-        requireString(element, "license", path, errors) { value -> if (value.isNotEmpty()) null else "must not be empty" }
-        requireString(element, "date", path, errors) { value -> if (datePattern.matches(value)) null else "must be YYYY-MM-DD" }
+        requireString(element, "source", path, errors) { value -> expect(value.isNotEmpty(), "must not be empty") }
+        requireString(element, "license", path, errors) { value -> expect(value.isNotEmpty(), "must not be empty") }
+        requireString(element, "date", path, errors) { value -> expect(datePattern.matches(value), "must be YYYY-MM-DD") }
         requireString(element, "verification", path, errors) { value ->
-            if (value in verifications) null else "must be one of $verifications"
+            expect(value in verifications, "must be one of $verifications")
         }
         optionalString(element, "notes", path, errors)
     }

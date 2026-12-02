@@ -46,15 +46,15 @@ class FakeAdapter(
         val wakeupMs: Int = 0,
     )
 
-    private val _state = MutableStateFlow(LinkState.DISCONNECTED)
-    override val connectionState: Flow<LinkState> = _state.asStateFlow()
+    private val linkStateFlow = MutableStateFlow(LinkState.DISCONNECTED)
+    override val connectionState: Flow<LinkState> = linkStateFlow.asStateFlow()
 
-    private val _incoming = MutableSharedFlow<ByteArray>(
+    private val incomingFlow = MutableSharedFlow<ByteArray>(
         extraBufferCapacity = 1024,
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
 
-    override val isConnected: Boolean get() = _state.value == LinkState.CONNECTED
+    override val isConnected: Boolean get() = linkStateFlow.value == LinkState.CONNECTED
 
     /** Every payload written to the adapter, in order, for test assertions. */
     val written = mutableListOf<String>()
@@ -72,13 +72,13 @@ class FakeAdapter(
     private val ecus = mutableListOf<SimulatedEcu>()
 
     fun connect() {
-        _state.value = LinkState.CONNECTED
+        linkStateFlow.value = LinkState.CONNECTED
         ecus.clear()
         ecus.addAll(ecuFactory(state))
     }
 
     fun dropLink() {
-        _state.value = LinkState.DISCONNECTED
+        linkStateFlow.value = LinkState.DISCONNECTED
     }
 
     override suspend fun write(bytes: ByteArray) {
@@ -95,13 +95,13 @@ class FakeAdapter(
     }
 
     private fun emitRaw(line: String) {
-        _incoming.tryEmit((line + "\r").toByteArray(Charsets.US_ASCII))
+        incomingFlow.tryEmit((line + "\r").toByteArray(Charsets.US_ASCII))
     }
 
-    override fun incoming(): Flow<ByteArray> = _incoming.asSharedFlow()
+    override fun incoming(): Flow<ByteArray> = incomingFlow.asSharedFlow()
 
     override suspend fun close() {
-        _state.value = LinkState.DISCONNECTED
+        linkStateFlow.value = LinkState.DISCONNECTED
     }
 
     private fun emit(line: String) {
@@ -113,11 +113,11 @@ class FakeAdapter(
             append(line).append("\r")
             if (linefeed) append("\n")
         }
-        _incoming.tryEmit(framed.toByteArray(Charsets.US_ASCII))
+        incomingFlow.tryEmit(framed.toByteArray(Charsets.US_ASCII))
     }
 
     private fun emitPrompt() {
-        _incoming.tryEmit(">".toByteArray(Charsets.US_ASCII))
+        incomingFlow.tryEmit(">".toByteArray(Charsets.US_ASCII))
     }
 
     private fun respond(line: String) {
@@ -138,18 +138,51 @@ class FakeAdapter(
                 resetToDefaults()
                 emit("ELM327 v1.5")
             }
-            "ATE0" -> { echo = false; emit("OK") }
-            "ATE1" -> { echo = true; emit("OK") }
+            "ATE0" -> {
+                echo = false
+                emit("OK")
+            }
+            "ATE1" -> {
+                echo = true
+                emit("OK")
+            }
             "ATL0", "ATL1", "ATST", "ATCM" -> emit("OK")
-            "ATS0" -> { spaces = false; emit("OK") }
-            "ATS1" -> { spaces = true; emit("OK") }
-            "ATH0" -> { headers = false; emit("OK") }
-            "ATH1" -> { headers = true; emit("OK") }
-            "ATAL" -> { state = state.copy(allowLong = true); emit("OK") }
-            "ATCAF0" -> { state = state.copy(canAutoFormat = false); emit("OK") }
-            "ATCAF1" -> { state = state.copy(canAutoFormat = true); emit("OK") }
-            "ATCFC0" -> { state = state.copy(canFlowControl = false); emit("OK") }
-            "ATCFC1" -> { state = state.copy(canFlowControl = true); emit("OK") }
+            "ATS0" -> {
+                spaces = false
+                emit("OK")
+            }
+            "ATS1" -> {
+                spaces = true
+                emit("OK")
+            }
+            "ATH0" -> {
+                headers = false
+                emit("OK")
+            }
+            "ATH1" -> {
+                headers = true
+                emit("OK")
+            }
+            "ATAL" -> {
+                state = state.copy(allowLong = true)
+                emit("OK")
+            }
+            "ATCAF0" -> {
+                state = state.copy(canAutoFormat = false)
+                emit("OK")
+            }
+            "ATCAF1" -> {
+                state = state.copy(canAutoFormat = true)
+                emit("OK")
+            }
+            "ATCFC0" -> {
+                state = state.copy(canFlowControl = false)
+                emit("OK")
+            }
+            "ATCFC1" -> {
+                state = state.copy(canFlowControl = true)
+                emit("OK")
+            }
             "ATI" -> emit(deviceId)
             "AT@1" -> emit("OBDII to RS232 Interpreter")
             "AT@2" -> emit("Odeeby")
@@ -165,7 +198,11 @@ class FakeAdapter(
             upper == "ATSP0" -> selectAtProtocol("0")
             upper.startsWith("ATSP") -> {
                 val p = upper.removePrefix("ATSP")
-                if (p.length == 1 && p[0] in "0123456789ABC") selectAtProtocol(p) else emit("?")
+                if (p.length == 1 && p[0] in "0123456789ABC") {
+                    selectAtProtocol(p)
+                } else {
+                    emit("?")
+                }
             }
             upper == "ATDP" -> emit(describeProtocol(false))
             upper == "ATDPN" -> emit(describeProtocol(true))
@@ -187,13 +224,18 @@ class FakeAdapter(
                 if (arg.length in 3..8 && arg.all { it in '0'..'9' || it in 'A'..'F' }) {
                     state = state.copy(header = arg)
                     emit("OK")
-                } else emit("?")
+                } else {
+                    emit("?")
+                }
             }
             upper.startsWith("ATCP") -> {
                 state = state.copy(canPriority = upper.removePrefix("ATCP"))
                 emit("OK")
             }
-            upper == "ATAR" -> { state = state.copy(receiveFilter = null); emit("OK") }
+            upper == "ATAR" -> {
+                state = state.copy(receiveFilter = null)
+                emit("OK")
+            }
             upper.startsWith("ATCRA") -> {
                 val arg = upper.removePrefix("ATCRA")
                 state = state.copy(receiveFilter = arg.ifEmpty { null })
@@ -240,7 +282,9 @@ class FakeAdapter(
         if (v != null) {
             state = update(v)
             emit("OK")
-        } else emit("?")
+        } else {
+            emit("?")
+        }
     }
 
     private fun handleSt(upper: String) {
@@ -268,7 +312,9 @@ class FakeAdapter(
                     ecus.clear()
                     ecus.addAll(ecuFactory(state))
                     emit("OK")
-                } else emit("?")
+                } else {
+                    emit("?")
+                }
             }
             else -> emit("?")
         }

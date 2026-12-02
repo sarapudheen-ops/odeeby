@@ -201,7 +201,9 @@ class UdsEcu(
         val body = byteArrayOf(0x50, target.toByte(), 0x00, 0x32, 0x01, 0xF4.toByte())
         return if (respondPendingOnSession) {
             byteArrayOf(0x7F, 0x10, 0x78) + body
-        } else body
+        } else {
+            body
+        }
     }
 
     private fun handleReadDid(request: ByteArray): ByteArray {
@@ -232,7 +234,9 @@ class UdsEcu(
                 val mask = request.getOrElse(2) { 0xFF.toByte() }.toInt() and 0xFF
                 val matching = dtcStore.filter { it.status and mask != 0 }
                 val body = mutableListOf<Byte>()
-                body.add(0x59); body.add(request[1]); body.add(0x01)
+                body.add(0x59)
+                body.add(request[1])
+                body.add(0x01)
                 for (d in matching) {
                     body.add(((d.code ushr 16) and 0xFF).toByte())
                     body.add(((d.code ushr 8) and 0xFF).toByte())
@@ -243,7 +247,8 @@ class UdsEcu(
             }
             0x06 -> {
                 val body = mutableListOf<Byte>()
-                body.add(0x59); body.add(0x06)
+                body.add(0x59)
+                body.add(0x06)
                 body.add(((request.getOrElse(2) { 0 }.toInt() and 0xFF)).toByte())
                 body.add(0x01)
                 body.addAll(listOf<Byte>(0x12, 0x34, 0x56, 0x78, 0x01, 0x00, 0x28, 0x01, 0xF4.toByte()))
