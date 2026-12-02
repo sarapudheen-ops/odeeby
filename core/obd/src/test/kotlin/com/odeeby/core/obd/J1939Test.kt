@@ -14,18 +14,18 @@ class J1939Test {
 
     @Test
     fun `parse 29-bit id with PDU1 destination`() {
-        // Priority 6, PGN 0xEA11 (request to 0x11), source 0x00.
-        val id = J1939Id.parse(0x18EA1100.toInt())
+        // Priority 6, PF 0xEA (PDU1), destination 0x11, source 0x00.
+        val id = J1939Id.parse(0x18EA1100)
         assertEquals(6, id.priority)
         assertEquals(0xEA00, id.pgn)
         assertEquals(0x11, id.destination)
         assertEquals(0x00, id.source)
-        assertEquals(0x18EA1100.toInt(), id.raw)
+        assertEquals(0x18EA1100, id.raw)
     }
 
     @Test
     fun `parse 29-bit id with PDU2 broadcast`() {
-        val id = J1939Id.parse(0x18FECA00.toInt())
+        val id = J1939Id.parse(0x18FECA00)
         assertEquals(6, id.priority)
         assertEquals(0xFECA, id.pgn)
         assertNull(id.destination)
@@ -44,12 +44,7 @@ class J1939Test {
     @Test
     fun `parse DM1 message`() {
         // Lamps: MIL on.
-        val data = byteArrayOf(
-            0x01,
-            0x00,
-            0x00, 0x00, 0x00, 0x00,
-            0x34, 0x12, 0x05, 0x01,
-        )
+        val data = tpFrame(0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x34, 0x12, 0x05, 0x01)
         val dm1 = J1939Dm1.parse(data)
         assertTrue(dm1.malfunctionIndicatorLamp)
         assertFalse(dm1.redStopLamp)
@@ -61,14 +56,14 @@ class J1939Test {
 
     @Test
     fun `DM1 empty`() {
-        val dm1 = J1939Dm1.parse(byteArrayOf(0, 0))
+        val dm1 = J1939Dm1.parse(tpFrame(0, 0))
         assertFalse(dm1.malfunctionIndicatorLamp)
         assertTrue(dm1.dtcs.isEmpty())
     }
 
     @Test
     fun `parse J1939 DTC`() {
-        val dtc = J1939Dtc.parse(byteArrayOf(0x34, 0x12, 0x05, 0x81.toByte()))
+        val dtc = J1939Dtc.parse(tpFrame(0x34, 0x12, 0x05, 0x81))
         assertEquals(0x1234, dtc.spn)
         assertEquals(5, dtc.fmi)
         assertEquals(1, dtc.occurrence)
@@ -77,8 +72,7 @@ class J1939Test {
 
     @Test
     fun `parse BAM`() {
-        val frame = tpFrame(0x20, 0x14, 0x00, 0x05, 0xFF, 0xCA, 0xFE, 0x00)
-        val tp = J1939TpCodec.parse(frame)
+        val tp = J1939TpCodec.parse(tpFrame(0x20, 0x14, 0x00, 0x05, 0xFF, 0xCA, 0xFE, 0x00))
         assertTrue(tp is J1939Tp.Bam)
         val bam = tp as J1939Tp.Bam
         assertEquals(20, bam.messageSize)
@@ -88,8 +82,7 @@ class J1939Test {
 
     @Test
     fun `parse RTS`() {
-        val frame = tpFrame(0x10, 0x20, 0x00, 0x08, 0x04, 0xCB, 0xFE, 0x00)
-        val tp = J1939TpCodec.parse(frame)
+        val tp = J1939TpCodec.parse(tpFrame(0x10, 0x20, 0x00, 0x08, 0x04, 0xCB, 0xFE, 0x00))
         assertTrue(tp is J1939Tp.RequestToSend)
         val rts = tp as J1939Tp.RequestToSend
         assertEquals(32, rts.messageSize)
@@ -100,8 +93,7 @@ class J1939Test {
 
     @Test
     fun `parse CTS`() {
-        val frame = tpFrame(0x11, 0x02, 0x03, 0xFF, 0xFF, 0xCA, 0xFE, 0x00)
-        val tp = J1939TpCodec.parse(frame)
+        val tp = J1939TpCodec.parse(tpFrame(0x11, 0x02, 0x03, 0xFF, 0xFF, 0xCA, 0xFE, 0x00))
         assertTrue(tp is J1939Tp.ClearToSend)
         val cts = tp as J1939Tp.ClearToSend
         assertEquals(2, cts.packets)
@@ -110,17 +102,23 @@ class J1939Test {
 
     @Test
     fun `parse abort`() {
-        val frame = tpFrame(0xFF, 0x01, 0xFF, 0xFF, 0xFF, 0xDA, 0xFE, 0x00)
-        val tp = J1939TpCodec.parse(frame)
+        val tp = J1939TpCodec.parse(tpFrame(0xFF, 0x01, 0xFF, 0xFF, 0xFF, 0xED, 0xFE, 0x00))
         assertTrue(tp is J1939Tp.Abort)
-        assertEquals(1, (tp as J1939Tp.Abort).reason)
-        assertEquals(0xFEDA, tp.pgn)
+        val abort = tp as J1939Tp.Abort
+        assertEquals(1, abort.reason)
+        assertEquals(0xFEED, abort.pgn)
+    }
+
+    @Test
+    fun `parse malformed transport frame`() {
+        assertNull(J1939TpCodec.parse(tpFrame(0x20, 0x14)))
+        assertNull(J1939TpCodec.parse(tpFrame(0x99, 0x14, 0x00, 0x05, 0xFF, 0xCA, 0xFE, 0x00)))
     }
 
     @Test
     fun `request PGN payload`() {
         val data = J1939TpCodec.requestPgn(J1939Pgn.DM1_ACTIVE_DTC)
-        assertArrayEquals(byteArrayOf(0xCA.toByte(), 0xFE.toByte(), 0x00), data)
+        assertArrayEquals(tpFrame(0xCA, 0xFE, 0x00), data)
     }
 
     @Test
