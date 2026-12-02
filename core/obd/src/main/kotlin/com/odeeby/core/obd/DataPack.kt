@@ -118,7 +118,9 @@ object DataPackValidator {
 
         requireString(root, "schemaVersion", "$", errors) { value -> if (value == "1.0") null else "must be '1.0'" }
         requireString(root, "id", "$", errors) { value -> if (idPattern.matches(value)) null else "must match $idPattern" }
-        requireString(root, "version", "$", errors) { value -> if (versionPattern.matches(value)) null else "must be semantic version x.y.z" }
+        requireString(root, "version", "$", errors) { value ->
+            if (versionPattern.matches(value)) null else "must be semantic version x.y.z"
+        }
         optionalString(root, "displayName", "$", errors, maxLength = 120)
         optionalString(root, "brand", "$", errors, maxLength = 80)
         validateProvenance(root["provenance"], "$.provenance", errors)
@@ -161,7 +163,9 @@ object DataPackValidator {
             return
         }
         rejectUnknown(element, setOf("code", "description", "severity", "provenance"), path, errors)
-        requireString(element, "code", path, errors) { value -> if (dtcPattern.matches(value)) null else "must be P/C/B/U + 4-6 hex digits" }
+        requireString(element, "code", path, errors) { value ->
+            if (dtcPattern.matches(value)) null else "must be P/C/B/U + 4-6 hex digits"
+        }
         requireString(element, "description", path, errors) { value -> if (value.isNotEmpty()) null else "must not be empty" }
         optionalString(element, "severity", path, errors) { value -> if (value in severities) null else "must be one of $severities" }
         validateProvenance(element["provenance"], "$path.provenance", errors)
@@ -194,7 +198,9 @@ object DataPackValidator {
         requireString(element, "source", path, errors) { value -> if (value.isNotEmpty()) null else "must not be empty" }
         requireString(element, "license", path, errors) { value -> if (value.isNotEmpty()) null else "must not be empty" }
         requireString(element, "date", path, errors) { value -> if (datePattern.matches(value)) null else "must be YYYY-MM-DD" }
-        requireString(element, "verification", path, errors) { value -> if (value in verifications) null else "must be one of $verifications" }
+        requireString(element, "verification", path, errors) { value ->
+            if (value in verifications) null else "must be one of $verifications"
+        }
         optionalString(element, "notes", path, errors)
     }
 
