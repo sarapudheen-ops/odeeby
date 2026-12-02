@@ -81,8 +81,8 @@ class BleTransport(
             close()
             return false
         }
-        writeCharacteristic = pair.second
-        enableNotifications(pair.first)
+        writeCharacteristic = pair.write
+        enableNotifications(pair.notify)
         requestMtu()
         _state.value = LinkState.CONNECTED
         return true
