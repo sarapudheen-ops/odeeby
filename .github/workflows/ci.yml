@@ -133,16 +133,10 @@ jobs:
           {
             echo "CI tests failed for ${GITHUB_SHA} (${GITHUB_RUN_ID})."
             echo '```'
-            # Failing test ids and their messages come from the JUnit XML.
-            find . -path '*/build/test-results/*' -name 'TEST-*.xml' -print0 2>/dev/null \
-              | xargs -0 -r grep -l '<failure' \
-              | while read -r f; do
-                  sed -n 's/.*<testcase name="\([^"]*\)"[^>]*classname="\([^"]*\)".*/FAILED \2 > \1/p' "$f"
-                  sed -n 's/.*<failure message="\([^"]*\)".*/  reason: \1/p' "$f" | head -n 20
-                done
+            python3 tools/ci_report_tests.py 2>&1 || true
             echo '```'
             echo '```'
-            grep -E "^e: |^w: |> Task .*FAILED|AssertionError|expected:" test.log | head -n 120 || true
+            grep -E "^e: |> Task .*FAILED|AssertionError|expected:" test.log | head -n 80 || true
             echo '```'
           } > comment.md
           gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" -F body=@comment.md || true
