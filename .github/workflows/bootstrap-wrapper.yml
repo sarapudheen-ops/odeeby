@@ -4,6 +4,7 @@ on:
   push:
     branches: ["arena/**"]
     paths: [".github/workflows/bootstrap-wrapper.yml"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -13,35 +14,38 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          token: ${{ github.token }}
 
       - name: Download official Gradle distribution and extract wrapper
         run: |
-          set -euo pipefail
+          set -uo pipefail
           VERSION=8.11.1
-          curl -sSL --fail -o gradle.zip "https://services.gradle.org/distributions/gradle-${VERSION}-bin.zip"
-          curl -sSL --fail -o wrapper.jar.sha256 "https://services.gradle.org/distributions/gradle-${VERSION}-wrapper.jar.sha256"
-          unzip -o gradle.zip "gradle-${VERSION}/gradle/wrapper/gradle-wrapper.jar" -d extracted
-          cp "extracted/gradle-${VERSION}/gradle/wrapper/gradle-wrapper.jar" gradle/wrapper/gradle-wrapper.jar
-          echo "Expected: $(cat wrapper.jar.sha256)"
-          echo "Actual:   $(sha256sum gradle/wrapper/gradle-wrapper.jar | cut -d' ' -f1)"
-          echo "$(cat wrapper.jar.sha256)  gradle/wrapper/gradle-wrapper.jar" | sha256sum -c -
+          {
+            echo "== download distribution =="
+            curl -sSL --retry 3 --retry-delay 2 -o gradle.zip -w "dist HTTP %{http_code} %{size_download}\n" "https://services.gradle.org/distributions/gradle-${VERSION}-bin.zip"
+            echo "dist exit=$?"
+            echo "== download checksum =="
+            curl -sSL --retry 3 --retry-delay 2 -o wrapper.jar.sha256 -w "sum HTTP %{http_code} %{size_download}\n" "https://services.gradle.org/distributions/gradle-${VERSION}-wrapper.jar.sha256"
+            echo "sum exit=$?"
+            ls -la gradle.zip wrapper.jar.sha256 2>&1
+            head -c 200 wrapper.jar.sha256 2>/dev/null
+            echo
+            echo "== extract =="
+            unzip -o gradle.zip "gradle-${VERSION}/gradle/wrapper/gradle-wrapper.jar" -d extracted
+            echo "unzip exit=$?"
+            find extracted -type f 2>/dev/null
+          } 2>&1 | tee bootstrap.log
+          if [ -f "extracted/gradle-${VERSION}/gradle/wrapper/gradle-wrapper.jar" ]; then
+            cp "extracted/gradle-${VERSION}/gradle/wrapper/gradle-wrapper.jar" gradle/wrapper/gradle-wrapper.jar
+            echo "Expected: $(cat wrapper.jar.sha256)"
+            echo "Actual:   $(sha256sum gradle/wrapper/gradle-wrapper.jar | cut -d' ' -f1)"
+            echo "$(cat wrapper.jar.sha256)  gradle/wrapper/gradle-wrapper.jar" | sha256sum -c -
+            echo "OK" > result.txt
+          else
+            echo "FAILED" > result.txt
+          fi
           rm -rf gradle.zip wrapper.jar.sha256 extracted
           rm -f .github/workflows/bootstrap-wrapper.yml
-
-      - name: Report bootstrap failure
-        if: failure()
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          {
-            echo "Bootstrap failed for ${GITHUB_SHA}."
-            echo '```'
-            ls -la
-            echo '```'
-          } > comment.md
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" -F body=@comment.md || true
+          cat result.txt
 
       - name: Commit official wrapper
         if: success()
@@ -51,3 +55,16 @@ jobs:
           git add -A
           git commit -m "build: use official Gradle 8.11.1 wrapper jar from services.gradle.org"
           git push origin HEAD:${GITHUB_REF_NAME}
+
+      - name: Report
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "Bootstrap ${GITHUB_SHA}:"
+            echo '```'
+            cat bootstrap.log 2>/dev/null || echo "no log"
+            echo '```'
+          } > comment.md
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" -F body=@comment.md || true
