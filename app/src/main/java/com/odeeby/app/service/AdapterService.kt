@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.odeeby.app.MainActivity
+import com.odeeby.app.OdeebyApp
 import com.odeeby.app.adapter.AdapterConnectionManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -32,7 +33,7 @@ class AdapterService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        connections = AdapterConnectionManager(applicationContext)
+        connections = (application as OdeebyApp).connections
         createChannel()
         startForeground(NOTIFICATION_ID, buildNotification("Waiting for the adapter"))
     }

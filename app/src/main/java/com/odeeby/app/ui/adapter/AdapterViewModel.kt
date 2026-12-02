@@ -3,11 +3,14 @@ package com.odeeby.app.ui.adapter
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.odeeby.app.OdeebyApp
 import com.odeeby.app.adapter.AdapterCandidate
 import com.odeeby.app.adapter.AdapterConnectionManager
 import com.odeeby.app.adapter.BluetoothDiscovery
 import com.odeeby.core.obd.AdapterState
 import com.odeeby.core.obd.SelfTestReport
+import com.odeeby.core.obd.Terminal
+import com.odeeby.app.ui.terminal.TerminalLine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,7 +38,7 @@ data class AdapterUiState(
 class AdapterViewModel(application: Application) : AndroidViewModel(application) {
 
     private val discovery = BluetoothDiscovery(application)
-    private val connections = AdapterConnectionManager(application)
+    private val connections: AdapterConnectionManager = (application as OdeebyApp).connections
 
     private val _ui = MutableStateFlow(AdapterUiState())
     val ui: StateFlow<AdapterUiState> = _ui.asStateFlow()
@@ -106,6 +109,58 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
         _ui.value = _ui.value.copy(selfTestProgress = done to total)
     }
 
+    /** Transcript for the expert raw terminal. */
+    private val _terminal = MutableStateFlow<List<TerminalLine>>(listOf(EMPTY_TERMINAL_HINT))
+    val terminal: StateFlow<List<TerminalLine>> = _terminal.asStateFlow()
+
+    private var terminalGate = Terminal()
+
+    /**
+     * Reviews the line with [Terminal] and, only if it is allowed, sends it.
+     * Refusals are printed in the transcript with the reason and never reach
+     * the adapter.
+     */
+    fun sendTerminalLine(raw: String) {
+        val session = connections.adapter.currentSession
+        val submission = terminalGate.review(raw)
+        val refusal = submission.refusal
+        if (refusal != null) {
+            appendTerminal(TerminalLine("refused: $refusal", TerminalLine.Kind.REFUSED))
+            return
+        }
+        if (session == null) {
+            appendTerminal(TerminalLine("not connected", TerminalLine.Kind.NOTE))
+            return
+        }
+        viewModelScope.launch {
+            appendTerminal(TerminalLine("> ${submission.command}", TerminalLine.Kind.SENT))
+            appendTerminal(TerminalLine(terminalGate.describe(submission.command), TerminalLine.Kind.NOTE))
+            val result = runCatching { session.sendRaw(submission.command) }.getOrNull()
+            if (result == null) {
+                appendTerminal(TerminalLine("no answer", TerminalLine.Kind.NOTE))
+                return@launch
+            }
+            val answers = result.lines.filter { it.isNotBlank() }
+            if (answers.isEmpty()) {
+                appendTerminal(
+                    TerminalLine(if (result.timedOut) "timed out" else "no answer", TerminalLine.Kind.NOTE),
+                )
+            } else {
+                answers.forEach { appendTerminal(TerminalLine("< $it", TerminalLine.Kind.RECEIVED)) }
+            }
+        }
+    }
+
+    fun clearTerminal() {
+        terminalGate = Terminal()
+        _terminal.value = listOf(EMPTY_TERMINAL_HINT)
+    }
+
+    private fun appendTerminal(line: TerminalLine) {
+        val current = _terminal.value
+        _terminal.value = (current + line).takeLast(TERMINAL_LINES)
+    }
+
     fun runSelfTest() {
         viewModelScope.launch {
             _ui.value = _ui.value.copy(selfTestRunning = true, selfTestProgress = 0 to 0)
@@ -124,6 +179,12 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
     }
 
     companion object {
+        private const val TERMINAL_LINES = 400
+        private val EMPTY_TERMINAL_HINT = TerminalLine(
+            "Read-only terminal. Adapter commands and read-only messages only.",
+            TerminalLine.Kind.NOTE,
+        )
+
         /** Plain-language checklist shown before the first connection. */
         val FIRST_RUN_STEPS = listOf(
             "Plug the vLinker MC+ into the OBD socket, ignition on.",

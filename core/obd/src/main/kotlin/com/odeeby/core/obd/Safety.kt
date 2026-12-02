@@ -86,6 +86,13 @@ object CommandBlocklist {
         return !isDiagnosticPayload(cmd)
     }
 
+    /**
+     * True when the payload's OBD/UDS/KWP service is one the terminal may send
+     * without a grant. Unknown services are not read-only.
+     */
+    fun isReadOnlyService(service: String): Boolean =
+        service.trim().uppercase() in READ_ONLY_SERVICES
+
     /** Bare hex diagnostic payloads: read-only services only. */
     private fun isDiagnosticPayload(cmd: String): Boolean {
         if (cmd.isEmpty() || !cmd.all { it in '0'..'9' || it in 'A'..'F' }) return false

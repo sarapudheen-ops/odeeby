@@ -25,7 +25,8 @@ import kotlinx.coroutines.withContext
  *
  * SPP is used whenever the device is paired; BLE is the fallback because its
  * address rotates and GATT links are slower to set up. Only one connection is
- * ever open: a second connect closes the first.
+ * ever open: a second connect closes the first. The application creates one of
+ * these and every screen and service uses that same instance.
  */
 class AdapterConnectionManager(private val context: Context) {
 
