@@ -88,9 +88,14 @@ class FakeAdapter(
         for (raw in text.split("\r", "\n")) {
             val line = raw.trim()
             if (line.isEmpty()) continue
+            if (echo) emitRaw(line)
             respond(line)
         }
         emitPrompt()
+    }
+
+    private fun emitRaw(line: String) {
+        _incoming.tryEmit((line + "\r").toByteArray(Charsets.US_ASCII))
     }
 
     override fun incoming(): Flow<ByteArray> = _incoming.asSharedFlow()
@@ -312,7 +317,11 @@ class FakeAdapter(
 
     private fun formatResponse(ecu: SimulatedEcu, payload: ByteArray): String {
         val header = ecu.responseHeader(state.header)
-        val body = com.odeeby.core.obd.Hex.encode(payload)
+        val body = if (spaces) {
+            payload.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }
+        } else {
+            com.odeeby.core.obd.Hex.encode(payload)
+        }
         return if (headers) "$header $body" else body
     }
 
