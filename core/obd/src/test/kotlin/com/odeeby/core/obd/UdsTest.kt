@@ -106,18 +106,21 @@ class UdsTest {
 
     @Test
     fun `parse DTC list`() {
+        // 59 (service) 02 (report type) 01 (status availability mask),
+        // then two 4-byte records: DTC bytes 1-3 plus status-of-DTC.
         val payload = byteArrayOf(
             0x59, 0x02, 0x01,
             0x01, 0x23, 0x45, 0x2F,
             0x06, 0x78, 0x9A.toByte(), 0x08,
         )
         val records = UdsDtcParser.parseDtcList(payload)
-        assertEquals(2, records.size)
+        assertEquals("record count ${records.map { it.dtc }}", 2, records.size)
         assertEquals("P0123", records[0].dtc)
         assertEquals(0x45, records[0].failureType)
-        assertEquals(0x01, records[0].status)
-        assertTrue(records[0].statusFlags.testFailed)
+        assertEquals(0x2F, records[0].status)
+        assertTrue(records[0].statusFlags.confirmedDtc)
         assertEquals("P0678", records[1].dtc)
+        assertEquals(0x08, records[1].status)
     }
 
     @Test

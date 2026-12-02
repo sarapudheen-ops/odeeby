@@ -94,13 +94,17 @@ class AdapterSessionTest {
         s.selectProtocol(p)
         s.setHeader("7E1")
 
-        val request = byteArrayOf(0x2E, 0xF1.toByte(), 0x90.toByte(), 0x01)
+        // Not an identification DID: F180-F19F are read-only except F198/F199,
+        // and the simulator's security bit is off, so this only proves the
+        // grant path, not a working write recipe.
+        val did = 0x0102
+        val request = byteArrayOf(0x2E, 0x01, 0x02, 0x01)
         val readOnlyGate = SafetyGate(
             expertMode = { false },
             preconditionProvider = { Preconditions.unknown(Instant.now()) },
         )
         val denied = readOnlyGate.evaluate(
-            WriteRequest.Coding(ecuId = "7E1", protocolId = p.id, did = 0xF190, payload = request, backupRef = "b1"),
+            WriteRequest.Coding(ecuId = "7E1", protocolId = p.id, did = did, payload = request, backupRef = "b1"),
         )
         assertTrue("gate must deny in read-only mode but got $denied", denied is GateDecision.Denied)
 
@@ -119,9 +123,21 @@ class AdapterSessionTest {
             preconditionProvider = { Preconditions(12.6, true, false, true, Instant.now()) },
         )
         val allowed = expertGate.evaluate(
-            WriteRequest.Coding(ecuId = "7E1", protocolId = p.id, did = 0xF190, payload = request, backupRef = "b1"),
+            WriteRequest.Coding(ecuId = "7E1", protocolId = p.id, did = did, payload = request, backupRef = "b1"),
         )
         assertTrue("expert gate should allow a fresh, stationary coding write: $allowed", allowed is GateDecision.Allowed)
+
+        // Identification DIDs stay read-only even for an expert with a grant.
+        val ident = expertGate.evaluate(
+            WriteRequest.Coding(
+                ecuId = "7E1",
+                protocolId = p.id,
+                did = 0xF190,
+                payload = byteArrayOf(0x2E, 0xF1.toByte(), 0x90.toByte(), 0x01),
+                backupRef = "b2",
+            ),
+        )
+        assertTrue("F190 must never be writable, got $ident", ident is GateDecision.Denied)
         s.close()
     }
 
