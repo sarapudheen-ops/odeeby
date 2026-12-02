@@ -80,7 +80,7 @@ data class J1939Dtc(
             val spnHigh = if (fmi == 0) 0 else (b2 and 0x1F)
             val spn = b0 or (b1 shl 8) or (spnHigh shl 16)
             val occurrence = b3 and 0x7F
-            return J1939Dtc(spn, fmi, occurrence, cm)
+            return J1939Dtc(spn, fmi, occurrence)
         }
     }
 }
