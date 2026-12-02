@@ -100,18 +100,18 @@ object Protocols {
      * alternative kept so both can be exercised on the self-test screen.
      */
     val stnMsCanPresetsOfficial: List<Protocol> = listOf(
-        Protocol("stn-51", "STN MS-CAN 11/125 (official)", BusFamily.MS_CAN, ProtocolSource.STN, "51", "MS-CAN, 11-bit, 125 kbit/s, pins 3/11", sourceDocumented = true),
-        Protocol("stn-52", "STN MS-CAN 29/125 (official)", BusFamily.MS_CAN, ProtocolSource.STN, "52", "MS-CAN, 29-bit, 125 kbit/s, pins 3/11", sourceDocumented = true),
-        Protocol("stn-53", "STN MS-CAN 11/125 ISO-TP (official)", BusFamily.MS_CAN, ProtocolSource.STN, "53", "MS-CAN ISO-TP, 11-bit, 125 kbit/s", sourceDocumented = true),
-        Protocol("stn-54", "STN MS-CAN 29/125 ISO-TP (official)", BusFamily.MS_CAN, ProtocolSource.STN, "54", "MS-CAN ISO-TP, 29-bit, 125 kbit/s", sourceDocumented = true),
+        stn("51", "STN MS-CAN 11/125 (official)", BusFamily.MS_CAN, "MS-CAN, 11-bit, 125 kbit/s, pins 3/11"),
+        stn("52", "STN MS-CAN 29/125 (official)", BusFamily.MS_CAN, "MS-CAN, 29-bit, 125 kbit/s, pins 3/11"),
+        stn("53", "STN MS-CAN 11/125 ISO-TP (official)", BusFamily.MS_CAN, "MS-CAN ISO-TP, 11-bit, 125 kbit/s"),
+        stn("54", "STN MS-CAN 29/125 ISO-TP (official)", BusFamily.MS_CAN, "MS-CAN ISO-TP, 29-bit, 125 kbit/s"),
     )
 
     /** OBDLink's official FRPM mapping: 61-64 = SW-CAN/GMLAN (33.3 kbit/s, pin 1). */
     val stnSwCanPresetsOfficial: List<Protocol> = listOf(
-        Protocol("stn-61", "STN SW-CAN 11/33.3 (official)", BusFamily.SW_CAN, ProtocolSource.STN, "61", "SW-CAN/GMLAN, 11-bit, 33.3 kbit/s, pin 1", sourceDocumented = true),
-        Protocol("stn-62", "STN SW-CAN 29/33.3 (official)", BusFamily.SW_CAN, ProtocolSource.STN, "62", "SW-CAN/GMLAN, 29-bit, 33.3 kbit/s, pin 1", sourceDocumented = true),
-        Protocol("stn-63", "STN SW-CAN 11/33.3 ISO-TP (official)", BusFamily.SW_CAN, ProtocolSource.STN, "63", "SW-CAN ISO-TP, 11-bit, 33.3 kbit/s", sourceDocumented = true),
-        Protocol("stn-64", "STN SW-CAN 29/33.3 ISO-TP (official)", BusFamily.SW_CAN, ProtocolSource.STN, "64", "SW-CAN ISO-TP, 29-bit, 33.3 kbit/s", sourceDocumented = true),
+        stn("61", "STN SW-CAN 11/33.3 (official)", BusFamily.SW_CAN, "SW-CAN/GMLAN, 11-bit, 33.3 kbit/s, pin 1"),
+        stn("62", "STN SW-CAN 29/33.3 (official)", BusFamily.SW_CAN, "SW-CAN/GMLAN, 29-bit, 33.3 kbit/s, pin 1"),
+        stn("63", "STN SW-CAN 11/33.3 ISO-TP (official)", BusFamily.SW_CAN, "SW-CAN ISO-TP, 11-bit, 33.3 kbit/s"),
+        stn("64", "STN SW-CAN 29/33.3 ISO-TP (official)", BusFamily.SW_CAN, "SW-CAN ISO-TP, 29-bit, 33.3 kbit/s"),
     )
 
     /**
@@ -153,6 +153,17 @@ object Protocols {
             sourceDocumented = false,
         ),
     )
+
+    private fun stn(preset: String, name: String, bus: BusFamily, description: String): Protocol =
+        Protocol(
+            id = "stn-$preset",
+            displayName = name,
+            bus = bus,
+            source = ProtocolSource.STN,
+            preset = preset,
+            description = description,
+            sourceDocumented = true,
+        )
 
     /** All presets in the order the full detection sweep tries them. */
     val all: List<Protocol> = buildList {

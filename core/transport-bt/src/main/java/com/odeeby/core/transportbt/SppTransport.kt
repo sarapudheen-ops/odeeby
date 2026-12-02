@@ -70,14 +70,18 @@ class SppTransport(
         val buffer = ByteArray(2048)
         try {
             val input = s.inputStream
-            while (scope.isActive && s.isConnected) {
+            var keepReading = scope.isActive && s.isConnected
+            while (keepReading) {
                 val read = try {
                     input.read(buffer)
                 } catch (_: IOException) {
-                    break
+                    -1
                 }
-                if (read <= 0) break
-                _incoming.emit(buffer.copyOf(read))
+                if (read <= 0) {
+                    keepReading = false
+                } else {
+                    _incoming.emit(buffer.copyOf(read))
+                }
             }
         } finally {
             if (_state.value == LinkState.CONNECTED) _state.value = LinkState.DISCONNECTED

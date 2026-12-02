@@ -12,7 +12,6 @@ import android.os.Build
 import com.odeeby.core.obd.AdapterLink
 import com.odeeby.core.obd.LinkState
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -34,7 +33,6 @@ import java.util.UUID
 class BleTransport(
     private val context: Context,
     private val device: BluetoothDevice,
-    private val scope: CoroutineScope,
 ) : AdapterLink {
 
     private val _state = MutableStateFlow(LinkState.DISCONNECTED)
@@ -66,25 +64,24 @@ class BleTransport(
         } else {
             device.connectGatt(context, false, callback)
         }
+        val result = linkAndDiscover()
+        if (!result) {
+            close()
+            return false
+        }
+        _state.value = LinkState.CONNECTED
+        return true
+    }
+
+    private suspend fun linkAndDiscover(): Boolean {
         val linked = withTimeoutOrNull(CONNECT_TIMEOUT_MS) { connected.await() } ?: false
-        if (!linked) {
-            close()
-            return false
-        }
+        if (!linked) return false
         val discovered = withTimeoutOrNull(SERVICE_TIMEOUT_MS) { servicesDiscovered.await() } ?: false
-        if (!discovered) {
-            close()
-            return false
-        }
-        val pair = selectNotifyWritePair(gatt ?: return false)
-        if (pair == null) {
-            close()
-            return false
-        }
+        if (!discovered) return false
+        val pair = gatt?.let { selectNotifyWritePair(it) } ?: return false
         writeCharacteristic = pair.write
         enableNotifications(pair.notify)
         requestMtu()
-        _state.value = LinkState.CONNECTED
         return true
     }
 
@@ -178,8 +175,8 @@ class BleTransport(
 
     @SuppressLint("MissingPermission")
     override suspend fun write(bytes: ByteArray) {
-        val g = gatt ?: throw IllegalStateException("Not connected")
-        val c = writeCharacteristic ?: throw IllegalStateException("No write characteristic")
+        val g = gatt ?: error("Not connected")
+        val c = writeCharacteristic ?: error("No write characteristic")
         writeMutex.withLock {
             // BLE writes must fit the negotiated MTU. The queue sends short
             // commands, but long requests are chunked defensively.

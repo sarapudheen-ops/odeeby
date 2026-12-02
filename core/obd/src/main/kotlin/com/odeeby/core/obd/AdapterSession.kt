@@ -31,7 +31,12 @@ data class CapabilityReport(
         appendLine("STN device (STDI): ${stnDevice ?: "not reported"}")
         appendLine("Battery: ${batteryVoltage ?: "unknown"}")
         appendLine("Protocol: ${protocolDescription ?: "unknown"} (${protocolNumber ?: "?"})")
-        appendLine("Long requests: ${longRequestSupported?.let { if (it) "yes (~${maxLongRequestBytes ?: "?"} bytes)" else "no" } ?: "unknown"}")
+        val longText = when (longRequestSupported) {
+            true -> "yes (~${maxLongRequestBytes ?: "?"} bytes)"
+            false -> "no"
+            null -> "unknown"
+        }
+        appendLine("Long requests: $longText")
         appendLine("ST commands supported: ${supportedStCommands.joinToString(", ").ifEmpty { "none" }}")
         appendLine("VT commands supported: ${supportedVtCommands.joinToString(", ").ifEmpty { "none" }}")
         appendLine("VT commands unsupported: ${unsupportedVtCommands.joinToString(", ").ifEmpty { "none" }}")
@@ -105,7 +110,7 @@ class AdapterSession(
         val dP = queue.sendTolerant("ATDP")
         val dpn = queue.sendTolerant("ATDPN")
 
-        val (supportedSt, unsupportedSt) = probeStCommands()
+        val (supportedSt, _) = probeStCommands()
         val (supportedVt, unsupportedVt) = probeVtCommands()
         val longProbe = probeLongRequests()
 
@@ -113,7 +118,7 @@ class AdapterSession(
             adapterName = ati.lines.firstOrNull { it.contains("vLinker", true) || it.contains("ELM", true) }
                 ?: ati.firstLine.ifBlank { null },
             deviceId = at1.firstLine.ifBlank { null },
-            firmwareVersion = vtvers.firstLine.ifBlank { null },
+            firmwareVersion = vtvers.firstLine.ifBlank { sti.firstLine.ifBlank { null } },
             stnFirmware = stvr.firstLine.ifBlank { null },
             stnDevice = stdi.firstLine.ifBlank { null },
             batteryVoltage = atrv.firstLine.ifBlank { null },
@@ -133,7 +138,10 @@ class AdapterSession(
         // STPO and STPC are deliberately not probed: they can close the
         // protocol / drop the link. STPBR (baud) and STPTO (timeout) writes
         // are also skipped; only read-only queries are used here.
-        val probes = listOf("STPBRR", "STPTRQ", "STCAF", "STCSEGR", "STCSWM", "STCTR", "STFA", "STVR", "STDI", "STI", "STIX", "STSN", "STBC")
+        val probes = listOf(
+            "STPBRR", "STPTRQ", "STCAF", "STCSEGR", "STCSWM", "STCTR", "STFA",
+            "STVR", "STDI", "STI", "STIX", "STSN", "STBC",
+        )
         val supported = mutableListOf<String>()
         val unsupported = mutableListOf<String>()
         for (p in probes) {

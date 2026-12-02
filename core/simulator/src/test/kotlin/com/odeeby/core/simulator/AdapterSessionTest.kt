@@ -4,7 +4,6 @@ import com.odeeby.core.obd.AdapterSession
 import com.odeeby.core.obd.Protocols
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test

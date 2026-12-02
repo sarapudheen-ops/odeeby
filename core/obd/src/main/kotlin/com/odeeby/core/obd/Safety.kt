@@ -80,9 +80,12 @@ object CommandBlocklist {
         // Explicit block wins over any read-prefix allowance.
         if (cmd in exact) return true
         if (fragments.any { cmd.contains(it.replace(" ", "")) }) return true
-        if (allowedReadPrefixes.any { cmd == it || cmd.startsWith(it) }) return false
-        if (isDiagnosticPayload(cmd)) return false
-        return false
+        // Unknown AT/ST/VT commands are refused: the terminal is a diagnostic
+        // tool, not a general adapter console. Bare read-only payloads pass.
+        if (cmd.startsWith("AT") || cmd.startsWith("ST") || cmd.startsWith("VT")) {
+            return allowedReadPrefixes.none { cmd == it || cmd.startsWith(it) }
+        }
+        return !isDiagnosticPayload(cmd)
     }
 
     /** Bare hex diagnostic payloads: read-only services only. */
@@ -364,19 +367,19 @@ class SafetyGate(
 
     private fun checkPreconditions(p: Preconditions, requirement: WriteRequirement): String? {
         val now = Instant.now(clock)
-        if (!p.isFresh(now)) return "Vehicle state is stale. Re-read voltage and engine state."
-        val voltage = p.batteryVoltage ?: return "Battery voltage is unknown. Start the engine or charge the battery."
-        if (voltage < MIN_WRITE_VOLTAGE) {
-            return "Battery voltage ${"%.1f".format(voltage)} V is below ${MIN_WRITE_VOLTAGE} V."
-        }
-        if (p.ignitionOn != true) return "Ignition state is unknown or off."
-        if (p.vehicleStationary != true) return "Vehicle must be stationary (speed unknown counts as a failure)."
-        return when (requirement) {
-            WriteRequirement.EngineOff ->
-                if (p.engineRunning != false) "Engine must be off (running or unknown is not allowed)." else null
-            WriteRequirement.EngineRunning ->
-                if (p.engineRunning != true) "Engine must be running (off or unknown is not allowed)." else null
-            WriteRequirement.Either -> null
+        val voltage = p.batteryVoltage
+        return when {
+            !p.isFresh(now) -> "Vehicle state is stale. Re-read voltage and engine state."
+            voltage == null -> "Battery voltage is unknown. Start the engine or charge the battery."
+            voltage < MIN_WRITE_VOLTAGE ->
+                "Battery voltage ${"%.1f".format(voltage)} V is below ${MIN_WRITE_VOLTAGE} V."
+            p.ignitionOn != true -> "Ignition state is unknown or off."
+            p.vehicleStationary != true -> "Vehicle must be stationary (speed unknown counts as a failure)."
+            requirement == WriteRequirement.EngineOff && p.engineRunning != false ->
+                "Engine must be off (running or unknown is not allowed)."
+            requirement == WriteRequirement.EngineRunning && p.engineRunning != true ->
+                "Engine must be running (off or unknown is not allowed)."
+            else -> null
         }
     }
 

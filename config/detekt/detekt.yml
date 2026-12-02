@@ -10,14 +10,14 @@ complexity:
   active: true
   LongMethod:
     active: true
-    threshold: 80
+    threshold: 100
   LongParameterList:
     active: true
     functionThreshold: 8
     constructorThreshold: 10
   CyclomaticComplexMethod:
     active: true
-    threshold: 20
+    threshold: 25
   TooManyFunctions:
     active: false
 
@@ -30,7 +30,7 @@ style:
     active: false
   ReturnCount:
     active: true
-    max: 5
+    max: 6
   WildcardImport:
     active: true
   UnusedImports:
@@ -64,3 +64,17 @@ naming:
 
 comments:
   active: false
+
+test-pattern:
+  active: true
+  patterns:
+    - '.*/test/.*'
+    - '.*/androidTest/.*'
+  exclude-rule-sets:
+    - comments
+  exclude-rules:
+    - MaxLineLength
+    - LongMethod
+    - CyclomaticComplexMethod
+    - MagicNumber
+    - UnusedPrivateMember

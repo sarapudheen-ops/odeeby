@@ -82,7 +82,7 @@ class FakeAdapter(
     }
 
     override suspend fun write(bytes: ByteArray) {
-        if (!isConnected) throw IllegalStateException("Fake adapter is not connected")
+        if (!isConnected) error("Fake adapter is not connected")
         val text = String(bytes, Charsets.US_ASCII)
         synchronized(written) { written.add(text.trim()) }
         for (raw in text.split("\r", "\n")) {
@@ -118,59 +118,65 @@ class FakeAdapter(
     private fun respond(line: String) {
         val upper = line.uppercase()
         when {
-            upper == "ATZ" || upper == "ATD" || upper == "ATWS" -> {
+            handleSystemCommand(upper) -> Unit
+            handleProtocolCommand(upper) -> Unit
+            handleRoutingCommand(upper) -> Unit
+            upper.startsWith("STP") -> handleSt(upper)
+            upper.startsWith("VT") -> handleVt(upper)
+            else -> handlePayload(line)
+        }
+    }
+
+    private fun handleSystemCommand(upper: String): Boolean {
+        when (upper) {
+            "ATZ", "ATD", "ATWS" -> {
                 resetToDefaults()
                 emit("ELM327 v1.5")
             }
-            upper == "ATE0" -> { echo = false; emit("OK") }
-            upper == "ATE1" -> { echo = true; emit("OK") }
-            upper == "ATL0" -> { emit("OK") }
-            upper == "ATL1" -> { emit("OK") }
-            upper == "ATS0" -> { spaces = false; emit("OK") }
-            upper == "ATS1" -> { spaces = true; emit("OK") }
-            upper == "ATH0" -> { headers = false; emit("OK") }
-            upper == "ATH1" -> { headers = true; emit("OK") }
-            upper == "ATAT0" || upper == "ATAT1" || upper == "ATAT2" -> {
-                state = state.copy(adaptiveTiming = upper.last().toString())
-                emit("OK")
-            }
-            upper == "ATAL" -> { state = state.copy(allowLong = true); emit("OK") }
-            upper == "ATCAF0" -> { state = state.copy(canAutoFormat = false); emit("OK") }
-            upper == "ATCAF1" -> { state = state.copy(canAutoFormat = true); emit("OK") }
-            upper == "ATCFC0" -> { state = state.copy(canFlowControl = false); emit("OK") }
-            upper == "ATCFC1" -> { state = state.copy(canFlowControl = true); emit("OK") }
-            upper == "ATSP0" -> {
-                protocolAuto = true
-                state = state.copy(atSp = "0")
-                ecus.clear()
-                ecus.addAll(ecuFactory(state))
-                emit("OK")
-            }
+            "ATE0" -> { echo = false; emit("OK") }
+            "ATE1" -> { echo = true; emit("OK") }
+            "ATL0", "ATL1", "ATST", "ATCM" -> emit("OK")
+            "ATS0" -> { spaces = false; emit("OK") }
+            "ATS1" -> { spaces = true; emit("OK") }
+            "ATH0" -> { headers = false; emit("OK") }
+            "ATH1" -> { headers = true; emit("OK") }
+            "ATAL" -> { state = state.copy(allowLong = true); emit("OK") }
+            "ATCAF0" -> { state = state.copy(canAutoFormat = false); emit("OK") }
+            "ATCAF1" -> { state = state.copy(canAutoFormat = true); emit("OK") }
+            "ATCFC0" -> { state = state.copy(canFlowControl = false); emit("OK") }
+            "ATCFC1" -> { state = state.copy(canFlowControl = true); emit("OK") }
+            "ATI" -> emit(deviceId)
+            "AT@1" -> emit("OBDII to RS232 Interpreter")
+            "AT@2" -> emit("Odeeby")
+            "ATRV", "ATV" -> emit("12.6V")
+            "ATSP00" -> emit("OK")
+            else -> return false
+        }
+        return true
+    }
+
+    private fun handleProtocolCommand(upper: String): Boolean {
+        when {
+            upper == "ATSP0" -> selectAtProtocol("0")
             upper.startsWith("ATSP") -> {
                 val p = upper.removePrefix("ATSP")
-                if (p.length == 1 && p[0] in "0123456789ABC") {
-                    protocolAuto = false
-                    state = state.copy(atSp = p)
-                    ecus.clear()
-                    ecus.addAll(ecuFactory(state))
-                    emit("OK")
-                } else emit("?")
+                if (p.length == 1 && p[0] in "0123456789ABC") selectAtProtocol(p) else emit("?")
             }
             upper == "ATDP" -> emit(describeProtocol(false))
             upper == "ATDPN" -> emit(describeProtocol(true))
-            upper == "ATI" -> emit(deviceId)
-            upper == "AT@1" -> emit("OBDII to RS232 Interpreter")
-            upper == "AT@2" -> emit("Odeeby")
-            upper == "ATRV" -> emit("12.6V")
-            upper == "ATST" -> emit("OK")
-            upper.startsWith("ATST") -> {
-                val v = upper.removePrefix("ATST").toIntOrNull()
-                if (v != null) { state = state.copy(timeoutMs = v * 4); emit("OK") } else emit("?")
+            upper.startsWith("ATAT") -> {
+                state = state.copy(adaptiveTiming = upper.last().toString())
+                emit("OK")
             }
-            upper.startsWith("ATSW") -> {
-                val v = upper.removePrefix("ATSW").toIntOrNull()
-                if (v != null) { state = state.copy(wakeupMs = v * 20); emit("OK") } else emit("?")
-            }
+            upper.startsWith("ATST") -> updateInt(upper.removePrefix("ATST")) { v -> state.copy(timeoutMs = v * 4) }
+            upper.startsWith("ATSW") -> updateInt(upper.removePrefix("ATSW")) { v -> state.copy(wakeupMs = v * 20) }
+            else -> return false
+        }
+        return true
+    }
+
+    private fun handleRoutingCommand(upper: String): Boolean {
+        when {
             upper.startsWith("ATSH") -> {
                 val arg = upper.removePrefix("ATSH")
                 if (arg.length in 3..8 && arg.all { it in '0'..'9' || it in 'A'..'F' }) {
@@ -178,28 +184,58 @@ class FakeAdapter(
                     emit("OK")
                 } else emit("?")
             }
-            upper.startsWith("ATCP") -> { state = state.copy(canPriority = upper.removePrefix("ATCP")); emit("OK") }
+            upper.startsWith("ATCP") -> {
+                state = state.copy(canPriority = upper.removePrefix("ATCP"))
+                emit("OK")
+            }
             upper == "ATAR" -> { state = state.copy(receiveFilter = null); emit("OK") }
             upper.startsWith("ATCRA") -> {
                 val arg = upper.removePrefix("ATCRA")
                 state = state.copy(receiveFilter = arg.ifEmpty { null })
                 emit("OK")
             }
-            upper.startsWith("ATCF") -> { state = state.copy(receiveFilter = upper.removePrefix("ATCF")); emit("OK") }
-            upper.startsWith("ATCM") -> { emit("OK") }
-            upper.startsWith("ATFCSH") -> { state = state.copy(flowControlHeader = upper.removePrefix("ATFCSH")); emit("OK") }
-            upper.startsWith("ATFCSD") -> { state = state.copy(flowControlData = upper.removePrefix("ATFCSD")); emit("OK") }
-            upper.startsWith("ATFCSM") -> { state = state.copy(flowControlMode = upper.removePrefix("ATFCSM")); emit("OK") }
-            upper.startsWith("ATCEA") -> { state = state.copy(extendedAddressing = upper.removePrefix("ATCEA")); emit("OK") }
+            upper.startsWith("ATCF") -> {
+                state = state.copy(receiveFilter = upper.removePrefix("ATCF"))
+                emit("OK")
+            }
+            upper.startsWith("ATFCSH") -> {
+                state = state.copy(flowControlHeader = upper.removePrefix("ATFCSH"))
+                emit("OK")
+            }
+            upper.startsWith("ATFCSD") -> {
+                state = state.copy(flowControlData = upper.removePrefix("ATFCSD"))
+                emit("OK")
+            }
+            upper.startsWith("ATFCSM") -> {
+                state = state.copy(flowControlMode = upper.removePrefix("ATFCSM"))
+                emit("OK")
+            }
+            upper.startsWith("ATCEA") -> {
+                state = state.copy(extendedAddressing = upper.removePrefix("ATCEA"))
+                emit("OK")
+            }
             upper.startsWith("ATIIA") || upper.startsWith("ATIB") || upper.startsWith("ATFI") ||
-                upper.startsWith("ATWM") || upper.startsWith("ATBD") || upper.startsWith("ATKW") -> emit("OK")
-            upper == "ATSP00" -> emit("OK")
-            upper.startsWith("ATPP") -> emit("OK")
-            upper == "ATV" -> emit("12.6V")
-            upper.startsWith("STP") -> handleSt(upper)
-            upper.startsWith("VT") -> handleVt(upper)
-            else -> handlePayload(line)
+                upper.startsWith("ATWM") || upper.startsWith("ATBD") || upper.startsWith("ATKW") ||
+                upper.startsWith("ATPP") -> emit("OK")
+            else -> return false
         }
+        return true
+    }
+
+    private fun selectAtProtocol(p: String) {
+        protocolAuto = p == "0"
+        state = state.copy(atSp = p)
+        ecus.clear()
+        ecus.addAll(ecuFactory(state))
+        emit("OK")
+    }
+
+    private fun updateInt(value: String, update: (Int) -> ProtocolSelection) {
+        val v = value.toIntOrNull()
+        if (v != null) {
+            state = update(v)
+            emit("OK")
+        } else emit("?")
     }
 
     private fun handleSt(upper: String) {
