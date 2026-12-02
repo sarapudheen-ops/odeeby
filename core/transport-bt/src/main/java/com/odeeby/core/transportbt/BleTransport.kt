@@ -161,11 +161,7 @@ class BleTransport(
             incomingFlow.tryEmit(value)
         }
 
-        override fun onCharacteristicChanged(
-            gatt: BluetoothGatt,
-            characteristic: BluetoothGattCharacteristic,
-            value: ByteArray,
-        ) {
+        override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
             incomingFlow.tryEmit(value)
         }
     }
