@@ -102,13 +102,13 @@ class AdapterSessionTest {
         val denied = readOnlyGate.evaluate(
             WriteRequest.Coding(ecuId = "7E1", protocolId = p.id, did = 0xF190, payload = request, backupRef = "b1"),
         )
-        assertTrue(denied is GateDecision.Denied)
+        assertTrue("gate must deny in read-only mode but got $denied", denied is GateDecision.Denied)
 
         // Nothing may reach the bus while the session is still read-only.
         // A framed ISO-TP request is sent as a length-prefixed single frame,
         // so look for the payload anywhere in what the fake recorded.
         val leaked = fake.busWrites.filter { it.contains("2EF190") || it.contains("2EF1") }
-        assertTrue("read-only session leaked a write: ${fake.busWrites}\nLeaked: $leaked", leaked.isEmpty())
+        assertTrue("read-only session leaked a write: $leaked\nall: ${fake.busWrites}", leaked.isEmpty())
         val delivered = ecu.writesReceived.filter { it.contentEquals(request) }
         assertTrue("the ECU received a write without a grant: ${delivered.size}", delivered.isEmpty())
 
@@ -121,7 +121,7 @@ class AdapterSessionTest {
         val allowed = expertGate.evaluate(
             WriteRequest.Coding(ecuId = "7E1", protocolId = p.id, did = 0xF190, payload = request, backupRef = "b1"),
         )
-        assertTrue(allowed is GateDecision.Allowed)
+        assertTrue("expert gate should allow a fresh, stationary coding write: $allowed", allowed is GateDecision.Allowed)
         s.close()
     }
 

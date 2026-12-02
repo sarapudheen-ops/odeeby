@@ -248,28 +248,25 @@ object UdsDtcParser {
     /** Parses a 19 02 / 19 0A response (after the 0x59 service byte). */
     fun parseDtcList(data: ByteArray): List<UdsDtcRecord> {
         if (data.isEmpty()) return emptyList()
-        val hasServiceByte = data[0].toInt() and 0xFF == 0x59
-        val body = if (hasServiceByte) data.copyOfRange(1, data.size) else data
-        if (body.isEmpty()) return emptyList()
-        // Body layout: subfunction, statusAvailabilityMask, then one or more
-        // records of exactly four bytes each: three DTC bytes followed by the
-        // status-of-DTC byte. The DTC's low byte is its failure type byte.
-        // Callers may pass the body with or without the 0x59 service byte.
-        val first = body[0].toInt() and 0xFF
-        val hasSubfunction = first in setOf(0x02, 0x06, 0x0A) && body.size > 1
-        var offset = if (hasSubfunction) 2 else 1
+        var offset = 0
+        // Optional 0x59 (ReadDTCInformation positive response SID).
+        if ((data[0].toInt() and 0xFF) == 0x59) offset++
+        // Optional report type (0x01, 0x02, 0x06, 0x0A ...) and the
+        // statusAvailabilityMask that follows it.
+        if (offset < data.size && (data[offset].toInt() and 0xFF) in DTC_REPORT_TYPES) offset += 2
         val records = mutableListOf<UdsDtcRecord>()
-        while (offset + 3 < body.size) {
-            val b1 = body[offset].toInt() and 0xFF
-            val b2 = body[offset + 1].toInt() and 0xFF
-            val b3 = body[offset + 2].toInt() and 0xFF
+        // Each record is exactly four bytes: three DTC bytes then the
+        // status-of-DTC byte. The DTC's low byte is its failure type byte.
+        while (offset + 3 < data.size) {
+            val b1 = data[offset].toInt() and 0xFF
+            val b2 = data[offset + 1].toInt() and 0xFF
+            val b3 = data[offset + 2].toInt() and 0xFF
             val raw = (b1 shl 16) or (b2 shl 8) or b3
-            val status = body[offset + 3].toInt() and 0xFF
             records.add(
                 UdsDtcRecord(
                     dtc = decodeDtc(raw),
                     rawDtc = raw,
-                    status = status,
+                    status = data[offset + 3].toInt() and 0xFF,
                     failureType = failureTypeByte(raw),
                 ),
             )
@@ -277,6 +274,9 @@ object UdsDtcParser {
         }
         return records
     }
+
+    /** Report types whose body is followed by a statusAvailabilityMask. */
+    private val DTC_REPORT_TYPES = setOf(0x01, 0x02, 0x06, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E)
 
     /**
      * 3-byte UDS DTC -> P/C/B/U + four hex digits.
