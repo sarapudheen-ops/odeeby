@@ -258,10 +258,10 @@ class ObdService(private val session: AdapterSession) {
      * reassembled by the adapter, so one line holds the whole message.
      */
     private fun payloadAfter(lines: List<String>, expectedService: Int, countBytes: Int): ByteArray {
-        return lines.asSequence()
+        val joined = lines.asSequence()
             .mapNotNull { AdapterLine.payload(it) }
             .firstOrNull { it.size > countBytes && (it[0].toInt() and 0xFF) == expectedService }
-            ?: ByteArray(0)
+        return joined ?: ByteArray(0)
     }
 
     private fun decodeDtcPairs(bytes: List<Int>): List<Dtc> {
@@ -299,6 +299,7 @@ class ObdService(private val session: AdapterSession) {
 
     companion object {
         /** Pair-PID numbers worth probing in a freeze frame. */
-        private val FREEZE_FRAME_PIDS = listOf(0x04, 0x05, 0x0B, 0x0C, 0x0D, 0x0F, 0x10, 0x11, 0x21)
+        private val FREEZE_FRAME_PIDS =
+            listOf(0x02, 0x03, 0x04, 0x05, 0x0B, 0x0C, 0x0D, 0x0F, 0x10, 0x11, 0x1F, 0x21)
     }
 }
