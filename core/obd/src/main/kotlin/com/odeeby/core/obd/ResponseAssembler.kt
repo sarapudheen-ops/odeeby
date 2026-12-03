@@ -269,13 +269,16 @@ object ResponseAssembler {
         if (length == null || segments.isEmpty()) {
             if (length != null) rejected.add(StatusLine(parsed.first().raw, "length line without segments"))
             // A headerless bus prints complete messages, one per line.
-            return parsed.mapNotNull { entry ->
-                if (entry.segmentIndex != null || entry.bareHexLength != null) null
-                else entry.data.takeIf { it.isNotEmpty() }?.let { EcuAnswer(null, it, entry.raw) }
-            }
+            return parsed.mapNotNull { entry -> headerlessAnswer(entry) }
         }
         val joined = joinSegments(segments, length, rejected)
         return if (joined == null) emptyList() else listOf(EcuAnswer(null, joined, segments.joinToString(" / ") { it.raw }))
+    }
+
+    /** A whole message on one line, or null when the line is a segment or length. */
+    private fun headerlessAnswer(entry: ParsedLine): EcuAnswer? {
+        if (entry.segmentIndex != null || entry.bareHexLength != null) return null
+        return entry.data.takeIf { it.isNotEmpty() }?.let { EcuAnswer(null, it, entry.raw) }
     }
 
     private fun joinSegments(

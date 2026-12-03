@@ -160,8 +160,9 @@ object CommandBlocklist {
     fun reasonFor(rawCommand: String): String {
         val cmd = rawCommand.trim().uppercase().replace(" ", "")
         return when {
-            cmd.startsWith("10") -> "Only session 1001 (default) or 1003 (extended) may be typed; " +
-                "a programming session (1002) lets an ECU accept new software."
+            cmd.startsWith("10") ->
+                "Only session 1001 (default) or 1003 (extended) may be typed; " +
+                    "a programming session (1002) lets an ECU accept new software."
             cmd.startsWith("32") -> "0x32 stops a running routine and changes the vehicle state."
             cmd.contains("ATBD") -> "ATBD dumps the adapter's buffer and can stall the link."
             cmd.contains("STPBR") || cmd.contains("STBR") -> "Baud-rate commands can make the adapter unreachable until a power cycle."

@@ -1,6 +1,5 @@
 package com.odeeby.core.obd
 
-
 /**
  * Adapter & Protocol Self-Test.
  *
@@ -57,10 +56,10 @@ data class SelfTestReport(
         appendLine("  \"finishedAtMs\": $finishedAtMs,")
         appendLine("  \"captures\": [")
         captures.forEachIndexed { index, capture ->
-            append("    { \"request\": " + jsonString(capture.request) +
+            val line = "    { \"request\": " + jsonString(capture.request) +
                 ", \"state\": " + jsonObject(capture.state) +
-                ", \"lines\": " + jsonArray(capture.lines) + " }")
-            appendLine(if (index == captures.lastIndex) "" else ",")
+                ", \"lines\": " + jsonArray(capture.lines) + " }"
+            appendLine(line + if (index == captures.lastIndex) "" else ",")
         }
         appendLine("  ],")
         appendLine("  \"entries\": [")

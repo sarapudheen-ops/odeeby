@@ -20,8 +20,13 @@ enum class BusFraming {
 
 val BusFamily.framing: BusFraming
     get() = when (this) {
-        BusFamily.CAN_11BIT, BusFamily.CAN_29BIT, BusFamily.J1939,
-        BusFamily.USER_CAN, BusFamily.MS_CAN, BusFamily.SW_CAN -> BusFraming.CAN
+        BusFamily.CAN_11BIT,
+        BusFamily.CAN_29BIT,
+        BusFamily.J1939,
+        BusFamily.USER_CAN,
+        BusFamily.MS_CAN,
+        BusFamily.SW_CAN,
+        -> BusFraming.CAN
         BusFamily.ISO_9141_2, BusFamily.KWP2000, BusFamily.J1850_PWM, BusFamily.J1850_VPW ->
             BusFraming.LEGACY
         BusFamily.UNKNOWN -> BusFraming.UNSPECIFIED
