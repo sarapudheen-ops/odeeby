@@ -126,17 +126,20 @@ class ObdEcu(
     }
 
     private fun encodeDtc(code: String): ByteArray {
-        val first = when (code[0]) {
+        val system = when (code[0]) {
             'P' -> 0x00
             'C' -> 0x40
             'B' -> 0x80
             'U' -> 0xC0
             else -> 0x00
         }
-        val digits = code.substring(1).toInt(16)
+        // The first hex digit after the letter is the two bits kept apart from
+        // the rest of the code number: P0xxx keeps it in bits 4-5.
+        val firstDigit = code[1].digitToInt(16)
+        val rest = code.substring(2).toInt(16)
         return byteArrayOf(
-            (first or ((digits ushr 8) and 0x3F)).toByte(),
-            (digits and 0xFF).toByte(),
+            (system or (firstDigit shl 4) or ((rest ushr 8) and 0x0F)).toByte(),
+            (rest and 0xFF).toByte(),
         )
     }
 }
