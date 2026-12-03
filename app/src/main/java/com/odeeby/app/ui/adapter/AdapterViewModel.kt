@@ -7,6 +7,7 @@ import com.odeeby.app.OdeebyApp
 import com.odeeby.app.adapter.AdapterCandidate
 import com.odeeby.app.adapter.AdapterConnectionManager
 import com.odeeby.app.adapter.BluetoothDiscovery
+import com.odeeby.app.diagnostics.DiagnosticsRepository
 import com.odeeby.app.ui.terminal.TerminalLine
 import com.odeeby.core.obd.AdapterState
 import com.odeeby.core.obd.SelfTestReport
@@ -38,7 +39,8 @@ data class AdapterUiState(
 class AdapterViewModel(application: Application) : AndroidViewModel(application) {
 
     private val discovery = BluetoothDiscovery(application)
-    private val connections: AdapterConnectionManager = (application as OdeebyApp).connections
+    private val app = application as OdeebyApp
+    private val connections: AdapterConnectionManager = app.connections
 
     private val _ui = MutableStateFlow(AdapterUiState())
     val ui: StateFlow<AdapterUiState> = _ui.asStateFlow()
@@ -159,6 +161,26 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
     private fun appendTerminal(line: TerminalLine) {
         val current = _terminal.value
         _terminal.value = (current + line).takeLast(TERMINAL_LINES)
+    }
+
+    /** State of the last read of the car, for the vehicle screen. */
+    val diagnostics: StateFlow<DiagnosticsRepository.Snapshot> get() = app.diagnostics.snapshot
+
+    /** One-off: supported PIDs, VIN, codes, MIL and readiness. */
+    fun readVehicle() {
+        viewModelScope.launch {
+            if (connections.adapter.currentSession == null) {
+                _ui.value = _ui.value.copy(problem = "Connect an adapter first.")
+                return@launch
+            }
+            app.diagnostics.readIdentityAndCodes()
+            app.diagnostics.readLiveValues()
+        }
+    }
+
+    /** Live values only, for the polling loop while the vehicle screen is open. */
+    fun pollLive() {
+        viewModelScope.launch { app.diagnostics.readLiveValues() }
     }
 
     fun runSelfTest() {

@@ -1,0 +1,193 @@
+package com.odeeby.app.ui.diagnostics
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import com.odeeby.app.diagnostics.DiagnosticsRepository
+import com.odeeby.app.diagnostics.DiagnosticsRepository.Snapshot
+import com.odeeby.core.obd.ObdPids
+import com.odeeby.core.obd.PidValue
+
+/** Everything the vehicle screen can ask for. */
+data class VehicleActions(
+    val onRefresh: () -> Unit,
+    val onBack: () -> Unit,
+)
+
+/**
+ * The first real diagnostic screen: what the car is, what it reports, and the
+ * live values a mechanic looks at first.
+ *
+ * Read-only. Codes are shown exactly as the ECU reports them; nothing here can
+ * clear them, and nothing is inferred from a missing answer.
+ */
+@Composable
+fun VehicleScreen(
+    snapshot: Snapshot,
+    connected: Boolean,
+    actions: VehicleActions,
+    modifier: Modifier = Modifier,
+) {
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = actions.onBack) { Text("Back") }
+                TextButton(onClick = actions.onRefresh, enabled = connected && !snapshot.reading) {
+                    Text(if (snapshot.reading) "Reading…" else "Read again")
+                }
+            }
+            if (!connected) {
+                Text(
+                    "No adapter connected. Connect first on the adapter screen.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            snapshot.problem?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            }
+        }
+
+        item {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Vehicle", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        snapshot.vin?.let { "VIN $it" } ?: "VIN not reported",
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        "${snapshot.supported.size} PIDs supported" +
+                            (snapshot.lastReadAtMs?.let { " · read at ${clockText(it)}" } ?: ""),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        }
+
+        item {
+            val mil = snapshot.milOn
+            val container = if (mil == true) {
+                MaterialTheme.colorScheme.errorContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceVariant
+            }
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = container),
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        when (mil) {
+                            true -> "Check-engine light is ON"
+                            false -> "Check-engine light is off"
+                            null -> "Check-engine light state unknown"
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    Text(
+                        "${snapshot.storedCodes.size} stored · ${snapshot.pendingCodes.size} pending · " +
+                            "${snapshot.permanentCodes.size} permanent",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (snapshot.incompleteMonitors.isNotEmpty()) {
+                        Text(
+                            "Not ready: ${snapshot.incompleteMonitors.joinToString(", ")}",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+        }
+
+        if (snapshot.storedCodes.isNotEmpty()) {
+            item { CodeSection("Stored codes", snapshot.storedCodes, MaterialTheme.colorScheme.error) }
+        }
+        if (snapshot.pendingCodes.isNotEmpty()) {
+            item { CodeSection("Pending codes", snapshot.pendingCodes, MaterialTheme.colorScheme.secondary) }
+        }
+        if (snapshot.permanentCodes.isNotEmpty()) {
+            item { CodeSection("Permanent codes", snapshot.permanentCodes, MaterialTheme.colorScheme.onSurface) }
+        }
+
+        item {
+            Text("Live values", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "A dash means the car did not answer that PID; it is not shown as zero.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        // Every dashboard PID is listed, answered or not, so a missing sensor
+        // is visible instead of quietly disappearing from the list.
+        items(DiagnosticsRepository.DASHBOARD_PIDS) { pid ->
+            val value = snapshot.values[pid]
+            LiveRow(pid = pid, value = value)
+        }
+    }
+}
+
+@Composable
+private fun CodeSection(title: String, codes: List<String>, colour: Color) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            for (code in codes) {
+                Text(code, fontFamily = FontFamily.Monospace, color = colour)
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveRow(pid: Int, value: PidValue?) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            value?.name ?: fallbackName(pid),
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.weight(1f),
+        )
+        if (value == null) {
+            AssistChip(onClick = {}, label = { Text("—") })
+        } else {
+            Text(value.formatted, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+private fun fallbackName(pid: Int): String =
+    ObdPids.mode01[pid]?.name ?: "PID 0x%02X".format(pid)
+
+private fun clockText(epochMs: Long): String {
+    val seconds = (epochMs / 1000) % 86_400
+    val hh = (seconds / 3600).toString().padStart(2, '0')
+    val mm = (seconds % 3600 / 60).toString().padStart(2, '0')
+    val ss = (seconds % 60).toString().padStart(2, '0')
+    return "$hh:$mm:$ss"
+}

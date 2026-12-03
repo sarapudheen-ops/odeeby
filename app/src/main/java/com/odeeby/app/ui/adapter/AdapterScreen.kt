@@ -38,6 +38,7 @@ data class AdapterActions(
     val onDisconnect: () -> Unit,
     val onSelfTest: () -> Unit,
     val onTerminal: () -> Unit,
+    val onVehicle: () -> Unit,
 )
 
 /** One immutable snapshot of everything the adapter screen draws. */
@@ -80,6 +81,7 @@ fun AdapterScreen(
                 onRefresh = actions.onRefresh,
                 onScan = actions.onScan,
                 onTerminal = actions.onTerminal,
+                onVehicle = actions.onVehicle,
             )
         }
         if (problem != null) {
@@ -137,6 +139,7 @@ private fun ConnectionCard(
     onRefresh: () -> Unit,
     onScan: () -> Unit,
     onTerminal: () -> Unit,
+    onVehicle: () -> Unit,
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -182,6 +185,7 @@ private fun ConnectionCard(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (state.link == LinkState.CONNECTED) {
                     OutlinedButton(onClick = onDisconnect) { Text("Disconnect") }
+                    TextButton(onClick = onVehicle) { Text("Vehicle") }
                     TextButton(onClick = onTerminal) { Text("Raw terminal") }
                 } else {
                     Button(onClick = onRefresh, enabled = bluetoothReady && !busy) { Text("Refresh list") }

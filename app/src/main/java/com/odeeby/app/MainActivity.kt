@@ -37,9 +37,12 @@ import com.odeeby.app.ui.adapter.AdapterList
 import com.odeeby.app.ui.adapter.AdapterScreen
 import com.odeeby.app.ui.adapter.AdapterViewModel
 import com.odeeby.app.ui.adapter.SelfTestScreen
+import com.odeeby.app.ui.diagnostics.VehicleActions
+import com.odeeby.app.ui.diagnostics.VehicleScreen
 import com.odeeby.app.ui.terminal.TerminalActions
 import com.odeeby.app.ui.terminal.TerminalScreen
 import com.odeeby.core.obd.LinkState
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -55,7 +58,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Screen { ADAPTER, SELF_TEST, TERMINAL }
+private enum class Screen { ADAPTER, VEHICLE, SELF_TEST, TERMINAL }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -85,6 +88,7 @@ private fun OdeebyApp(viewModel: AdapterViewModel = viewModel()) {
                     Text(
                         when (screen) {
                             Screen.ADAPTER -> "Odeeby"
+                            Screen.VEHICLE -> "Vehicle"
                             Screen.SELF_TEST -> "Self-test"
                             Screen.TERMINAL -> "Raw terminal"
                         },
@@ -114,9 +118,34 @@ private fun OdeebyApp(viewModel: AdapterViewModel = viewModel()) {
                         viewModel.runSelfTest()
                     },
                     onTerminal = { screen = Screen.TERMINAL },
+                    onVehicle = {
+                        screen = Screen.VEHICLE
+                        viewModel.readVehicle()
+                    },
                 ),
                 modifier = modifier,
             )
+            Screen.VEHICLE -> {
+                val snapshot by viewModel.diagnostics.collectAsStateWithLifecycle()
+                val live = ui.adapter.link == LinkState.CONNECTED
+                // Refresh the fast values every two seconds while the screen is
+                // actually in front of the mechanic.
+                LaunchedEffect(screen, live) {
+                    while (live) {
+                        delay(2_000)
+                        viewModel.pollLive()
+                    }
+                }
+                VehicleScreen(
+                    snapshot = snapshot,
+                    connected = live,
+                    actions = VehicleActions(
+                        onRefresh = viewModel::readVehicle,
+                        onBack = { screen = Screen.ADAPTER },
+                    ),
+                    modifier = modifier,
+                )
+            }
             Screen.TERMINAL -> {
                 val lines by viewModel.terminal.collectAsStateWithLifecycle()
                 TerminalScreen(
