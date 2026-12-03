@@ -139,10 +139,22 @@ class ObdService(private val session: AdapterSession) {
         val header = readMode02Payload(frame, 0x00) ?: return null
         val dtc = decodeDtcPair(header)
         val values = FREEZE_FRAME_PIDS.mapNotNull { pid ->
+            val payload = readMode02Payload(frame, pid) ?: return@mapNotNull null
+            // Freeze-frame PIDs are the mode 01 PIDs; a PID that has no
+            // definition is still shown as raw bytes rather than dropped.
             val definition = ObdPids.mode01[pid]
-            val payload = readMode02Payload(frame, pid)
-            payload?.takeIf { definition != null && it.size >= definition.bytes }
-                ?.let { ObdPids.decode(pid, it) }
+            when {
+                definition == null -> PidValue(
+                    pid = pid,
+                    name = "PID 0x%02X".format(pid),
+                    value = null,
+                    unit = "raw",
+                    raw = payload.copyOf(),
+                    formatted = Hex.encode(payload),
+                )
+                payload.size < definition.bytes -> null
+                else -> ObdPids.decode(pid, payload)
+            }
         }
         return FreezeFrame(dtc, values)
     }

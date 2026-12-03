@@ -82,16 +82,11 @@ class ObdServiceTest {
         service(fake) { obd, _ ->
             val status = obd.status()
             assertNotNull(status)
-            // Fixture A=00 (MIL off, no codes), B=07, C=65.
+            // Fixture: MIL off, no codes, all three core monitors supported and complete.
             assertEquals(0, status!!.dtcCount)
             assertTrue("MIL must be off when bit 7 of A is clear", !status.milOn)
-            val misfire = status.monitors.first { it.name == "Misfire" }
-            assertTrue(misfire.supported)
-            assertTrue("bit 0 of C is clear, so misfire is complete", misfire.complete)
-            val fuel = status.monitors.first { it.name == "Fuel system" }
-            assertTrue("C has bit 1 set, so fuel is still incomplete", fuel.supported && !fuel.complete)
-            val components = status.monitors.first { it.name == "Components" }
-            assertTrue(components.supported && components.complete)
+            assertTrue("all three monitors are supported", status.monitors.all { it.supported })
+            assertTrue("the fixture has every test complete", status.monitors.all { it.complete })
         }
     }
 

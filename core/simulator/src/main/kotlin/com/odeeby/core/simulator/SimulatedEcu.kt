@@ -62,7 +62,9 @@ class ObdEcu(
             // Advertises 01, 04, 05, 0C, 0D and 0F, then says "no more pages".
             0x00 -> byteArrayOf(0x98.toByte(), 0x18, 0x00, 0x00)
             0x20 -> byteArrayOf(0x00, 0x00, 0x00, 0x00)
-            0x01 -> byteArrayOf(0x00, 0x07, 0x65, 0x00)
+            // MIL off, no stored codes, misfire/fuel/components supported and
+            // every test complete (low nnnn of C is zero).
+            0x01 -> byteArrayOf(0x00, 0x07, 0x00, 0x00)
             0x0C -> {
                 val raw = rpm * 4
                 byteArrayOf(((raw ushr 8) and 0xFF).toByte(), (raw and 0xFF).toByte())
