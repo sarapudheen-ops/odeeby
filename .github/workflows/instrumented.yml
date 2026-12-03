@@ -54,6 +54,8 @@ jobs:
           sudo udevadm trigger --name-match=kvm
 
       - name: Run instrumented tests (API ${{ matrix.api }})
+        id: emulator
+        continue-on-error: true
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
@@ -62,6 +64,17 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: ./gradlew connectedDebugAndroidTest --stacktrace
+
+      # The job log and the report artifact can be unreachable from outside
+      # GitHub, so the outcome and the failing tests are also written to the
+      # run summary, which is always readable.
+      - name: Summarise the run
+        if: always()
+        run: |
+          outcome="${{ steps.emulator.outcome }}"
+          echo "### Instrumented tests, API ${{ matrix.api }}: $outcome" >> "$GITHUB_STEP_SUMMARY"
+          python3 tools/ci_report_tests.py --summary >> "$GITHUB_STEP_SUMMARY" 2>&1 || true
+          python3 tools/ci_report_tests.py >> "$GITHUB_STEP_SUMMARY" 2>&1 || true
 
       - name: Upload instrumented test reports
         if: always()
@@ -72,3 +85,7 @@ jobs:
             app/build/reports/androidTests/
             app/build/outputs/androidTest-results/
           if-no-files-found: warn
+
+      - name: Fail if the emulator run failed
+        if: steps.emulator.outcome != 'success'
+        run: exit 1
