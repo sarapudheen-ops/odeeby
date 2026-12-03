@@ -4,6 +4,7 @@ import com.odeeby.core.obd.AdapterSelfTest
 import com.odeeby.core.obd.AdapterSession
 import com.odeeby.core.obd.BusFamily
 import com.odeeby.core.obd.GateDecision
+import com.odeeby.core.obd.ObdService
 import com.odeeby.core.obd.Preconditions
 import com.odeeby.core.obd.Protocols
 import com.odeeby.core.obd.SafetyGate
@@ -220,6 +221,30 @@ class AdapterSessionTest {
         assertEquals(BusFamily.ISO_9141_2, s.activeBus)
         assertTrue("no bus probe may be sent", fake.busWrites.none { it == "0100" })
         s.close()
+    }
+
+    // Section 4.5: the two-ECU fixture keeps its addresses on both buses, so a
+    // test can tell the modules apart whether it reads CAN or K-line.
+    @Test
+    fun `the two ECUs keep their addresses on CAN and on legacy buses`() = runTest {
+        val can = FakeAdapter()
+        can.connect()
+        val canSession = session(can)
+        canSession.initialize()
+        val canCodes = ObdService(canSession).storedDtcs()
+        val canEcus = canCodes.mapNotNull { it.ecuId }.toSet()
+        assertEquals(setOf("7E8", "7E9"), canEcus)
+        canSession.close()
+
+        val legacy = FakeAdapter()
+        legacy.connect()
+        val legacySession = session(legacy)
+        legacySession.initialize()
+        legacySession.selectProtocol(Protocols.all.first { it.id == "elm-3" })
+        val legacyCodes = ObdService(legacySession).storedDtcs()
+        val legacyEcus = legacyCodes.mapNotNull { it.ecuId }.toSet()
+        assertEquals(setOf("10", "18"), legacyEcus)
+        legacySession.close()
     }
 
     // Section 4.7: the long-request probe must not go near the vehicle.

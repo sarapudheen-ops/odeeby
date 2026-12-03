@@ -431,16 +431,11 @@ class FakeAdapter(
     }
 
     /**
-     * The source address used in the legacy header. The fixture names its
-     * protocol after the bus, and the second ECU in a two-ECU fixture answers
-     * as 0x18 so the two can be told apart on both buses.
+     * The source address used in the legacy header. On a legacy bus the first
+     * ECU answers as 0x10 and the second as 0x18, the addresses a real K-line
+     * car uses, so the two can be told apart there exactly as on CAN.
      */
-    private fun legacyAddressOf(ecu: SimulatedEcu): Int {
-        val id = ecu.responseHeader(state.header).trim()
-        val canAddress = id.takeIf { it.length in 3..8 && it.all { c -> c.isDigit() || c in 'A'..'F' } }
-            ?.takeLast(2)?.toIntOrNull(16)
-        return canAddress ?: 0x10
-    }
+    private fun legacyAddressOf(ecu: SimulatedEcu): Int = if (ecus.indexOf(ecu) == 1) 0x18 else 0x10
 
     /** The protocol number the adapter is actually speaking. */
     private fun currentProtocol(): String =
