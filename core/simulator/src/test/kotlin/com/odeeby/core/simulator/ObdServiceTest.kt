@@ -88,10 +88,14 @@ class ObdServiceTest {
             val core = status.monitors.filter { it.name in setOf("Misfire", "Fuel System", "Components") }
             assertEquals(3, core.size)
             assertTrue("the three core monitors are supported", core.all { it.supported })
-            assertTrue("the fixture has every supported test complete",
-                status.monitors.filter { it.supported }.all { it.complete })
-            assertTrue("unsupported monitors are listed but never claimed complete",
-                status.monitors.filterNot { it.supported }.none { it.complete })
+            assertTrue(
+                "the fixture has every supported test complete",
+                status.monitors.filter { it.supported }.all { it.complete },
+            )
+            assertTrue(
+                "unsupported monitors are listed but never claimed complete",
+                status.monitors.filterNot { it.supported }.none { it.complete },
+            )
         }
     }
 

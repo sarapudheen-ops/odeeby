@@ -57,8 +57,11 @@ class ObdDecodeTest {
         assertTrue("diesel bit is set in B", status.layoutKnown)
         val incomplete = status.monitors.filter { it.supported && !it.complete }.map { it.name }
         assertEquals(listOf("PM Filter"), incomplete)
-        assertEquals("spark-only monitors are not listed on a diesel",
-            false, status.monitors.any { it.name == "Catalyst" })
+        assertEquals(
+            "spark-only monitors are not listed on a diesel",
+            false,
+            status.monitors.any { it.name == "Catalyst" },
+        )
     }
 
     @Test

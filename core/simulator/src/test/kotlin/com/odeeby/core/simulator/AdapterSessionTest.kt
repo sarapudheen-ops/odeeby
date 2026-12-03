@@ -69,8 +69,10 @@ class AdapterSessionTest {
         val payloads = fake.written.drop(probeStart)
             .filter { it.isNotBlank() && !it.startsWith("AT") && !it.startsWith("ST") && !it.startsWith("VT") }
         val allowedPuts = setOf("0100", "22F190", "00FECA", "3E00") + SelfTestReport.CAPTURE_REQUESTS
-        assertTrue("unexpected payload: " + payloads.filterNot { it in allowedPuts },
-            payloads.all { it in allowedPuts })
+        assertTrue(
+            "unexpected payload: " + payloads.filterNot { it in allowedPuts },
+            payloads.all { it in allowedPuts },
+        )
         assertTrue(report.toText().contains("self-test"))
         s.close()
     }
@@ -228,8 +230,10 @@ class AdapterSessionTest {
         val s = session(fake)
         s.initialize()
         val caps = s.capabilities.value!!
-        assertTrue("no padded 22F190 may reach the bus: " + fake.busWrites,
-            fake.busWrites.none { it.startsWith("22F190") })
+        assertTrue(
+            "no padded 22F190 may reach the bus: " + fake.busWrites,
+            fake.busWrites.none { it.startsWith("22F190") },
+        )
         assertEquals(true, caps.longRequestSupported)
         s.close()
     }
