@@ -24,7 +24,16 @@ class FakeAdapter(
     private val firmware: String = "vLinker MC+ FW 2.2.92",
     private val deviceId: String = "vLinker MC+",
     private val supportedVtCommands: Set<String> = setOf("VTVERS", "VTTOST", "VTVLCW"),
-    private val ecuFactory: (ProtocolSelection) -> List<SimulatedEcu> = { emptyList() },
+    /**
+     * The ECUs on the simulated vehicle, rebuilt whenever the bus changes.
+     * The default is a two-ECU car: engine on 7E8 and transmission on 7E9.
+     */
+    private val ecuFactory: (ProtocolSelection) -> List<SimulatedEcu> = { selection ->
+        listOf(
+            ObdEcu(protocolId = "elm-${selection.atSp.lowercase()}", name = "Engine"),
+            ObdEcu(protocolId = "elm-${selection.atSp.lowercase()}", name = "Transmission", canResponseId = "7E9"),
+        )
+    },
 ) : AdapterLink {
 
     data class ProtocolSelection(
@@ -279,7 +288,9 @@ class FakeAdapter(
     private fun selectAtProtocol(p: String) {
         protocolAuto = p == "0"
         detectedProtocol = null
-        state = state.copy(atSp = p)
+        // An ATSP selection replaces a preset picked earlier; a real adapter
+        // keeps only the protocol in force, so STPRS must not outlive it.
+        state = state.copy(atSp = p, stPreset = null)
         ecus.clear()
         ecus.addAll(ecuFactory(state))
         emit("OK")
@@ -361,7 +372,7 @@ class FakeAdapter(
             return
         }
         // A real adapter learns the protocol from the first answer it hears.
-        if (protocolAuto) detectedProtocol = autoDetectedNumber()
+        if (protocolAuto) detectedProtocol = ELM_NUMBER_FOR_PROTOCOL
         for (ecu in responding) {
             val response = ecu.handle(data, state.header)
             if (response == null) {
@@ -371,10 +382,6 @@ class FakeAdapter(
             }
         }
     }
-
-    /** Number the adapter reports for the bus the configured ECUs sit on. */
-    private fun autoDetectedNumber(): String =
-        state.stPreset ?: state.atSp.takeIf { it != "0" } ?: ELM_NUMBER_FOR_PROTOCOL
 
     /**
      * Prints an ECU answer the way a real MC+ does for this protocol and

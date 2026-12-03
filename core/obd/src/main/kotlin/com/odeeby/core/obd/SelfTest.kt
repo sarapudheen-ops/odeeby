@@ -158,13 +158,17 @@ class AdapterSelfTest(
         onProgress: (Int, Int, SelfTestEntry) -> Unit = { _, _, _ -> },
     ): SelfTestReport {
         val started = clock()
+        // The sweep drives the adapter through every preset, so the protocol
+        // in force at the end is whatever it tried last. What matters for the
+        // captures is the bus the vehicle was on, which the session recorded.
+        val vehicleBus = session.activeBus
         val entries = mutableListOf<SelfTestEntry>()
         for ((index, protocol) in protocols.withIndex()) {
             val entry = testOne(protocol)
             entries.add(entry)
             onProgress(index + 1, protocols.size, entry)
         }
-        val captures = captureStandardReads()
+        val captures = captureStandardReads(vehicleBus)
         val finished = clock()
         return SelfTestReport(
             adapter = session.capabilities.value?.adapterName,
@@ -178,11 +182,18 @@ class AdapterSelfTest(
         )
     }
 
+    /** The ELM preset that selects [bus] again after the sweep. */
+    private fun busProtocol(bus: BusFamily): Protocol? =
+        Protocols.all.firstOrNull { it.source == ProtocolSource.ELM && it.bus == bus && bus != BusFamily.UNKNOWN }
+
     /**
      * Section 6: the adapter state plus the raw lines of each standard read, in
      * the order [SelfTestReport.CAPTURE_REQUESTS] lists them. Read-only.
      */
-    private suspend fun captureStandardReads(): List<CaptureEntry> {
+    private suspend fun captureStandardReads(vehicleBus: BusFamily): List<CaptureEntry> {
+        // The sweep leaves the adapter on its last preset. Put it back on the
+        // vehicle's own bus before reading, or every capture would be NO DATA.
+        busProtocol(vehicleBus)?.let { session.selectProtocol(it) }
         val state = SelfTestReport.CAPTURE_STATE_COMMANDS.associateWith { command ->
             session.sendRaw(command).firstLine
         }

@@ -260,4 +260,24 @@ class AdapterSessionTest {
         assertEquals(BusFamily.KWP2000, s.activeBus)
         s.close()
     }
+
+    // Section 6: the report carries the raw lines of each standard read.
+    @Test
+    fun `self test records the standard reads and the adapter state`() = runTest {
+        val fake = FakeAdapter()
+        fake.connect()
+        val s = session(fake)
+        s.initialize()
+        val report = AdapterSelfTest(s).run()
+        assertEquals(SelfTestReport.CAPTURE_REQUESTS, report.captures.map { it.request })
+        val live = report.captures.first { it.request == "010C" }
+        assertTrue(
+            "010C must have answered: ${live.lines}",
+            live.lines.any { it.contains("41 0C") || it.contains("410C") },
+        )
+        assertEquals("the adapter state is recorded with every read", 4, live.state.size)
+        assertTrue("the JSON keeps its schema shape", report.toJson().contains("\"schemaVersion\": \"1.0\""))
+        assertTrue("the text report carries the raw lines", report.toText().contains("Raw captures"))
+        s.close()
+    }
 }
