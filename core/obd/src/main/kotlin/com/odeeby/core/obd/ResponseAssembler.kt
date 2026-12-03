@@ -102,35 +102,39 @@ object ResponseAssembler {
         val status = mutableListOf<StatusLine>()
         val rejected = mutableListOf<StatusLine>()
         val parsed = mutableListOf<ParsedLine>()
-        for (line in lines) {
-            if (line.isBlank()) continue
+        for (line in lines.filter { it.isNotBlank() }) {
             if (statusWord(line) != null) {
                 status.add(StatusLine(line.trim()))
-                continue
-            }
-            val entry = classify(line, bus)
-            when {
-                entry == null -> status.add(StatusLine(line.trim()))
-                entry.rejected -> rejected.add(StatusLine(line.trim(), entry.reason))
-                else -> parsed.add(entry)
-            }
-        }
-        val answers = when (bus.framing) {
-            BusFraming.CAN -> {
-                if (parsed.none { it.headerId != null } && parsed.none { it.bareHexLength != null } &&
-                    parsed.none { it.segmentIndex != null } && allFrames(parsed)
-                ) {
-                    // Headers off on CAN: the lines are bare ISO-TP frames.
-                    reassembleCan(null, parsed, rejected)
-                } else {
-                    collectCan(parsed, rejectUnframed(parsed, rejected))
+            } else {
+                val entry = classify(line, bus)
+                when {
+                    entry == null -> status.add(StatusLine(line.trim()))
+                    entry.rejected -> rejected.add(StatusLine(line.trim(), entry.reason))
+                    else -> parsed.add(entry)
                 }
             }
+        }
+        return AssembledResponse(dedupe(collect(parsed, bus, rejected)), status, rejected)
+    }
+
+    private fun collect(parsed: List<ParsedLine>, bus: BusFamily, rejected: MutableList<StatusLine>): List<EcuAnswer> =
+        when (bus.framing) {
+            BusFraming.CAN -> collectCanOrFrames(parsed, rejected)
             BusFraming.LEGACY -> collectLegacy(parsed, rejected)
             BusFraming.UNSPECIFIED -> collectUnspecified(parsed, rejected)
         }
-        return AssembledResponse(dedupe(answers), status, rejected)
-    }
+
+    /** Headers on: group by ECU id. Headers off: the lines are bare frames. */
+    private fun collectCanOrFrames(parsed: List<ParsedLine>, rejected: MutableList<StatusLine>): List<EcuAnswer> =
+        if (isHeaderlessFrames(parsed)) {
+            reassembleCan(null, parsed, rejected)
+        } else {
+            collectCan(parsed, rejectUnframed(parsed, rejected))
+        }
+
+    private fun isHeaderlessFrames(parsed: List<ParsedLine>): Boolean =
+        !parsed.any { it.headerId != null || it.bareHexLength != null || it.segmentIndex != null } &&
+            allFrames(parsed)
 
     private fun dedupe(answers: List<EcuAnswer>): List<EcuAnswer> {
         val seen = mutableSetOf<String>()
@@ -166,47 +170,61 @@ object ResponseAssembler {
         val answers = mutableListOf<EcuAnswer>()
         val pending = mutableListOf<ParsedLine>()
         for (frame in frames) {
-            val pci = IsoTpCodec.parse(frame.data)
-            if (pci == null) {
-                rejected.add(StatusLine(frame.raw, "not an ISO-TP frame"))
-                continue
-            }
-            if (pci is IsoTpFrame.Single) {
-                pending.clear()
-                answers.add(EcuAnswer(id, pci.data, frame.raw))
-                continue
-            }
-            if (pci is IsoTpFrame.First) {
-                pending.clear()
-                pending.add(frame)
-                continue
-            }
-            if (pci is IsoTpFrame.FlowControl) {
-                pending.clear()
-                continue
-            }
-            if (pending.isEmpty()) {
-                rejected.add(StatusLine(frame.raw, "consecutive frame without a first frame"))
-                continue
-            }
-            pending.add(frame)
-            val outcome = finish(pending)
-            when (outcome) {
-                is ReassemblyResult.Complete -> {
-                    answers.add(EcuAnswer(id, outcome.payload, pending.joinToString(" / ") { it.raw }))
-                    pending.clear()
-                }
-                is ReassemblyResult.Failed -> {
-                    rejected.add(StatusLine(pending.first().raw, outcome.reason))
-                    pending.clear()
-                }
-                is ReassemblyResult.InProgress -> Unit
-            }
+            acceptFrame(id, frame, pending, answers, rejected)
         }
         if (pending.isNotEmpty()) {
             rejected.add(StatusLine(pending.first().raw, "incomplete multi-frame message"))
         }
         return answers
+    }
+
+    /**
+     * Feeds one frame into the reassembly state: a single frame is a whole
+     * message, a first frame starts one, a flow-control frame is ignored, and
+     * a consecutive frame completes or fails the message in progress.
+     */
+    private fun acceptFrame(
+        id: String?,
+        frame: ParsedLine,
+        pending: MutableList<ParsedLine>,
+        answers: MutableList<EcuAnswer>,
+        rejected: MutableList<StatusLine>,
+    ) {
+        val pci = IsoTpCodec.parse(frame.data)
+        if (pci == null) {
+            rejected.add(StatusLine(frame.raw, "not an ISO-TP frame"))
+            return
+        }
+        if (pci is IsoTpFrame.Single) {
+            pending.clear()
+            answers.add(EcuAnswer(id, pci.data, frame.raw))
+            return
+        }
+        if (pci is IsoTpFrame.First) {
+            pending.clear()
+            pending.add(frame)
+            return
+        }
+        if (pci is IsoTpFrame.FlowControl) {
+            pending.clear()
+            return
+        }
+        if (pending.isEmpty()) {
+            rejected.add(StatusLine(frame.raw, "consecutive frame without a first frame"))
+            return
+        }
+        pending.add(frame)
+        when (val outcome = finish(pending)) {
+            is ReassemblyResult.Complete -> {
+                answers.add(EcuAnswer(id, outcome.payload, pending.joinToString(" / ") { it.raw }))
+                pending.clear()
+            }
+            is ReassemblyResult.Failed -> {
+                rejected.add(StatusLine(pending.first().raw, outcome.reason))
+                pending.clear()
+            }
+            is ReassemblyResult.InProgress -> Unit
+        }
     }
 
     private fun finish(pending: List<ParsedLine>): ReassemblyResult {
@@ -290,15 +308,24 @@ object ResponseAssembler {
         }
         val answers = mutableListOf<EcuAnswer>()
         for (entry in parsed) {
-            val header = entry.headerBytes ?: continue
-            if (entry.checksumOk == false) {
-                rejected.add(StatusLine(entry.raw, entry.reason ?: "check byte mismatch"))
-                continue
-            }
-            // Byte 3 of a legacy header is the source address, i.e. the ECU.
-            answers.add(EcuAnswer("%02X".format(header.getOrNull(2)?.toInt()?.and(0xFF) ?: 0), entry.data, entry.raw))
+            entry.headerBytes?.let { header -> legacyAnswer(header, entry, answers, rejected) }
         }
         return answers
+    }
+
+    /** One legacy frame: verify the check byte, then keep the source address. */
+    private fun legacyAnswer(
+        header: ByteArray,
+        entry: ParsedLine,
+        answers: MutableList<EcuAnswer>,
+        rejected: MutableList<StatusLine>,
+    ) {
+        if (entry.checksumOk == false) {
+            rejected.add(StatusLine(entry.raw, entry.reason ?: "check byte mismatch"))
+            return
+        }
+        // Byte 3 of a legacy header is the source address, i.e. the ECU.
+        answers.add(EcuAnswer("%02X".format(header.getOrNull(2)?.toInt()?.and(0xFF) ?: 0), entry.data, entry.raw))
     }
 
     // --------------------------------------------------------- classifying --

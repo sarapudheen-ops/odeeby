@@ -33,19 +33,25 @@ class ObdEcu(
     private val rpm: Int = 750,
     private val speed: Int = 0,
     private val coolantC: Int = 90,
-    /** CAN response id, 7E8 for the engine and 7E9 for the transmission. */
+    /**
+     * The id this ECU answers with: 7E8 for the engine, 7E9 for the
+     * transmission. The adapter, not the ECU, turns it into a legacy header.
+     */
     private val canResponseId: String = "7E8",
-    /** Legacy source address, 10 for the engine and 18 for the transmission. */
-    private val legacyAddress: Int = 0x10,
-    /** Legacy buses carry no count byte and at most three codes per message. */
-    private val legacy: Boolean = false,
 ) : SimulatedEcu {
 
-    override fun accepts(header: String?): Boolean =
-        header == null || header == "7DF" || header == "7E0" || header == "686AF101"
+    /**
+     * Legacy buses carry no count byte and may use one message per line. The
+     * fixture names its protocol after the bus (`elm-3` is ISO 9141-2), so the
+     * message shape follows the protocol rather than another constructor flag.
+     */
+    private val legacy: Boolean get() =
+        protocolId.removePrefix("elm-").firstOrNull() in setOf('1', '2', '3', '4', '5')
 
-    override fun responseHeader(requestHeader: String?): String =
-        if (legacy) "%02X6B%02X".format(0x48, legacyAddress) else canResponseId
+    override fun accepts(header: String?): Boolean =
+        header == null || header == "7DF" || header == "7E0" || header == "686AF101" || header == "686AF118"
+
+    override fun responseHeader(requestHeader: String?): String = canResponseId
 
     override fun handle(request: ByteArray, header: String?): ByteArray? {
         if (request.isEmpty()) return null

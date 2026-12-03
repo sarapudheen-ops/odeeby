@@ -288,13 +288,11 @@ class ObdService(
 
     private suspend fun readLegacyMode09(pid: Int, expected: Int, timeoutMs: Long): List<Chunk> {
         val answers = request("09%02X".format(pid), timeoutMs).answersWithService(0x49)
-        val chunks = mutableListOf<Chunk>()
-        for (answer in answers) {
-            val item = ObdDecode.mode09Items(answer.payload, pid) ?: continue
-            chunks.add(Chunk(answer.ecuId, item))
-            if (chunks.size >= expected) break
-        }
-        return chunks
+        // One request can return every numbered message, so take the first
+        // `expected` good ones in arrival order and stop asking.
+        return answers.mapNotNull { answer ->
+            ObdDecode.mode09Items(answer.payload, pid)?.let { Chunk(answer.ecuId, it) }
+        }.take(expected)
     }
 
     private suspend fun mode09MessageCount(pid: Int, timeoutMs: Long): Int {

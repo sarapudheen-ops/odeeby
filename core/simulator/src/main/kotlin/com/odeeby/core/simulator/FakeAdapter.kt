@@ -285,12 +285,6 @@ class FakeAdapter(
         emit("OK")
     }
 
-    /** Rebuilds the ECU list after a bus change, as a real adapter re-detects. */
-    private fun refreshEcus() {
-        ecus.clear()
-        ecus.addAll(ecuFactory(state))
-    }
-
     private fun updateInt(value: String, update: (Int) -> ProtocolSelection) {
         val v = value.toIntOrNull()
         if (v != null) {
@@ -417,7 +411,7 @@ class FakeAdapter(
         } else {
             listOf(payload)
         }
-        val address = ecu.responseHeader(state.header).takeLast(2).toInt(16)
+        val address = legacyAddressOf(ecu)
         for (message in messages) {
             val frame = AdapterFraming.legacyFrame(protocol, address, message)
             if (headers) {
@@ -427,6 +421,18 @@ class FakeAdapter(
                 emit(body(message))
             }
         }
+    }
+
+    /**
+     * The source address used in the legacy header. The fixture names its
+     * protocol after the bus, and the second ECU in a two-ECU fixture answers
+     * as 0x18 so the two can be told apart on both buses.
+     */
+    private fun legacyAddressOf(ecu: SimulatedEcu): Int {
+        val id = ecu.responseHeader(state.header).trim()
+        val canAddress = id.takeIf { it.length in 3..8 && it.all { c -> c.isDigit() || c in 'A'..'F' } }
+            ?.takeLast(2)?.toIntOrNull(16)
+        return canAddress ?: 0x10
     }
 
     /** The protocol number the adapter is actually speaking. */

@@ -188,7 +188,6 @@ class ObdServiceTest {
                     protocolId = id,
                     name = "Transmission",
                     canResponseId = "7E9",
-                    legacyAddress = 0x18,
                     rpm = rpmTransmission,
                     dtc = transmissionCodes,
                 ),
