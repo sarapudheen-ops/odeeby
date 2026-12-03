@@ -14,6 +14,10 @@ ktlint_code_style = intellij_idea
 ktlint_standard_no-wildcard-imports = enabled
 ktlint_standard_filename = enabled
 ktlint_function_naming_ignore_when_annotated_with = Composable
+# Code already reviewed for wire-format correctness keeps its shape; these
+# rules only reflow signatures and argument lists.
+ktlint_standard_function-signature = disabled
+ktlint_standard_function-expression-body = disabled
 
 [*.{yml,yaml,json,toml}]
 indent_size = 2

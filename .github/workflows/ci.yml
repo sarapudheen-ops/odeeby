@@ -7,9 +7,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# contents: write stays required by the commit-comment steps below, which post
+# the test summary back onto the commit. `pull-requests: write` was unused and
+# is dropped: nothing in this workflow comments on or labels a pull request.
 permissions:
   contents: write
-  pull-requests: write
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -124,6 +126,12 @@ jobs:
         run: |
           set -o pipefail
           ./gradlew testDebugUnitTest test --stacktrace 2>&1 | tee test.log
+          python3 tools/ci_report_tests.py --summary | tee test-summary.txt
+          {
+            echo "### Unit tests"
+            echo
+            cat test-summary.txt
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Report test failure
         if: failure()
@@ -133,7 +141,10 @@ jobs:
           {
             echo "CI tests failed for ${GITHUB_SHA} (${GITHUB_RUN_ID})."
             echo '```'
-            tail -n 200 test.log || true
+            python3 tools/ci_report_tests.py 2>&1 || true
+            echo '```'
+            echo '```'
+            grep -E "^e: |> Task .*FAILED|AssertionError|expected:" test.log | head -n 80 || true
             echo '```'
           } > comment.md
           gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" -F body=@comment.md || true

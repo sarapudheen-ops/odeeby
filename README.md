@@ -11,18 +11,26 @@ Professional Android OBD-II diagnostic application for a multi-brand independent
 Everything is built, tested and released by GitHub Actions. There is no local Android SDK.
 
 - `ci.yml` — assemble debug APK, lint, detekt, ktlint, unit tests
+- `instrumented.yml` — Compose UI tests on an Android emulator (API 26 and 35). Run it by
+  hand, weekly on a schedule, or by labelling a PR `run-ui-tests`. It needs the workflow to
+  exist on the default branch before GitHub can dispatch it.
 - Artifacts: debug APK and test/lint reports on every run
+- `tools/ci_report_tests.py` — the only script in the repo; it turns the Gradle XML
+  results into the CI summary.
 
 ## Modules
 
 | Module | Purpose |
 | --- | --- |
-| `:app` | Application shell and navigation |
+| `:app` | Application shell, screens, foreground adapter service |
 | `:core:obd` | Pure-Kotlin protocol model, command queue, safety gate |
 | `:core:simulator` | Fake vLinker MC+ and stateful simulated ECUs for tests |
 | `:core:transport-bt` | Bluetooth Classic SPP (preferred) and BLE transports |
 | `:core:data` | Room user data, DataStore settings |
-| `:feature:hello` | M0 smoke-test screen |
+
+Exceptions kept on purpose: `.editorconfig` (ktlint rules) and
+`config/detekt/detekt.yml` (detekt thresholds). `tools/ci_report_tests.py` is the only script
+in `tools/`; it turns the Gradle XML results into the CI summary.
 
 ## Safety
 
@@ -30,10 +38,53 @@ Read-only by default. Every non-read request must pass `SafetyGate` with a one-s
 request-bound `WriteGrant`. Clearing codes, actuator tests and coding are separately gated.
 Identification DIDs are read-only except F198/F199. The raw terminal cannot obtain a grant.
 
+## What works today
+
+- **Connection (M1).** Bonded Bluetooth Classic adapters and BLE Vgate adapters are listed,
+  the app waits for permissions, and one connection is shared by every screen and by the
+  foreground adapter service.
+- **Adapter self-test (M1).** The app runs the full read-only preset sweep, shows progress,
+  and exports the report as text or JSON for the first garage visit.
+- **Headers.** `ATH1` is on for the whole session and is not changed per read. ECU ids are
+  needed to keep two modules apart and to merge their codes, and ISO-TP reassembly needs the
+  frames grouped by ECU. The read path also accepts headers-off output (bare `0N ...` frames,
+  and an STN length line with `n:` segments), so the setting can be reversed without breaking
+  the screen, but one policy — headers on — is what the app actually runs.
+- **Raw terminal (M1).** Expert-only, read-only terminal: adapter commands and read-only
+  diagnostic messages only. Every refusal is shown with its reason and never reaches the bus.
+- **Vehicle screen (M3).** Reads VIN, supported PIDs, MIL state, stored/pending/permanent
+  codes and readiness once, then polls a nine-value dashboard every two seconds. A PID the
+  car does not answer shows a dash, never a zero. Freeze frames, mode 06 test results and
+  calibration IDs are implemented in `ObdService` but not on screen yet.
+  All of this is proven against the simulated car only; nothing has run on a real vehicle.
+
+## Milestones
+
+| # | Milestone | State |
+| --- | --- | --- |
+| M0 | Build, CI, protocol core, safety gate | Done, green in CI |
+| M1 | Real adapter connection, self-test, raw terminal | Done, green in CI |
+| M3 | Generic read path and vehicle screen | Core and first screen done, green in CI |
+| M2/M4 | Manufacturer data packs, VIN decode, guided tests | Not started |
+
 ## Verification status
 
-M0 is proven by unit tests against simulated ECUs. **Nothing is verified on a real vehicle yet.**
-The adapter self-test report and raw logs are the handoff artifacts for the first garage run.
+Proven by 193 unit tests against simulated ECUs, and 5 Compose UI tests on an emulator: the
+protocol codecs, the command queue, the safety gate, the adapter self-test, the read path,
+adapter response assembly and the terminal rules. Pull requests run assemble, Android lint,
+detekt, ktlint and the unit tests.
+
+The read path was corrected against real adapter output. A vLinker MC+ prints an ISO-TP PCI
+byte and padding on CAN (`7E8 04 41 0C 1A F8`) and splits long answers into first and
+consecutive frames; the legacy protocols print a three-byte header and a check byte
+(`48 6B 10 41 0C 5F 40 AF`). The app now assembles both shapes, verifies the legacy check
+byte instead of trusting it, and reads the bus family from `ATDPN` rather than guessing. The
+simulator emits the same shapes, so the unit tests exercise real framing.
+
+Still unproven: real Bluetooth adapters, real vehicles, and the Compose screens on a device
+(the emulator workflow exists but has not been dispatched). Nothing here has been run against
+a car. The self-test report, with its raw captures of the standard reads, is the handoff
+artifact for that first garage run.
 
 ## Licence
 

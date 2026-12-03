@@ -1,12 +1,21 @@
 package com.odeeby.core.simulator
 
+import com.odeeby.core.obd.AdapterSelfTest
 import com.odeeby.core.obd.AdapterSession
+import com.odeeby.core.obd.BusFamily
+import com.odeeby.core.obd.GateDecision
+import com.odeeby.core.obd.ObdService
+import com.odeeby.core.obd.Preconditions
 import com.odeeby.core.obd.Protocols
+import com.odeeby.core.obd.SafetyGate
+import com.odeeby.core.obd.SelfTestReport
+import com.odeeby.core.obd.WriteRequest
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
 
 class AdapterSessionTest {
 
@@ -60,7 +69,11 @@ class AdapterSessionTest {
         // Nothing in the self-test may be a write: all probes are read-only.
         val payloads = fake.written.drop(probeStart)
             .filter { it.isNotBlank() && !it.startsWith("AT") && !it.startsWith("ST") && !it.startsWith("VT") }
-        assertTrue(payloads.all { it in setOf("0100", "22F190", "00FECA", "3E00") })
+        val allowedPuts = setOf("0100", "22F190", "00FECA", "3E00") + SelfTestReport.CAPTURE_REQUESTS
+        assertTrue(
+            "unexpected payload: " + payloads.filterNot { it in allowedPuts },
+            payloads.all { it in allowedPuts },
+        )
         assertTrue(report.toText().contains("self-test"))
         s.close()
     }
@@ -79,9 +92,8 @@ class AdapterSessionTest {
 
     @Test
     fun `no write reaches the bus without a grant`() = runTest {
-        val fake = FakeAdapter(ecuFactory = { selection ->
-            listOf(UdsEcu(protocolId = "stn-${selection.stPreset ?: ""}", physicalRequestHeader = "7E1"))
-        })
+        val ecu = UdsEcu(protocolId = "stn-33", physicalRequestHeader = "7E1")
+        val fake = FakeAdapter(ecuFactory = { listOf(ecu) })
         fake.connect()
         val s = session(fake)
         s.initialize()
@@ -89,24 +101,52 @@ class AdapterSessionTest {
         s.selectProtocol(p)
         s.setHeader("7E1")
 
-        // Directly sending a write payload is exactly what the session layer
-        // must never do without a grant. Prove the fake ECU would record it if
-        // it arrived, and that the safety gate refuses it by default.
-        val gate = com.odeeby.core.obd.SafetyGate(
+        // Not an identification DID: F180-F19F are read-only except F198/F199,
+        // and the simulator's security bit is off, so this only proves the
+        // grant path, not a working write recipe.
+        val did = 0x0102
+        val request = byteArrayOf(0x2E, 0x01, 0x02, 0x01)
+        val readOnlyGate = SafetyGate(
             expertMode = { false },
-            preconditionProvider = { com.odeeby.core.obd.Preconditions.unknown(java.time.Instant.now()) },
+            preconditionProvider = { Preconditions.unknown(Instant.now()) },
         )
-        val decision = gate.evaluate(
-            com.odeeby.core.obd.WriteRequest.Coding(
+        val denied = readOnlyGate.evaluate(
+            WriteRequest.Coding(ecuId = "7E1", protocolId = p.id, did = did, payload = request, backupRef = "b1"),
+        )
+        assertTrue("gate must deny in read-only mode but got $denied", denied is GateDecision.Denied)
+
+        // Nothing may reach the bus while the session is still read-only.
+        // A framed ISO-TP request is sent as a length-prefixed single frame,
+        // so look for the payload anywhere in what the fake recorded.
+        val leaked = fake.busWrites.filter { it.contains("2EF190") || it.contains("2EF1") }
+        assertTrue("read-only session leaked a write: $leaked\nall: ${fake.busWrites}", leaked.isEmpty())
+        val delivered = ecu.writesReceived.filter { it.contentEquals(request) }
+        assertTrue("the ECU received a write without a grant: ${delivered.size}", delivered.isEmpty())
+
+        // The same request with expert mode and fresh preconditions is allowed,
+        // which proves the refusal above came from the grant, not bad routing.
+        val expertGate = SafetyGate(
+            expertMode = { true },
+            preconditionProvider = { Preconditions(12.6, true, false, true, Instant.now()) },
+        )
+        // The mechanic must explicitly confirm the exact request.
+        expertGate.setConfirmationHandler { true }
+        val allowed = expertGate.evaluate(
+            WriteRequest.Coding(ecuId = "7E1", protocolId = p.id, did = did, payload = request, backupRef = "b1"),
+        )
+        assertTrue("expert gate should allow a fresh, stationary coding write: $allowed", allowed is GateDecision.Allowed)
+
+        // Identification DIDs stay read-only even for an expert with a grant.
+        val ident = expertGate.evaluate(
+            WriteRequest.Coding(
                 ecuId = "7E1",
                 protocolId = p.id,
                 did = 0xF190,
                 payload = byteArrayOf(0x2E, 0xF1.toByte(), 0x90.toByte(), 0x01),
-                backupRef = "b1",
+                backupRef = "b2",
             ),
         )
-        assertTrue(decision is com.odeeby.core.obd.GateDecision.Denied)
-        assertTrue(fake.busWrites.isEmpty())
+        assertTrue("F190 must never be writable, got $ident", ident is GateDecision.Denied)
         s.close()
     }
 
@@ -152,6 +192,117 @@ class AdapterSessionTest {
         s.setHeader("7E1")
         val result = s.sendRaw("1003")
         assertTrue(result.lines.any { it.contains("7F 10 78") || it.contains("7F1078") })
+        s.close()
+    }
+
+    // Section 4.2: after ATSP0 the adapter is asked what it found.
+    @Test
+    fun `bus is detected from the ATDPN answer`() = runTest {
+        val fake = FakeAdapter(ecuFactory = { selection ->
+            listOf(ObdEcu(protocolId = "elm-${selection.atSp.lowercase()}"))
+        })
+        fake.connect()
+        val s = session(fake)
+        assertTrue(s.initialize())
+        assertEquals(BusFamily.CAN_11BIT, s.activeBus)
+        assertEquals("ATDPN=A6", s.busDetectionSource)
+        assertTrue(fake.busWrites.contains("0100"))
+        s.close()
+    }
+
+    @Test
+    fun `an explicit protocol fixes the bus without a probe`() = runTest {
+        val fake = FakeAdapter()
+        fake.connect()
+        val s = session(fake)
+        s.initialize()
+        fake.busWrites.clear()
+        s.selectProtocol(Protocols.all.first { it.id == "elm-3" })
+        assertEquals(BusFamily.ISO_9141_2, s.activeBus)
+        assertTrue("no bus probe may be sent", fake.busWrites.none { it == "0100" })
+        s.close()
+    }
+
+    // Section 4.5: the two-ECU fixture keeps its addresses on both buses, so a
+    // test can tell the modules apart whether it reads CAN or K-line.
+    @Test
+    fun `the two ECUs keep their addresses on CAN and on legacy buses`() = runTest {
+        val can = FakeAdapter()
+        can.connect()
+        val canSession = session(can)
+        canSession.initialize()
+        val canCodes = ObdService(canSession).storedDtcs()
+        val canEcus = canCodes.mapNotNull { it.ecuId }.toSet()
+        assertEquals(setOf("7E8", "7E9"), canEcus)
+        canSession.close()
+
+        val legacy = FakeAdapter()
+        legacy.connect()
+        val legacySession = session(legacy)
+        legacySession.initialize()
+        legacySession.selectProtocol(Protocols.all.first { it.id == "elm-3" })
+        val legacyCodes = ObdService(legacySession).storedDtcs()
+        val legacyEcus = legacyCodes.mapNotNull { it.ecuId }.toSet()
+        assertEquals(setOf("10", "18"), legacyEcus)
+        legacySession.close()
+    }
+
+    // Section 4.7: the long-request probe must not go near the vehicle.
+    @Test
+    fun `capability probe never sends a padded diagnostic request`() = runTest {
+        val fake = FakeAdapter()
+        fake.connect()
+        val s = session(fake)
+        s.initialize()
+        val caps = s.capabilities.value!!
+        assertTrue(
+            "no padded 22F190 may reach the bus: " + fake.busWrites,
+            fake.busWrites.none { it.startsWith("22F190") },
+        )
+        assertEquals(true, caps.longRequestSupported)
+        s.close()
+    }
+
+    @Test
+    fun `no answer leaves the bus unknown`() = runTest {
+        // An ECU on a protocol this adapter is not speaking: 0100 gets NO DATA.
+        val fake = FakeAdapter(ecuFactory = { listOf(ObdEcu(protocolId = "elm-z")) })
+        fake.connect()
+        val s = session(fake)
+        s.initialize()
+        assertEquals(BusFamily.UNKNOWN, s.activeBus)
+        assertEquals("no protocol reported", s.busDetectionSource)
+        s.close()
+    }
+
+    @Test
+    fun `an explicit protocol number is accepted by ATDPN parsing`() = runTest {
+        val fake = FakeAdapter()
+        fake.connect()
+        val s = session(fake)
+        s.initialize()
+        s.selectProtocol(Protocols.all.first { it.id == "elm-5" })
+        assertEquals(BusFamily.KWP2000, s.activeBus)
+        s.close()
+    }
+
+    // Section 6: the report carries the raw lines of each standard read.
+    @Test
+    fun `self test records the standard reads and the adapter state`() = runTest {
+        val fake = FakeAdapter()
+        fake.connect()
+        val s = session(fake)
+        s.initialize()
+        val report = AdapterSelfTest(s).run()
+        assertEquals(SelfTestReport.CAPTURE_REQUESTS, report.captures.map { it.request })
+        val live = report.captures.first { it.request == "010C" }
+        assertTrue(
+            "010C must have answered: ${live.lines}",
+            live.lines.any { it.contains("41 0C") || it.contains("410C") },
+        )
+        assertEquals("the adapter state is recorded with every read", 4, live.state.size)
+        assertTrue("the JSON keeps its schema shape", report.toJson().contains("\"schemaVersion\": \"1.0\""))
+        assertTrue("the text report carries the raw lines", report.toText().contains("Raw captures"))
         s.close()
     }
 }

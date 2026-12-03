@@ -33,10 +33,10 @@ class SppTransport(
     private val scope: CoroutineScope,
 ) : AdapterLink {
 
-    private val _state = MutableStateFlow(LinkState.DISCONNECTED)
-    override val connectionState: Flow<LinkState> = _state.asStateFlow()
+    private val linkStateFlow = MutableStateFlow(LinkState.DISCONNECTED)
+    override val connectionState: Flow<LinkState> = linkStateFlow.asStateFlow()
 
-    private val _incoming = MutableSharedFlow<ByteArray>(
+    private val incomingFlow = MutableSharedFlow<ByteArray>(
         extraBufferCapacity = 256,
         onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST,
     )
@@ -46,21 +46,21 @@ class SppTransport(
     private var readerJob: Job? = null
 
     override val isConnected: Boolean
-        get() = socket?.isConnected == true && _state.value == LinkState.CONNECTED
+        get() = socket?.isConnected == true && linkStateFlow.value == LinkState.CONNECTED
 
     @SuppressLint("MissingPermission")
     suspend fun connect(): Boolean = withContext(Dispatchers.IO) {
         if (isConnected) return@withContext true
-        _state.value = LinkState.CONNECTING
+        linkStateFlow.value = LinkState.CONNECTING
         try {
             val s = device.createRfcommSocketToServiceRecord(SPP_UUID)
             socket = s
             s.connect()
-            _state.value = LinkState.CONNECTED
+            linkStateFlow.value = LinkState.CONNECTED
             readerJob = scope.launch(Dispatchers.IO) { readLoop(s) }
             true
         } catch (e: IOException) {
-            _state.value = LinkState.FAILED
+            linkStateFlow.value = LinkState.FAILED
             close()
             false
         }
@@ -80,11 +80,11 @@ class SppTransport(
                 if (read <= 0) {
                     keepReading = false
                 } else {
-                    _incoming.emit(buffer.copyOf(read))
+                    incomingFlow.emit(buffer.copyOf(read))
                 }
             }
         } finally {
-            if (_state.value == LinkState.CONNECTED) _state.value = LinkState.DISCONNECTED
+            if (linkStateFlow.value == LinkState.CONNECTED) linkStateFlow.value = LinkState.DISCONNECTED
         }
     }
 
@@ -98,7 +98,7 @@ class SppTransport(
         }
     }
 
-    override fun incoming(): Flow<ByteArray> = _incoming.asSharedFlow()
+    override fun incoming(): Flow<ByteArray> = incomingFlow.asSharedFlow()
 
     override suspend fun close() {
         readerJob?.cancel()
@@ -110,7 +110,7 @@ class SppTransport(
             }
         }
         socket = null
-        _state.value = LinkState.DISCONNECTED
+        linkStateFlow.value = LinkState.DISCONNECTED
     }
 
     companion object {

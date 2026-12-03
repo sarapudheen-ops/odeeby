@@ -64,17 +64,3 @@ naming:
 
 comments:
   active: false
-
-test-pattern:
-  active: true
-  patterns:
-    - '.*/test/.*'
-    - '.*/androidTest/.*'
-  exclude-rule-sets:
-    - comments
-  exclude-rules:
-    - MaxLineLength
-    - LongMethod
-    - CyclomaticComplexMethod
-    - MagicNumber
-    - UnusedPrivateMember

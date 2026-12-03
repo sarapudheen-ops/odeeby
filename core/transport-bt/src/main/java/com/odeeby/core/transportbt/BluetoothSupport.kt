@@ -21,18 +21,15 @@ object BluetoothSupport {
         }
     }.toTypedArray()
 
-    fun hasPermissions(context: Context): Boolean =
-        requiredPermissions().all { permission ->
-            ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
-        }
+    fun hasPermissions(context: Context): Boolean = requiredPermissions().all { permission ->
+        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+    }
 
-    fun adapter(context: Context): BluetoothAdapter? =
-        (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+    fun adapter(context: Context): BluetoothAdapter? = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
 
     fun isBluetoothEnabled(context: Context): Boolean = adapter(context)?.isEnabled == true
 
-    fun hasBle(context: Context): Boolean =
-        context.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)
+    fun hasBle(context: Context): Boolean = context.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)
 }
 
 /** SPP is the preferred transport on Android: it is faster and more stable. */
@@ -66,14 +63,12 @@ enum class TransportKind {
  * name prefix so firmware suffix changes do not break discovery.
  */
 object VgateNames {
-    private val CLASSIC = listOf("vLinker MC-Android", "vLinker MC", "V_Link", "Vgate")
-    private val BLE = listOf("vLinker MC-IOS", "vLinker MC+", "vLinker MC")
+    private val classic = listOf("vLinker MC-Android", "vLinker MC", "V_Link", "Vgate")
+    private val ble = listOf("vLinker MC-IOS", "vLinker MC+", "vLinker MC")
 
-    fun isVgateClassic(name: String?): Boolean =
-        name != null && CLASSIC.any { name.startsWith(it, ignoreCase = true) }
+    fun isVgateClassic(name: String?): Boolean = name?.let { n -> classic.any { n.startsWith(it, true) } } == true
 
-    fun isVgateBle(name: String?): Boolean =
-        name != null && BLE.any { name.startsWith(it, ignoreCase = true) }
+    fun isVgateBle(name: String?): Boolean = name?.let { n -> ble.any { n.startsWith(it, true) } } == true
 
     fun isVgate(name: String?): Boolean = isVgateClassic(name) || isVgateBle(name)
 }

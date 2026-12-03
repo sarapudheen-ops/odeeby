@@ -42,7 +42,58 @@ data class SelfTestReport(
     val finishedAtMs: Long,
     val entries: List<SelfTestEntry>,
     val rawLog: List<LogEntry>,
+    /** Raw adapter lines for the standard reads, see [SelfTestReport.CAPTURE_REQUESTS]. */
+    val captures: List<CaptureEntry> = emptyList(),
 ) {
+    /** JSON, hand-written so this module needs no serializer plugin. */
+    fun toJson(): String = buildString {
+        appendLine("{")
+        appendLine("  \"schemaVersion\": \"1.0\",")
+        appendLine("  \"adapter\": " + jsonString(adapter) + ",")
+        appendLine("  \"firmware\": " + jsonString(firmware) + ",")
+        appendLine("  \"batteryVoltage\": " + jsonString(batteryVoltage) + ",")
+        appendLine("  \"startedAtMs\": $startedAtMs,")
+        appendLine("  \"finishedAtMs\": $finishedAtMs,")
+        appendLine("  \"entries\": [")
+        entries.forEachIndexed { index, entry ->
+            appendLine(entryJson(entry) + if (index == entries.lastIndex) "" else ",")
+        }
+        appendLine("  ]")
+        append("}")
+    }
+
+    /** One entry, shaped exactly like `schemas/self-test-report.schema.json`. */
+    private fun entryJson(entry: SelfTestEntry): String =
+        "    { \"protocolId\": " + jsonString(entry.protocolId) +
+            ", \"displayName\": " + jsonString(entry.displayName) +
+            ", \"preset\": " + jsonString(entry.preset) +
+            ", \"source\": " + jsonString(entry.source) +
+            ", \"selected\": " + entry.selected +
+            ", \"stprs\": " + jsonString(entry.stprs) +
+            ", \"atdp\": " + jsonString(entry.atdp) +
+            ", \"atdpn\": " + jsonString(entry.atdpn) +
+            ", \"probe\": " + probeJson(entry.probe) +
+            ", \"elapsedMs\": " + entry.elapsedMs +
+            ", \"note\": " + jsonString(entry.note) + " }"
+
+    private fun probeJson(probe: ProbeResult): String =
+        "{ \"kind\": " + jsonString(probe.kind) +
+            ", \"request\": " + jsonString(probe.request) +
+            ", \"response\": " + jsonArray(probe.response) +
+            ", \"answered\": " + probe.answered +
+            ", \"timedOut\": " + probe.timedOut +
+            ", \"elapsedMs\": " + probe.elapsedMs + " }"
+
+    private fun jsonString(value: String?): String {
+        if (value == null) return "null"
+        val escaped = value.replace("\\", "\\\\").replace("\"", "\\\"")
+            .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+        return "\"$escaped\""
+    }
+
+    private fun jsonArray(values: List<String>): String =
+        values.joinToString(", ", "[", "]") { jsonString(it) }
+
     fun toText(): String = buildString {
         appendLine("Odeeby adapter & protocol self-test")
         appendLine("Adapter: ${adapter ?: "unknown"}")
@@ -61,8 +112,38 @@ data class SelfTestReport(
             appendLine("  > ${e.probe.request}")
             for (line in e.probe.response) appendLine("  < $line")
         }
+        if (captures.isNotEmpty()) {
+            appendLine()
+            appendLine("Raw captures")
+            for (capture in captures) {
+                appendLine("  > ${capture.request}")
+                capture.state.forEach { (key, value) -> appendLine("    $key=$value") }
+                for (line in capture.lines) appendLine("  < $line")
+            }
+        }
+    }
+
+    companion object {
+        /**
+         * The reads the owner needs a raw copy of: supported PIDs, rpm, readiness,
+         * freeze-frame support, stored / pending / permanent codes, mode 06, and
+         * the four mode 09 identity items. ATDP, ATDPN, ATH1 and ATC1 are recorded
+         * as adapter state for each one.
+         */
+        val CAPTURE_REQUESTS = listOf(
+            "0100", "010C", "0101", "020000", "03", "07", "0600", "0900", "0902", "0904", "0906", "090A",
+        )
+
+        val CAPTURE_STATE_COMMANDS = listOf("ATDP", "ATDPN", "ATH1", "ATCAF1")
     }
 }
+
+/** One standard read, with the adapter state it was taken under. */
+data class CaptureEntry(
+    val request: String,
+    val state: Map<String, String>,
+    val lines: List<String>,
+)
 
 class AdapterSelfTest(
     private val session: AdapterSession,
@@ -77,12 +158,17 @@ class AdapterSelfTest(
         onProgress: (Int, Int, SelfTestEntry) -> Unit = { _, _, _ -> },
     ): SelfTestReport {
         val started = clock()
+        // The sweep drives the adapter through every preset, so the protocol
+        // in force at the end is whatever it tried last. What matters for the
+        // captures is the bus the vehicle was on, which the session recorded.
+        val vehicleBus = session.activeBus
         val entries = mutableListOf<SelfTestEntry>()
         for ((index, protocol) in protocols.withIndex()) {
             val entry = testOne(protocol)
             entries.add(entry)
             onProgress(index + 1, protocols.size, entry)
         }
+        val captures = captureStandardReads(vehicleBus)
         val finished = clock()
         return SelfTestReport(
             adapter = session.capabilities.value?.adapterName,
@@ -92,7 +178,28 @@ class AdapterSelfTest(
             finishedAtMs = finished,
             entries = entries,
             rawLog = session.rawLog.snapshot(),
+            captures = captures,
         )
+    }
+
+    /** The ELM preset that selects [bus] again after the sweep. */
+    private fun busProtocol(bus: BusFamily): Protocol? =
+        Protocols.all.firstOrNull { it.source == ProtocolSource.ELM && it.bus == bus && bus != BusFamily.UNKNOWN }
+
+    /**
+     * Section 6: the adapter state plus the raw lines of each standard read, in
+     * the order [SelfTestReport.CAPTURE_REQUESTS] lists them. Read-only.
+     */
+    private suspend fun captureStandardReads(vehicleBus: BusFamily): List<CaptureEntry> {
+        // The sweep leaves the adapter on its last preset. Put it back on the
+        // vehicle's own bus before reading, or every capture would be NO DATA.
+        busProtocol(vehicleBus)?.let { session.selectProtocol(it) }
+        val state = SelfTestReport.CAPTURE_STATE_COMMANDS.associateWith { command ->
+            session.sendRaw(command).firstLine
+        }
+        return SelfTestReport.CAPTURE_REQUESTS.map { request ->
+            CaptureEntry(request = request, state = state, lines = session.sendRaw(request).lines)
+        }
     }
 
     private suspend fun testOne(protocol: Protocol): SelfTestEntry {
@@ -139,11 +246,19 @@ class AdapterSelfTest(
             // Raw CAN presets have no ISO-TP layer, so the probe is a single
             // read-only UDS request sent as a raw frame. We never start a
             // monitor: ATMA/STM are blocked in the app (section 3).
-            BusFamily.CAN_11BIT, BusFamily.CAN_29BIT, BusFamily.MS_CAN,
-            BusFamily.SW_CAN, BusFamily.USER_CAN -> "uds-read" to "22F190"
+            BusFamily.CAN_11BIT,
+            BusFamily.CAN_29BIT,
+            BusFamily.MS_CAN,
+            BusFamily.SW_CAN,
+            BusFamily.USER_CAN,
+            -> "uds-read" to "22F190"
             BusFamily.J1939 -> "j1939-pgn" to "00FECA"
-            BusFamily.ISO_9141_2, BusFamily.KWP2000 -> "kwp-read" to "3E00"
-            BusFamily.J1850_PWM, BusFamily.J1850_VPW -> "obd-mode01" to "0100"
+            BusFamily.ISO_9141_2,
+            BusFamily.KWP2000,
+            -> "kwp-read" to "3E00"
+            BusFamily.J1850_PWM,
+            BusFamily.J1850_VPW,
+            -> "obd-mode01" to "0100"
             BusFamily.UNKNOWN -> "obd-mode01" to "0100"
         }
         val r = session.sendRaw(request)

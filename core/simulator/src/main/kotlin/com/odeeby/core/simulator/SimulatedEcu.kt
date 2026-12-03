@@ -33,11 +33,25 @@ class ObdEcu(
     private val rpm: Int = 750,
     private val speed: Int = 0,
     private val coolantC: Int = 90,
+    /**
+     * The id this ECU answers with: 7E8 for the engine, 7E9 for the
+     * transmission. The adapter, not the ECU, turns it into a legacy header.
+     */
+    private val canResponseId: String = "7E8",
 ) : SimulatedEcu {
 
-    override fun accepts(header: String?): Boolean = header == null || header == "7DF" || header == "7E0"
+    /**
+     * Legacy buses carry no count byte and may use one message per line. The
+     * fixture names its protocol after the bus (`elm-3` is ISO 9141-2), so the
+     * message shape follows the protocol rather than another constructor flag.
+     */
+    private val legacy: Boolean get() =
+        protocolId.removePrefix("elm-").firstOrNull() in setOf('1', '2', '3', '4', '5')
 
-    override fun responseHeader(requestHeader: String?): String = "7E8"
+    override fun accepts(header: String?): Boolean =
+        header == null || header == "7DF" || header == "7E0" || header == "686AF101" || header == "686AF118"
+
+    override fun responseHeader(requestHeader: String?): String = canResponseId
 
     override fun handle(request: ByteArray, header: String?): ByteArray? {
         if (request.isEmpty()) return null
@@ -45,9 +59,13 @@ class ObdEcu(
         return when (mode) {
             0x01 -> handleMode01(request)
             0x02 -> handleMode02(request)
-            0x03, 0x07 -> encodeDtcs(dtc)
+            0x03 -> encodeDtcs(dtc)
+            0x07, 0x0A -> encodeDtcs(emptyList())
             0x09 -> handleMode09(request)
             0x04 -> byteArrayOf(0x44)
+            0x06 -> byteArrayOf(
+                0x46, 0x01, 0x01, 0x09, 0x00, 0x64, 0x00, 0x50, 0x00, 0xC8.toByte(),
+            )
             else -> null
         }
     }
@@ -55,7 +73,13 @@ class ObdEcu(
     private fun handleMode01(request: ByteArray): ByteArray? {
         val pid = request.getOrNull(1)?.toInt()?.and(0xFF) ?: return null
         val data = when (pid) {
-            0x00 -> byteArrayOf(0x00, 0x00, 0x00, 0x00)
+            // Advertises 01, 04, 05, 0C, 0D and 0F, then says "no more pages".
+            0x00 -> byteArrayOf(0x98.toByte(), 0x18, 0x00, 0x00)
+            0x20 -> byteArrayOf(0x00, 0x00, 0x00, 0x00)
+            // MIL off, no stored codes, misfire/fuel/components supported and
+            // every test complete: A/B as the capture 41 01 00 07 E7 04, with
+            // the spark monitors supported but their completeness bits cleared.
+            0x01 -> byteArrayOf(0x00, 0x07, 0x67, 0x00)
             0x0C -> {
                 val raw = rpm * 4
                 byteArrayOf(((raw ushr 8) and 0xFF).toByte(), (raw and 0xFF).toByte())
@@ -69,16 +93,31 @@ class ObdEcu(
         return byteArrayOf(0x41, pid.toByte()) + data
     }
 
+    /**
+     * Mode 02 is "02 <frame> <PID>". Frame 0 echoes the stored code as two
+     * bytes; the data PIDs reuse the mode 01 values.
+     */
     private fun handleMode02(request: ByteArray): ByteArray? {
-        val pid = request.getOrNull(1)?.toInt()?.and(0xFF) ?: return null
-        return when (pid) {
-            0x02 -> byteArrayOf(0x42, 0x02, 0x01, 0x33.toByte())
-            else -> null
+        val frame = request.getOrNull(1)?.toInt()?.and(0xFF) ?: return null
+        val pid = request.getOrNull(2)?.toInt()?.and(0xFF) ?: return null
+        if (frame != 0) return null
+        val data = when (pid) {
+            0x00 -> byteArrayOf(0x03, 0x01)
+            // A freeze frame stores the live PIDs, so rpm is PID 0C here too.
+            0x02, 0x0C -> {
+                val raw = rpm * 4
+                byteArrayOf(((raw ushr 8) and 0xFF).toByte(), (raw and 0xFF).toByte())
+            }
+            else -> return null
         }
+        // "42 <frame> <pid> <data>": the frame byte is part of the echo.
+        return byteArrayOf(0x42, 0x00, pid.toByte()) + data
     }
 
     private fun handleMode09(request: ByteArray): ByteArray? {
-        return when (request.getOrNull(1)?.toInt()?.and(0xFF)) {
+        val pid = request.getOrNull(1)?.toInt()?.and(0xFF) ?: return null
+        if (legacy) return legacyMode09(pid)
+        return when (pid) {
             0x00 -> byteArrayOf(0x49, 0x00, 0x55, 0x55, 0x55, 0x55)
             0x02 -> {
                 val count = 5
@@ -87,17 +126,68 @@ class ObdEcu(
             }
             0x04 -> {
                 val cal = "CAL-001".toByteArray(Charsets.US_ASCII)
-                byteArrayOf(0x49, 0x04, cal.size.toByte()) + cal
+                byteArrayOf(0x49, 0x04, 0x01) + cal
             }
             0x06 -> byteArrayOf(0x49, 0x06, 0x01, 0x12, 0x34, 0x56, 0x78)
+            0x0A -> {
+                val name = "ECM".toByteArray(Charsets.US_ASCII)
+                byteArrayOf(0x49, 0x0A, 0x01) + name
+            }
             else -> null
         }
     }
 
+    /**
+     * Legacy mode 09. The message-count PID answers with the number of data
+     * messages; each data message is "49 <pid> <n> <bytes>" and holds at most
+     * four bytes (VIN) or one 16-byte item (calibration id).
+     *
+     * One request can produce several messages, so this returns them joined
+     * by the separators the adapter prints between them.
+     */
+    private fun legacyMode09(pid: Int): ByteArray? {
+        val countPid = when (pid) {
+            0x01, 0x02 -> 0x01
+            0x03, 0x04 -> 0x03
+            0x05, 0x06 -> 0x05
+            0x09, 0x0A -> 0x09
+            else -> return null
+        }
+        if (pid == countPid) {
+            val count = when (pid) {
+                0x01 -> (vin.length + 3) / 4
+                0x03 -> 1
+                0x05 -> 1
+                else -> 1
+            }
+            return byteArrayOf(0x49, pid.toByte(), count.toByte())
+        }
+        return when (pid) {
+            0x02 -> {
+                val data = vin.toByteArray(Charsets.US_ASCII)
+                val messages = data.toList().chunked(4).mapIndexed { index, chunk ->
+                    byteArrayOf(0x49, 0x02, (index + 1).toByte()) + chunk.toByteArray()
+                }
+                joinMessages(messages)
+            }
+            0x04 -> byteArrayOf(0x49, 0x04, 0x01) + "CAL-001".toByteArray(Charsets.US_ASCII)
+            0x06 -> byteArrayOf(0x49, 0x06, 0x01, 0x12, 0x34, 0x56, 0x78)
+            0x0A -> byteArrayOf(0x49, 0x0A, 0x01) + "ECM".toByteArray(Charsets.US_ASCII)
+            else -> null
+        }
+    }
+
+    /** Separator the fake prints between the messages of one legacy answer. */
+    private fun joinMessages(messages: List<ByteArray>): ByteArray =
+        messages.flatMapIndexed { index, message ->
+            val list = message.toList()
+            if (index == messages.lastIndex) list else list + MESSAGE_SEPARATOR
+        }.toByteArray()
+
     private fun encodeDtcs(codes: List<String>): ByteArray {
         val bytes = mutableListOf<Byte>()
         bytes.add(0x43)
-        bytes.add(codes.size.toByte())
+        if (!legacy) bytes.add(codes.size.toByte())
         for (code in codes) {
             val b = encodeDtc(code)
             bytes.add(b[0])
@@ -106,18 +196,41 @@ class ObdEcu(
         return bytes.toByteArray()
     }
 
+    companion object {
+        /** 0xFF cannot occur in a mode 09 message, so the fake uses it as a break. */
+        internal const val MESSAGE_SEPARATOR = 0xFF.toByte()
+
+        /** Splits the messages of one legacy answer back apart. */
+        fun splitMessages(payload: ByteArray): List<ByteArray> {
+            val out = mutableListOf<ByteArray>()
+            var current = mutableListOf<Byte>()
+            for (byte in payload) {
+                if (byte == MESSAGE_SEPARATOR) {
+                    out.add(current.toByteArray())
+                    current = mutableListOf()
+                } else {
+                    current.add(byte)
+                }
+            }
+            if (current.isNotEmpty()) out.add(current.toByteArray())
+            return out
+        }
+    }
+
     private fun encodeDtc(code: String): ByteArray {
-        val first = when (code[0]) {
+        val system = when (code[0]) {
             'P' -> 0x00
             'C' -> 0x40
             'B' -> 0x80
             'U' -> 0xC0
             else -> 0x00
         }
-        val digits = code.substring(1).toInt(16)
+        // Codes are written P0301, but the wire form is system bits in the top
+        // two bits and a 14-bit number in the rest: P0301 -> 0x0301.
+        val number = code.substring(1).toInt(16) and 0x3FFF
         return byteArrayOf(
-            (first or ((digits ushr 8) and 0x3F)).toByte(),
-            (digits and 0xFF).toByte(),
+            (system or ((number ushr 8) and 0x3F)).toByte(),
+            (number and 0xFF).toByte(),
         )
     }
 }
@@ -201,7 +314,9 @@ class UdsEcu(
         val body = byteArrayOf(0x50, target.toByte(), 0x00, 0x32, 0x01, 0xF4.toByte())
         return if (respondPendingOnSession) {
             byteArrayOf(0x7F, 0x10, 0x78) + body
-        } else body
+        } else {
+            body
+        }
     }
 
     private fun handleReadDid(request: ByteArray): ByteArray {
@@ -232,7 +347,9 @@ class UdsEcu(
                 val mask = request.getOrElse(2) { 0xFF.toByte() }.toInt() and 0xFF
                 val matching = dtcStore.filter { it.status and mask != 0 }
                 val body = mutableListOf<Byte>()
-                body.add(0x59); body.add(request[1]); body.add(0x01)
+                body.add(0x59)
+                body.add(request[1])
+                body.add(0x01)
                 for (d in matching) {
                     body.add(((d.code ushr 16) and 0xFF).toByte())
                     body.add(((d.code ushr 8) and 0xFF).toByte())
@@ -243,7 +360,8 @@ class UdsEcu(
             }
             0x06 -> {
                 val body = mutableListOf<Byte>()
-                body.add(0x59); body.add(0x06)
+                body.add(0x59)
+                body.add(0x06)
                 body.add(((request.getOrElse(2) { 0 }.toInt() and 0xFF)).toByte())
                 body.add(0x01)
                 body.addAll(listOf<Byte>(0x12, 0x34, 0x56, 0x78, 0x01, 0x00, 0x28, 0x01, 0xF4.toByte()))

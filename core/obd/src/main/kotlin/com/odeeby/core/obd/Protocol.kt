@@ -188,6 +188,13 @@ object Protocols {
         addAll(stnSwCanPresetsSwapped)
     }
 
+    /**
+     * The list the Adapter & Protocol Self-Test sweeps: every known preset,
+     * including both disputed STN mappings, so the owner can compare them on a
+     * real Ford/Mazda or GM and pin the verified one. Read-only probes only.
+     */
+    val selfTestPresets: List<Protocol> = allWithSwappedStnMap
+
     fun byId(id: String): Protocol? =
         (all + stnMsCanPresetsSwapped + stnSwCanPresetsSwapped).firstOrNull { it.id == id }
 

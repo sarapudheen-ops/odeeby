@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://odeeby.local/schemas/self-test-report-1.0.json",
+  "title": "Odeeby adapter & protocol self-test report",
+  "type": "object",
+  "required": ["schemaVersion", "startedAtMs", "finishedAtMs", "entries"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": { "type": "string", "pattern": "^1\\.0$" },
+    "adapter": { "type": ["string", "null"] },
+    "firmware": { "type": ["string", "null"] },
+    "batteryVoltage": { "type": ["string", "null"] },
+    "startedAtMs": { "type": "integer" },
+    "finishedAtMs": { "type": "integer" },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["protocolId", "preset", "source", "selected", "probe", "elapsedMs"],
+        "additionalProperties": false,
+        "properties": {
+          "protocolId": { "type": "string" },
+          "displayName": { "type": "string" },
+          "preset": { "type": "string" },
+          "source": { "type": "string", "enum": ["ELM", "STN", "VT"] },
+          "selected": { "type": "boolean" },
+          "stprs": { "type": ["string", "null"] },
+          "atdp": { "type": ["string", "null"] },
+          "atdpn": { "type": ["string", "null"] },
+          "elapsedMs": { "type": "integer", "minimum": 0 },
+          "note": { "type": ["string", "null"] },
+          "probe": {
+            "type": "object",
+            "required": ["kind", "request", "response", "answered", "timedOut", "elapsedMs"],
+            "additionalProperties": false,
+            "properties": {
+              "kind": { "type": "string" },
+              "request": { "type": "string" },
+              "response": { "type": "array", "items": { "type": "string" } },
+              "answered": { "type": "boolean" },
+              "timedOut": { "type": "boolean" },
+              "elapsedMs": { "type": "integer", "minimum": 0 }
+            }
+          }
+        }
+      }
+    }
+  }
+}

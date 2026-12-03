@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://odeeby.local/schemas/data-pack-1.0.json",
+  "title": "Odeeby data pack",
+  "description": "Brand/vehicle data pack: PIDs, ECU lists, module names, DTC texts. Validated completely before import; bundled packs are never modified.",
+  "type": "object",
+  "required": ["schemaVersion", "id", "version", "provenance", "pids", "dtcs"],
+  "additionalProperties": false,
+  "properties": {
+    "schemaVersion": { "type": "string", "pattern": "^1\\.0$" },
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{1,63}$" },
+    "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+    "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+    "brand": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "provenance": {
+      "type": "object",
+      "required": ["source", "license", "date", "verification"],
+      "additionalProperties": false,
+      "properties": {
+        "source": { "type": "string", "minLength": 1 },
+        "license": { "type": "string", "minLength": 1 },
+        "date": { "type": "string", "format": "date" },
+        "verification": {
+          "type": "string",
+          "enum": ["verified-on-vehicle", "source-documented", "unverified", "community-sourced"]
+        },
+        "notes": { "type": "string" }
+      }
+    },
+    "pids": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/pid" }
+    },
+    "dtcs": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/dtc" }
+    },
+    "modules": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/module" }
+    }
+  },
+  "$defs": {
+    "pid": {
+      "type": "object",
+      "required": ["id", "mode", "pid", "name", "bytes", "formula", "provenance"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{1,63}$" },
+        "mode": { "type": "string", "enum": ["01", "02", "22"] },
+        "pid": { "type": "string", "pattern": "^[0-9A-Fa-f]{2,4}$" },
+        "name": { "type": "string", "minLength": 1 },
+        "unit": { "type": "string" },
+        "bytes": { "type": "integer", "minimum": 1, "maximum": 8 },
+        "formula": { "type": "string", "minLength": 1 },
+        "ecu": { "type": "string" },
+        "minValue": { "type": "number" },
+        "maxValue": { "type": "number" },
+        "provenance": { "$ref": "#/$defs/provenance" }
+      }
+    },
+    "dtc": {
+      "type": "object",
+      "required": ["code", "description", "provenance"],
+      "additionalProperties": false,
+      "properties": {
+        "code": { "type": "string", "pattern": "^[PCBU][0-9A-Fa-f]{4,6}$" },
+        "description": { "type": "string", "minLength": 1 },
+        "severity": { "type": "string", "enum": ["info", "low", "medium", "high", "critical"] },
+        "provenance": { "$ref": "#/$defs/provenance" }
+      }
+    },
+    "module": {
+      "type": "object",
+      "required": ["id", "name", "address", "provenance"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string", "minLength": 1 },
+        "address": { "type": "string", "pattern": "^[0-9A-Fa-f]{3,8}$" },
+        "bus": { "type": "string", "enum": ["HS-CAN", "MS-CAN", "SW-CAN", "K-LINE", "J1850", "J1939"] },
+        "protocol": { "type": "string" },
+        "provenance": { "$ref": "#/$defs/provenance" }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "required": ["source", "license", "date", "verification"],
+      "additionalProperties": false,
+      "properties": {
+        "source": { "type": "string", "minLength": 1 },
+        "license": { "type": "string", "minLength": 1 },
+        "date": { "type": "string", "format": "date" },
+        "verification": {
+          "type": "string",
+          "enum": ["verified-on-vehicle", "source-documented", "unverified", "community-sourced"]
+        },
+        "notes": { "type": "string" }
+      }
+    }
+  }
+}
