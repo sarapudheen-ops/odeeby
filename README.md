@@ -69,7 +69,7 @@ Identification DIDs are read-only except F198/F199. The raw terminal cannot obta
 
 ## Verification status
 
-Proven by 192 unit tests against simulated ECUs, and 5 Compose UI tests on an emulator: the
+Proven by 193 unit tests against simulated ECUs, and 5 Compose UI tests on an emulator: the
 protocol codecs, the command queue, the safety gate, the adapter self-test, the read path,
 adapter response assembly and the terminal rules. Pull requests run assemble, Android lint,
 detekt, ktlint and the unit tests.
