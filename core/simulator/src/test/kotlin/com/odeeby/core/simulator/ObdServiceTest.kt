@@ -20,6 +20,16 @@ import org.junit.Test
  */
 class ObdServiceTest {
 
+    /** A connected car with one generic engine ECU. */
+    private fun car(
+        rpm: Int = 750,
+        speed: Int = 0,
+        coolantC: Int = 90,
+        dtc: List<String> = listOf("P0301"),
+    ) = FakeAdapter(
+        ecuFactory = { listOf(ObdEcu(rpm = rpm, speed = speed, coolantC = coolantC, dtc = dtc)) },
+    )
+
     private suspend fun service(fake: FakeAdapter, block: suspend (ObdService, AdapterSession) -> Unit) {
         fake.connect()
         val session = AdapterSession(fake, CoroutineScope(Dispatchers.Unconfined))
@@ -33,7 +43,7 @@ class ObdServiceTest {
 
     @Test
     fun `reads supported pids`() = runTest {
-        val fake = FakeAdapter()
+        val fake = car()
         service(fake) { obd, _ ->
             val pids = obd.supportedPids()
             assertTrue("PIDs: $pids", pids.containsAll(setOf(1, 3, 4, 5, 12, 13, 15, 32)))
@@ -44,7 +54,7 @@ class ObdServiceTest {
 
     @Test
     fun `reads live values in engineering units`() = runTest {
-        val fake = FakeAdapter(ecuFactory = { listOf(ObdEcu(rpm = 800, speed = 42, coolantC = 91)) })
+        val fake = car(rpm = 800, speed = 42, coolantC = 91)
         service(fake) { obd, _ ->
             val rpm = obd.readPid(0x0C)
             assertNotNull(rpm)
@@ -64,7 +74,7 @@ class ObdServiceTest {
 
     @Test
     fun `reads status readiness and mil`() = runTest {
-        val fake = FakeAdapter()
+        val fake = car()
         service(fake) { obd, _ ->
             val status = obd.status()
             assertNotNull(status)
@@ -82,7 +92,7 @@ class ObdServiceTest {
 
     @Test
     fun `reads stored and permanent codes in the standard format`() = runTest {
-        val fake = FakeAdapter(ecuFactory = { listOf(ObdEcu(dtc = listOf("P0301", "C0035", "U0100"))) })
+        val fake = car(dtc = listOf("P0301", "C0035", "U0100"))
         service(fake) { obd, _ ->
             val stored = obd.storedDtcs().map { it.code }
             assertEquals(listOf("P0301", "C0035", "U0100"), stored)
@@ -94,7 +104,7 @@ class ObdServiceTest {
 
     @Test
     fun `reads the freeze frame behind the stored code`() = runTest {
-        val fake = FakeAdapter(ecuFactory = { listOf(ObdEcu(rpm = 3200)) })
+        val fake = car(rpm = 3200)
         service(fake) { obd, _ ->
             val frame = obd.freezeFrame()
             assertNotNull(frame)
@@ -106,7 +116,7 @@ class ObdServiceTest {
 
     @Test
     fun `reads mode 06 test results`() = runTest {
-        val fake = FakeAdapter()
+        val fake = car()
         service(fake) { obd, _ ->
             val tests = obd.mode06Tests(0x01)
             assertEquals(1, tests.size)
@@ -121,7 +131,7 @@ class ObdServiceTest {
 
     @Test
     fun `reads vin calibration and ecu name`() = runTest {
-        val fake = FakeAdapter()
+        val fake = car()
         service(fake) { obd, _ ->
             val info = obd.vehicleInfo()
             assertEquals("1HGCM82633A004352", info.vin)
@@ -133,7 +143,7 @@ class ObdServiceTest {
 
     @Test
     fun `every generic read is read-only on the bus`() = runTest {
-        val fake = FakeAdapter()
+        val fake = car()
         fake.connect()
         val session = AdapterSession(fake, CoroutineScope(Dispatchers.Unconfined))
         session.initialize()

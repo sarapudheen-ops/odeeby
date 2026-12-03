@@ -23,6 +23,8 @@ object AdapterLine {
     }
 
     private fun candidates(cleaned: String): List<String> = buildList {
+        // J1850 VPW/PWM and ISO 9141 print three header bytes starting with 48 6B.
+        if (cleaned.startsWith("486B")) add(cleaned.drop(6))
         if (cleaned.length % 2 == 1) add(cleaned.drop(3))
         if (cleaned.length % 2 == 0 && cleaned.startsWith("18")) add(cleaned.drop(8))
         if (cleaned.length % 2 == 0) add(cleaned)
