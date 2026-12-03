@@ -109,14 +109,9 @@ class ObdServiceTest {
             val frame = obd.freezeFrame()
             assertNotNull(frame)
             assertEquals("P0301", frame!!.dtc?.code)
-            val rpm = frame.values.firstOrNull { it.pid == 0x02 }
+            val rpm = frame.values.firstOrNull { it.pid == 0x0C }
             assertNotNull("freeze frame must carry the captured rpm, got ${frame.values.map { it.pid }}", rpm)
-            assertEquals(
-                "freeze frame rpm is the captured value, not live, got ${frame.values.map { it.pid to it.value }}",
-                3200.0,
-                rpm!!.value ?: Double.NaN,
-                0.001,
-            )
+            assertEquals("freeze frame rpm is the captured value", 3200.0, rpm!!.value ?: Double.NaN, 0.001)
         }
     }
 

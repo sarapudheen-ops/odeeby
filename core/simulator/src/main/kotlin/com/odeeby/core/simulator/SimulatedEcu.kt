@@ -88,7 +88,8 @@ class ObdEcu(
         if (frame != 0) return null
         val data = when (pid) {
             0x00 -> byteArrayOf(0x03, 0x01)
-            0x02 -> {
+            // A freeze frame stores the live PIDs, so rpm is PID 0C here too.
+            0x02, 0x0C -> {
                 val raw = rpm * 4
                 byteArrayOf(((raw ushr 8) and 0xFF).toByte(), (raw and 0xFF).toByte())
             }
