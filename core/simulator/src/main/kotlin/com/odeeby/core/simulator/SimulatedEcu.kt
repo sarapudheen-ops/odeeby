@@ -33,11 +33,19 @@ class ObdEcu(
     private val rpm: Int = 750,
     private val speed: Int = 0,
     private val coolantC: Int = 90,
+    /** CAN response id, 7E8 for the engine and 7E9 for the transmission. */
+    private val canResponseId: String = "7E8",
+    /** Legacy source address, 10 for the engine and 18 for the transmission. */
+    private val legacyAddress: Int = 0x10,
+    /** Legacy buses carry no count byte and at most three codes per message. */
+    private val legacy: Boolean = false,
 ) : SimulatedEcu {
 
-    override fun accepts(header: String?): Boolean = header == null || header == "7DF" || header == "7E0"
+    override fun accepts(header: String?): Boolean =
+        header == null || header == "7DF" || header == "7E0" || header == "686AF101"
 
-    override fun responseHeader(requestHeader: String?): String = "7E8"
+    override fun responseHeader(requestHeader: String?): String =
+        if (legacy) "%02X6B%02X".format(0x48, legacyAddress) else canResponseId
 
     override fun handle(request: ByteArray, header: String?): ByteArray? {
         if (request.isEmpty()) return null
@@ -63,8 +71,9 @@ class ObdEcu(
             0x00 -> byteArrayOf(0x98.toByte(), 0x18, 0x00, 0x00)
             0x20 -> byteArrayOf(0x00, 0x00, 0x00, 0x00)
             // MIL off, no stored codes, misfire/fuel/components supported and
-            // every test complete (low nnnn of C is zero).
-            0x01 -> byteArrayOf(0x00, 0x07, 0x00, 0x00)
+            // every test complete: A/B as the capture 41 01 00 07 E7 04, with
+            // the spark monitors supported but their completeness bits cleared.
+            0x01 -> byteArrayOf(0x00, 0x07, 0x67, 0x00)
             0x0C -> {
                 val raw = rpm * 4
                 byteArrayOf(((raw ushr 8) and 0xFF).toByte(), (raw and 0xFF).toByte())
@@ -100,7 +109,9 @@ class ObdEcu(
     }
 
     private fun handleMode09(request: ByteArray): ByteArray? {
-        return when (request.getOrNull(1)?.toInt()?.and(0xFF)) {
+        val pid = request.getOrNull(1)?.toInt()?.and(0xFF) ?: return null
+        if (legacy) return legacyMode09(pid)
+        return when (pid) {
             0x00 -> byteArrayOf(0x49, 0x00, 0x55, 0x55, 0x55, 0x55)
             0x02 -> {
                 val count = 5
@@ -120,16 +131,84 @@ class ObdEcu(
         }
     }
 
+    /**
+     * Legacy mode 09. The message-count PID answers with the number of data
+     * messages; each data message is "49 <pid> <n> <bytes>" and holds at most
+     * four bytes (VIN) or one 16-byte item (calibration id).
+     *
+     * One request can produce several messages, so this returns them joined
+     * by the separators the adapter prints between them.
+     */
+    private fun legacyMode09(pid: Int): ByteArray? {
+        val countPid = when (pid) {
+            0x01, 0x02 -> 0x01
+            0x03, 0x04 -> 0x03
+            0x05, 0x06 -> 0x05
+            0x09, 0x0A -> 0x09
+            else -> return null
+        }
+        if (pid == countPid) {
+            val count = when (pid) {
+                0x01 -> (vin.length + 3) / 4
+                0x03 -> 1
+                0x05 -> 1
+                else -> 1
+            }
+            return byteArrayOf(0x49, pid.toByte(), count.toByte())
+        }
+        return when (pid) {
+            0x02 -> {
+                val data = vin.toByteArray(Charsets.US_ASCII)
+                val messages = data.toList().chunked(4).mapIndexed { index, chunk ->
+                    byteArrayOf(0x49, 0x02, (index + 1).toByte()) + chunk.toByteArray()
+                }
+                joinMessages(messages)
+            }
+            0x04 -> byteArrayOf(0x49, 0x04, 0x01) + "CAL-001".toByteArray(Charsets.US_ASCII)
+            0x06 -> byteArrayOf(0x49, 0x06, 0x01, 0x12, 0x34, 0x56, 0x78)
+            0x0A -> byteArrayOf(0x49, 0x0A, 0x01) + "ECM".toByteArray(Charsets.US_ASCII)
+            else -> null
+        }
+    }
+
+    /** Separator the fake prints between the messages of one legacy answer. */
+    private fun joinMessages(messages: List<ByteArray>): ByteArray =
+        messages.flatMapIndexed { index, message ->
+            val list = message.toList()
+            if (index == messages.lastIndex) list else list + MESSAGE_SEPARATOR
+        }.toByteArray()
+
     private fun encodeDtcs(codes: List<String>): ByteArray {
         val bytes = mutableListOf<Byte>()
         bytes.add(0x43)
-        bytes.add(codes.size.toByte())
+        if (!legacy) bytes.add(codes.size.toByte())
         for (code in codes) {
             val b = encodeDtc(code)
             bytes.add(b[0])
             bytes.add(b[1])
         }
         return bytes.toByteArray()
+    }
+
+    companion object {
+        /** 0xFF cannot occur in a mode 09 message, so the fake uses it as a break. */
+        internal const val MESSAGE_SEPARATOR = 0xFF.toByte()
+
+        /** Splits the messages of one legacy answer back apart. */
+        fun splitMessages(payload: ByteArray): List<ByteArray> {
+            val out = mutableListOf<ByteArray>()
+            var current = mutableListOf<Byte>()
+            for (byte in payload) {
+                if (byte == MESSAGE_SEPARATOR) {
+                    out.add(current.toByteArray())
+                    current = mutableListOf()
+                } else {
+                    current.add(byte)
+                }
+            }
+            if (current.isNotEmpty()) out.add(current.toByteArray())
+            return out
+        }
     }
 
     private fun encodeDtc(code: String): ByteArray {

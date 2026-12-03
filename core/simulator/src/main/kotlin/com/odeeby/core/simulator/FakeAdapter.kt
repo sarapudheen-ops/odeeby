@@ -69,6 +69,13 @@ class FakeAdapter(
     private var spaces = true
     private var headers = true
     private var protocolAuto = true
+
+    /**
+     * The protocol the adapter reports once it has found the bus, e.g. "6".
+     * Null while nothing has answered yet, which is what a real adapter
+     * prints as "A0" under ATDPN.
+     */
+    private var detectedProtocol: String? = null
     private val ecus = mutableListOf<SimulatedEcu>()
 
     fun connect() {
@@ -187,7 +194,6 @@ class FakeAdapter(
             "AT@1" -> emit("OBDII to RS232 Interpreter")
             "AT@2" -> emit("Odeeby")
             "ATRV", "ATV" -> emit("12.6V")
-            "ATSP00" -> emit("OK")
             else -> return false
         }
         return true
@@ -195,7 +201,8 @@ class FakeAdapter(
 
     private fun handleProtocolCommand(upper: String): Boolean {
         when {
-            upper == "ATSP0" -> selectAtProtocol("0")
+            upper == "ATSP0" || upper == "ATSP00" -> selectAtProtocol("0")
+            upper == "ATSPA0" -> emit("?")
             upper.startsWith("ATSP") -> {
                 val p = upper.removePrefix("ATSP")
                 if (p.length == 1 && p[0] in "0123456789ABC") {
@@ -271,10 +278,17 @@ class FakeAdapter(
 
     private fun selectAtProtocol(p: String) {
         protocolAuto = p == "0"
+        detectedProtocol = null
         state = state.copy(atSp = p)
         ecus.clear()
         ecus.addAll(ecuFactory(state))
         emit("OK")
+    }
+
+    /** Rebuilds the ECU list after a bus change, as a real adapter re-detects. */
+    private fun refreshEcus() {
+        ecus.clear()
+        ecus.addAll(ecuFactory(state))
     }
 
     private fun updateInt(value: String, update: (Int) -> ProtocolSelection) {
@@ -309,6 +323,7 @@ class FakeAdapter(
                 if (preset.toIntOrNull() != null) {
                     state = state.copy(stPreset = preset)
                     protocolAuto = false
+                    detectedProtocol = null
                     ecus.clear()
                     ecus.addAll(ecuFactory(state))
                     emit("OK")
@@ -351,24 +366,79 @@ class FakeAdapter(
             emit("NO DATA")
             return
         }
+        // A real adapter learns the protocol from the first answer it hears.
+        if (protocolAuto) detectedProtocol = autoDetectedNumber()
         for (ecu in responding) {
             val response = ecu.handle(data, state.header)
             if (response == null) {
                 emit("NO DATA")
             } else {
-                emit(formatResponse(ecu, response))
+                emitResponse(ecu, response)
             }
         }
     }
 
-    private fun formatResponse(ecu: SimulatedEcu, payload: ByteArray): String {
-        val header = ecu.responseHeader(state.header)
-        val body = if (spaces) {
-            payload.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) }
-        } else {
-            com.odeeby.core.obd.Hex.encode(payload)
+    /** Number the adapter reports for the bus the configured ECUs sit on. */
+    private fun autoDetectedNumber(): String =
+        state.stPreset ?: state.atSp.takeIf { it != "0" } ?: ELM_NUMBER_FOR_PROTOCOL
+
+    /**
+     * Prints an ECU answer the way a real MC+ does for this protocol and
+     * header setting: ISO-TP frames with padding on CAN, STN length line plus
+     * numbered segments when auto-formatting is on, and legacy frames with
+     * their check byte.
+     */
+    private fun emitResponse(ecu: SimulatedEcu, payload: ByteArray) {
+        val protocol = currentProtocol()
+        if (AdapterFraming.isCan(protocol)) emitCan(ecu, payload) else emitLegacy(ecu, protocol, payload)
+    }
+
+    private fun emitCan(ecu: SimulatedEcu, payload: ByteArray) {
+        val id = ecu.responseHeader(state.header)
+        val frames = AdapterFraming.canFrames(payload)
+        if (!state.canAutoFormat) {
+            frames.forEach { emit(body(it)) }
+            return
         }
-        return if (headers) "$header $body" else body
+        if (!headers) {
+            if (frames.size == 1) {
+                emit(body(frames[0]))
+            } else {
+                AdapterFraming.stnSegments(payload).forEach { emit(it) }
+            }
+            return
+        }
+        frames.forEach { emit("$id ${body(it)}") }
+    }
+
+    private fun emitLegacy(ecu: SimulatedEcu, protocol: String, payload: ByteArray) {
+        val messages = if (payload.isNotEmpty() && payload[0].toInt() and 0xFF == 0x49) {
+            ObdEcu.splitMessages(payload)
+        } else {
+            listOf(payload)
+        }
+        val address = ecu.responseHeader(state.header).takeLast(2).toInt(16)
+        for (message in messages) {
+            val frame = AdapterFraming.legacyFrame(protocol, address, message)
+            if (headers) {
+                val headerText = frame.take(3).joinToString("") { "%02X".format(it.toInt() and 0xFF) }
+                emit("$headerText ${body(frame.drop(3).toByteArray())}")
+            } else {
+                emit(body(message))
+            }
+        }
+    }
+
+    /** The protocol number the adapter is actually speaking. */
+    private fun currentProtocol(): String =
+        if (protocolAuto) detectedProtocol ?: ELM_NUMBER_FOR_PROTOCOL else state.stPreset ?: state.atSp
+
+    private fun body(bytes: ByteArray): String =
+        if (spaces) bytes.joinToString(" ") { "%02X".format(it.toInt() and 0xFF) } else com.odeeby.core.obd.Hex.encode(bytes)
+
+    companion object {
+        /** Protocol number an ISO 15765 11-bit/500 vehicle reports under ATSP0. */
+        const val ELM_NUMBER_FOR_PROTOCOL = "6"
     }
 
     private fun activeProtocolId(): String = when {
@@ -377,13 +447,11 @@ class FakeAdapter(
         else -> "elm-${state.atSp.lowercase()}"
     }
 
-    private fun describeProtocol(numeric: Boolean): String {
-        if (protocolAuto) return if (numeric) "A0" else "AUTO"
-        val preset = state.stPreset ?: state.atSp
-        return if (numeric) preset else "PROTO $preset"
-    }
+    private fun describeProtocol(numeric: Boolean): String =
+        AdapterFraming.dpn(protocolAuto, detectedProtocol, state.stPreset ?: state.atSp, numeric)
 
     private fun resetToDefaults() {
+        detectedProtocol = null
         echo = true
         linefeed = false
         spaces = true
