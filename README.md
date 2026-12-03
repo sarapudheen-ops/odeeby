@@ -15,8 +15,8 @@ Everything is built, tested and released by GitHub Actions. There is no local An
   hand, weekly on a schedule, or by labelling a PR `run-ui-tests`. It needs the workflow to
   exist on the default branch before GitHub can dispatch it.
 - Artifacts: debug APK and test/lint reports on every run
-- `tools/check_style.py` — local pre-flight for the ktlint rules that fail most often
-  (import order, line length, blank lines, final newline). Run it before pushing.
+- `tools/ci_report_tests.py` — the only script in the repo; it turns the Gradle XML
+  results into the CI summary.
 
 ## Modules
 
