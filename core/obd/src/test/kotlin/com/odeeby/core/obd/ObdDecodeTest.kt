@@ -91,6 +91,35 @@ class ObdDecodeTest {
     }
 
     @Test
+    fun `pending and permanent answers decode under their own service id`() {
+        // CAN shape: service, count, then whole pairs. 0x0101 is P0101.
+        val pending = ObdDecode.dtcs(Hex.decode("47020101"), "7E8", canBus = true, service = 0x47)
+        assertEquals(listOf("P0101"), pending.codes.map { it.code })
+        assertNull(pending.malformed)
+        val permanent = ObdDecode.dtcs(Hex.decode("4A020000"), "7E8", canBus = true, service = 0x4A)
+        assertEquals(emptyList<String>(), permanent.codes.map { it.code })
+        assertNull(permanent.malformed)
+        // A legacy ECU with nothing to report answers with the service byte
+        // alone, and that is zero codes rather than a malformed answer.
+        val quietLegacy = ObdDecode.dtcs(Hex.decode("4A"), "18", canBus = false, service = 0x4A)
+        assertTrue(quietLegacy.codes.isEmpty())
+        assertNull(quietLegacy.malformed)
+    }
+
+    @Test
+    fun `a wrong service byte is rejected, not decoded`() {
+        // A stored-codes answer is not a pending answer, and vice versa.
+        val storedAsPending = ObdDecode.dtcs(Hex.decode("43020101"), "7E8", canBus = true, service = 0x47)
+        assertNotNull(storedAsPending.malformed)
+        assertTrue(storedAsPending.codes.isEmpty())
+        val pendingAsStored = ObdDecode.dtcs(Hex.decode("47020101"), "7E8", canBus = true)
+        assertNotNull(pendingAsStored.malformed)
+        assertTrue(pendingAsStored.codes.isEmpty())
+        val garbage = ObdDecode.dtcs(Hex.decode("480101"), "7E8", canBus = true, service = 0x4A)
+        assertNotNull(garbage.malformed)
+    }
+
+    @Test
     fun `unused code slots are skipped`() {
         val decoded = ObdDecode.dtcs(Hex.decode("4304014300000000"), "7E8", canBus = true)
         assertEquals(listOf("P0143"), decoded.codes.map { it.code })

@@ -48,7 +48,7 @@ data class SelfTestReport(
     /** JSON, hand-written so this module needs no serializer plugin. */
     fun toJson(): String = buildString {
         appendLine("{")
-        appendLine("  \"schemaVersion\": \"1.0\",")
+        appendLine("  \"schemaVersion\": \"$SCHEMA_VERSION\",")
         appendLine("  \"adapter\": " + jsonString(adapter) + ",")
         appendLine("  \"firmware\": " + jsonString(firmware) + ",")
         appendLine("  \"batteryVoltage\": " + jsonString(batteryVoltage) + ",")
@@ -58,9 +58,25 @@ data class SelfTestReport(
         entries.forEachIndexed { index, entry ->
             appendLine(entryJson(entry) + if (index == entries.lastIndex) "" else ",")
         }
+        appendLine("  ],")
+        appendLine("  \"captures\": [")
+        captures.forEachIndexed { index, capture ->
+            appendLine(captureJson(capture) + if (index == captures.lastIndex) "" else ",")
+        }
         appendLine("  ]")
         append("}")
     }
+
+    /** One raw capture: the request, the adapter state, and the lines it printed. */
+    private fun captureJson(capture: CaptureEntry): String =
+        "    { \"request\": " + jsonString(capture.request) +
+            ", \"state\": " + stateJson(capture.state) +
+            ", \"lines\": " + jsonArray(capture.lines) + " }"
+
+    private fun stateJson(state: Map<String, String>): String =
+        state.entries.joinToString(", ", "{", "}") { (key, value) ->
+            jsonString(key) + ": " + jsonString(value)
+        }
 
     /** One entry, shaped exactly like `schemas/self-test-report.schema.json`. */
     private fun entryJson(entry: SelfTestEntry): String =
@@ -124,6 +140,9 @@ data class SelfTestReport(
     }
 
     companion object {
+        /** Report format; the schema accepts exactly this value. */
+        const val SCHEMA_VERSION = "1.1"
+
         /**
          * The reads the owner needs a raw copy of: supported PIDs, rpm, readiness,
          * freeze-frame support, stored / pending / permanent codes, mode 06, and
@@ -131,7 +150,7 @@ data class SelfTestReport(
          * as adapter state for each one.
          */
         val CAPTURE_REQUESTS = listOf(
-            "0100", "010C", "0101", "020000", "03", "07", "0600", "0900", "0902", "0904", "0906", "090A",
+            "0100", "010C", "0101", "020000", "03", "07", "0A", "0600", "0900", "0902", "0904", "0906", "090A",
         )
 
         val CAPTURE_STATE_COMMANDS = listOf("ATDP", "ATDPN", "ATH1", "ATCAF1")
