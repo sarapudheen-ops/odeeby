@@ -53,9 +53,7 @@ class ObdService(private val session: AdapterSession) {
         val supported = sortedSetOf<Int>()
         var base = 0x00
         while (base < 0x100) {
-            val payload = readPidPayload(mode, base) ?: break
-            if (payload.size < 4) break
-            val mask = readInt(payload, 0)
+            val mask = readPidPayload(mode, base)?.takeIf { it.size >= 4 }?.let { readInt(it, 0) } ?: break
             supported.addAll(ObdPids.supportedPids(base, mask))
             // The last bit of a bitmap announces a further page.
             if (mask and 1 == 0) break
@@ -120,13 +118,12 @@ class ObdService(private val session: AdapterSession) {
     suspend fun freezeFrame(frame: Int = 0): FreezeFrame? {
         val header = readPidPayload(0x02, frame) ?: return null
         val dtc = decodeDtcPair(header.copyOfRange(0, minOf(2, header.size)))
-        val values = mutableListOf<PidValue>()
-        for (pid in FREEZE_FRAME_PIDS) {
-            val definition = ObdPids.mode01[pid] ?: continue
+        val values = FREEZE_FRAME_PIDS.mapNotNull { pid ->
+            val definition = ObdPids.mode01[pid]
             // Mode 02 addressing is mode 02, frame number, then the PID.
-            val payload = readPidPayload(0x02, (frame shl 8) or pid) ?: continue
-            if (payload.size < definition.bytes) continue
-            ObdPids.decode(pid, payload)?.let { values.add(it) }
+            val payload = readPidPayload(0x02, (frame shl 8) or pid)
+            val data = payload?.takeIf { definition != null && it.size >= definition.bytes }
+            data?.let { ObdPids.decode(pid, it) }
         }
         return FreezeFrame(dtc, values)
     }
@@ -219,12 +216,10 @@ class ObdService(private val session: AdapterSession) {
      * reassembled by the adapter, so one line holds the whole message.
      */
     private fun payloadAfter(lines: List<String>, expectedService: Int, countBytes: Int): ByteArray {
-        for (line in lines) {
-            val bytes = hexOf(line) ?: continue
-            if (bytes.size <= countBytes) continue
-            if ((bytes[0].toInt() and 0xFF) == expectedService) return bytes
-        }
-        return ByteArray(0)
+        return lines.asSequence()
+            .mapNotNull { hexOf(it) }
+            .firstOrNull { it.size > countBytes && (it[0].toInt() and 0xFF) == expectedService }
+            ?: ByteArray(0)
     }
 
     /**
