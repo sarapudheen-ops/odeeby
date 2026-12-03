@@ -50,6 +50,8 @@ class Terminal {
 
     /** True when the text is a bare hex diagnostic message such as 0100 or 22F190. */
     fun isHexPayload(text: String): Boolean {
+        // The service is always two hex digits, so a bare "10" or "03" is a
+        // complete request for a service without sub-functions.
         val compact = text.replace(" ", "")
         if (compact.length < 2 || compact.length % 2 != 0) return false
         return compact.all { it in '0'..'9' || it in 'A'..'F' }
@@ -66,11 +68,14 @@ class Terminal {
     fun describe(input: String): String = when {
         input.isBlank() -> "Nothing typed."
         isHexPayload(input) -> {
-            val service = input.replace(" ", "").take(2)
-            if (CommandBlocklist.isReadOnlyService(service)) {
-                "Read-only diagnostic request (service $service)."
-            } else {
-                "Diagnostic request, but service $service changes the car. Refused."
+            val compact = input.replace(" ", "")
+            val service = compact.take(2)
+            when {
+                !CommandBlocklist.isReadOnlyService(service) ->
+                    "Diagnostic request, but service $service changes the car. Refused."
+                !CommandBlocklist.isAllowedServicePayload(compact) ->
+                    "Diagnostic request, but this sub-function is not allowed from the terminal. Refused."
+                else -> "Read-only diagnostic request (service $service)."
             }
         }
         isAdapterCommand(input) -> "Adapter command."

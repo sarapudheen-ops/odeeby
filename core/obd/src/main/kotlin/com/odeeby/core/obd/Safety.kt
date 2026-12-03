@@ -46,10 +46,25 @@ object CommandBlocklist {
         "ATPP", "ATPP2E", "ATPP2F", "ATPPFF", "ATPPFFON", "ATPPFFOFF",
         // CAN formatting that can make the bus unreadable.
         "ATCAF0", "ATCFC0", "ATCFC1",
+        // Adapter buffer-dump / wake-up and baud probing. ATBD dumps the UART
+        // buffer and can stall the adapter; the STN baud-rate probes are
+        // covered by the ATBR/STBR fragments below.
+        "ATBD", "ATBD96", "ATBD38", "ATBD19",
     )
 
-    /** Substrings that are never allowed through the terminal. */
-    private val fragments = listOf("ATPP ", "ATBR", "STSL", "STWBR", "VTFACT", "VTBOOT")
+    /**
+     * Substrings that are never allowed through the terminal, whatever prefix
+     * allowance would otherwise match them. These are the entries that a
+     * broad "STP" or "ATB" allowance would let through by accident.
+     */
+    private val fragments = listOf(
+        "ATPP", "ATBR", "STSL", "STWBR", "VTFACT", "VTBOOT",
+        // STN baud-rate / baud-probe commands: STPBR sets the UART speed,
+        // STPBRR only reports it, but the pair is safer to block together.
+        "STPBR", "STBR", "ATBD", "ATIB", "ATWM", "ATKW", "ATSW",
+        // VT vendor macros that change the adapter's serial or init timing.
+        "VTIMSP", "VTIIAP", "VTISOSI", "VTP291", "VTISO", "VTBR",
+    )
 
     /**
      * Read-only command prefixes that are always allowed through the
@@ -57,13 +72,24 @@ object CommandBlocklist {
      * exact token (for example ATSH7E0 or ATCRA7E8).
      */
     private val allowedReadPrefixes = listOf(
-        "ATRV", "ATDP", "ATSH", "ATCP", "ATCRA", "ATCF", "ATCM", "ATCFC",
-        "ATCEA", "ATFCSH", "ATFCSD", "ATFCSM", "ATST", "ATAT", "ATSW",
-        "ATIIA", "ATIB", "ATFI", "ATWM", "ATAL", "ATCAF", "ATI", "AT@1",
-        "ATSP", "STP", "STVR", "STDI", "STI", "STIX", "STSN", "STBC",
-        "STCAF", "STCFCPA", "STCSEGR", "STCSEGT", "STCSWM", "STCTR",
-        "STFA", "STPX", "STPBRR", "STPTRQ", "VTVERS", "VTTOST", "VTVLCW",
-        "VTIMSP", "VTIIAP", "VTISOSI", "VTP291", "ATBD", "ATKW",
+        // Show the adapter's own state.
+        "ATRV", "ATDP", "ATI", "AT@1", "AT@2",
+        // CAN addressing and flow control: changing these changes routing,
+        // not the vehicle, and a mechanic needs them to talk to one module.
+        "ATSH", "ATCP", "ATCRA", "ATCF", "ATCM", "ATCEA", "ATAR",
+        "ATFCSH", "ATFCSD", "ATFCSM",
+        // Timing and formatting that only affects how answers are printed.
+        "ATST", "ATAT", "ATAL", "ATCAF",
+        // ELM protocol selection (ATSP0..C); the reset forms are blocked above.
+        "ATSP",
+        // STN read-only queries.
+        "STVR", "STDI", "STI", "STIX", "STSN", "STBC", "STCAF",
+        "STCFCPA", "STCFCP", "STCSEGR", "STCSEGT", "STCSWM", "STCTR",
+        "STFA", "STPX", "STPTO", "STPTRQ", "STPRS",
+        // Explicit STN protocol preset selection: "STP" followed by digits.
+        "STP3", "STP4", "STP5", "STP6", "STP7", "STP8",
+        // Vgate read-only version and test-state queries.
+        "VTVERS", "VTTOST", "VTVLCW",
     )
 
     /**
@@ -97,7 +123,7 @@ object CommandBlocklist {
     private fun isDiagnosticPayload(cmd: String): Boolean {
         if (cmd.isEmpty() || !cmd.all { it in '0'..'9' || it in 'A'..'F' }) return false
         val service = cmd.take(2)
-        return service in READ_ONLY_SERVICES
+        return service in READ_ONLY_SERVICES && isAllowedServicePayload(cmd)
     }
 
     /**
@@ -108,16 +134,37 @@ object CommandBlocklist {
     private val READ_ONLY_SERVICES = setOf(
         // OBD-II read modes.
         "01", "02", "03", "05", "06", "07", "09", "0A",
-        // UDS reads, session control and keep-alive.
+        // UDS reads, session control and keep-alive. Session control is
+        // further restricted by [isAllowedServicePayload] to 1001/1003.
         "10", "19", "22", "23", "24", "3E",
-        // KWP2000 reads.
-        "1A", "21", "32",
+        // KWP2000 reads. 0x32 (StopRoutineByLocalIdentifier) is a write and
+        // is deliberately absent; 0x31 routine control is a write too.
+        "1A", "21",
     )
+
+    /**
+     * Sub-function guard for services that are read-only only in part.
+     *
+     * UDS 0x10 is a session switch: default (1001) and extended (1003) are
+     * read-context sessions a mechanic may need, while programming (1002) lets
+     * an ECU accept new software and is always refused. Every other
+     * sub-function is refused rather than guessed at.
+     */
+    fun isAllowedServicePayload(cmd: String): Boolean {
+        val compact = cmd.trim().uppercase().replace(" ", "")
+        if (!compact.startsWith("10")) return true
+        return compact == "10" || compact == "1001" || compact == "1003"
+    }
 
     /** Human-readable explanation for the terminal when a command is refused. */
     fun reasonFor(rawCommand: String): String {
-        val cmd = rawCommand.trim().uppercase()
+        val cmd = rawCommand.trim().uppercase().replace(" ", "")
         return when {
+            cmd.startsWith("10") -> "Only session 1001 (default) or 1003 (extended) may be typed; " +
+                "a programming session (1002) lets an ECU accept new software."
+            cmd.startsWith("32") -> "0x32 stops a running routine and changes the vehicle state."
+            cmd.contains("ATBD") -> "ATBD dumps the adapter's buffer and can stall the link."
+            cmd.contains("STPBR") || cmd.contains("STBR") -> "Baud-rate commands can make the adapter unreachable until a power cycle."
             cmd.contains("ATPP") -> "Programmable parameter writes can change adapter protocol behaviour."
             cmd.contains("STSL") || cmd.contains("STSLEEP") ->
                 "Sleep/low-power commands can drop the link. Wake the adapter and reconnect instead."

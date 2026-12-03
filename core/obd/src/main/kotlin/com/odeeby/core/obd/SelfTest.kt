@@ -1,19 +1,5 @@
 package com.odeeby.core.obd
 
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
-
-@Serializable
-data class JsonReport(
-    val schemaVersion: String,
-    val adapter: String?,
-    val firmware: String?,
-    val batteryVoltage: String?,
-    val startedAtMs: Long,
-    val finishedAtMs: Long,
-    val entries: List<SelfTestEntry>,
-)
 
 /**
  * Adapter & Protocol Self-Test.
@@ -26,7 +12,6 @@ data class JsonReport(
  * Read-only by construction: probes are mode 01 PID 00, UDS 3E 00 then
  * 22 F190, a J1939 PGN request, or a raw-CAN listen. Nothing here writes.
  */
-@Serializable
 data class SelfTestEntry(
     val protocolId: String,
     val displayName: String,
@@ -41,7 +26,6 @@ data class SelfTestEntry(
     val note: String? = null,
 )
 
-@Serializable
 data class ProbeResult(
     val kind: String,
     val request: String,
@@ -59,18 +43,62 @@ data class SelfTestReport(
     val finishedAtMs: Long,
     val entries: List<SelfTestEntry>,
     val rawLog: List<LogEntry>,
+    /** Raw adapter lines for the standard reads, see [SelfTestReport.CAPTURE_REQUESTS]. */
+    val captures: List<CaptureEntry> = emptyList(),
 ) {
-    fun toJson(): String = Json { prettyPrint = true }.encodeToString(JsonReport.serializer(), toJsonReport())
+    /** JSON, hand-written so this module needs no serializer plugin. */
+    fun toJson(): String = buildString {
+        appendLine("{")
+        appendLine("  \"schemaVersion\": \"1.0\",")
+        appendLine("  \"adapter\": " + jsonString(adapter) + ",")
+        appendLine("  \"firmware\": " + jsonString(firmware) + ",")
+        appendLine("  \"batteryVoltage\": " + jsonString(batteryVoltage) + ",")
+        appendLine("  \"startedAtMs\": $startedAtMs,")
+        appendLine("  \"finishedAtMs\": $finishedAtMs,")
+        appendLine("  \"captures\": [")
+        captures.forEachIndexed { index, capture ->
+            append("    { \"request\": " + jsonString(capture.request) +
+                ", \"state\": " + jsonObject(capture.state) +
+                ", \"lines\": " + jsonArray(capture.lines) + " }")
+            appendLine(if (index == captures.lastIndex) "" else ",")
+        }
+        appendLine("  ],")
+        appendLine("  \"entries\": [")
+        entries.forEachIndexed { index, e ->
+            appendLine(
+                "    { \"protocolId\": " + jsonString(e.protocolId) +
+                    ", \"displayName\": " + jsonString(e.displayName) +
+                    ", \"preset\": " + jsonString(e.preset) +
+                    ", \"source\": " + jsonString(e.source) +
+                    ", \"selected\": ${e.selected}" +
+                    ", \"stprs\": " + jsonString(e.stprs) +
+                    ", \"atdp\": " + jsonString(e.atdp) +
+                    ", \"atdpn\": " + jsonString(e.atdpn) +
+                    ", \"probeKind\": " + jsonString(e.probe.kind) +
+                    ", \"probeRequest\": " + jsonString(e.probe.request) +
+                    ", \"probeResponse\": " + jsonArray(e.probe.response) +
+                    ", \"answered\": ${e.probe.answered}" +
+                    ", \"timedOut\": ${e.probe.timedOut}" +
+                    ", \"elapsedMs\": ${e.elapsedMs}" +
+                    ", \"note\": " + jsonString(e.note) + " }" + if (index == entries.lastIndex) "" else ",",
+            )
+        }
+        appendLine("  ]")
+        append("}")
+    }
 
-    private fun toJsonReport(): JsonReport = JsonReport(
-        schemaVersion = "1.0",
-        adapter = adapter,
-        firmware = firmware,
-        batteryVoltage = batteryVoltage,
-        startedAtMs = startedAtMs,
-        finishedAtMs = finishedAtMs,
-        entries = entries,
-    )
+    private fun jsonString(value: String?): String {
+        if (value == null) return "null"
+        val escaped = value.replace("\\", "\\\\").replace("\"", "\\\"")
+            .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+        return "\"$escaped\""
+    }
+
+    private fun jsonArray(values: List<String>): String =
+        values.joinToString(", ", "[", "]") { jsonString(it) }
+
+    private fun jsonObject(values: Map<String, String>): String =
+        values.entries.joinToString(", ", "{", "}") { jsonString(it.key) + ": " + jsonString(it.value) }
 
     fun toText(): String = buildString {
         appendLine("Odeeby adapter & protocol self-test")
@@ -90,8 +118,38 @@ data class SelfTestReport(
             appendLine("  > ${e.probe.request}")
             for (line in e.probe.response) appendLine("  < $line")
         }
+        if (captures.isNotEmpty()) {
+            appendLine()
+            appendLine("Raw captures")
+            for (capture in captures) {
+                appendLine("  > ${capture.request}")
+                capture.state.forEach { (key, value) -> appendLine("    $key=$value") }
+                for (line in capture.lines) appendLine("  < $line")
+            }
+        }
+    }
+
+    companion object {
+        /**
+         * The reads the owner needs a raw copy of: supported PIDs, rpm, readiness,
+         * freeze-frame support, stored / pending / permanent codes, mode 06, and
+         * the four mode 09 identity items. ATDP, ATDPN, ATH1 and ATC1 are recorded
+         * as adapter state for each one.
+         */
+        val CAPTURE_REQUESTS = listOf(
+            "0100", "010C", "0101", "020000", "03", "07", "0600", "0900", "0902", "0904", "0906", "090A",
+        )
+
+        val CAPTURE_STATE_COMMANDS = listOf("ATDP", "ATDPN", "ATH1", "ATCAF1")
     }
 }
+
+/** One standard read, with the adapter state it was taken under. */
+data class CaptureEntry(
+    val request: String,
+    val state: Map<String, String>,
+    val lines: List<String>,
+)
 
 class AdapterSelfTest(
     private val session: AdapterSession,
@@ -112,6 +170,7 @@ class AdapterSelfTest(
             entries.add(entry)
             onProgress(index + 1, protocols.size, entry)
         }
+        val captures = captureStandardReads()
         val finished = clock()
         return SelfTestReport(
             adapter = session.capabilities.value?.adapterName,
@@ -121,7 +180,21 @@ class AdapterSelfTest(
             finishedAtMs = finished,
             entries = entries,
             rawLog = session.rawLog.snapshot(),
+            captures = captures,
         )
+    }
+
+    /**
+     * Section 6: the adapter state plus the raw lines of each standard read, in
+     * the order [SelfTestReport.CAPTURE_REQUESTS] lists them. Read-only.
+     */
+    private suspend fun captureStandardReads(): List<CaptureEntry> {
+        val state = SelfTestReport.CAPTURE_STATE_COMMANDS.associateWith { command ->
+            session.sendRaw(command).firstLine
+        }
+        return SelfTestReport.CAPTURE_REQUESTS.map { request ->
+            CaptureEntry(request = request, state = state, lines = session.sendRaw(request).lines)
+        }
     }
 
     private suspend fun testOne(protocol: Protocol): SelfTestEntry {
