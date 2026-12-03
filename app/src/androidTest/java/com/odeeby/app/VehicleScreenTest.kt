@@ -100,6 +100,60 @@ class VehicleScreenTest {
     }
 
     @Test
+    fun shows_the_freeze_frame() {
+        compose.setContent {
+            OdeebyTheme {
+                VehicleScreen(
+                    snapshot = DiagnosticsRepository.Snapshot(
+                        freezeFrame = DiagnosticsRepository.FreezeFrameState(
+                            code = "P0301",
+                            values = emptyList(),
+                        ),
+                    ),
+                    connected = true,
+                    actions = noActions,
+                )
+            }
+        }
+        compose.onNodeWithText("Freeze frame").assertIsDisplayed()
+        compose.onNodeWithText("Captured when P0301 was stored").assertIsDisplayed()
+    }
+
+    @Test
+    fun shows_mode_06_results_and_the_module_identity() {
+        compose.setContent {
+            OdeebyTheme {
+                VehicleScreen(
+                    snapshot = DiagnosticsRepository.Snapshot(
+                        mode06 = listOf(
+                            DiagnosticsRepository.Mode06State(
+                                obdMid = 0x01,
+                                tid = 0x01,
+                                unitAndScaleId = 0x09,
+                                testValue = 100,
+                                minLimit = 80,
+                                maxLimit = 200,
+                                ecuId = "7E8",
+                            ),
+                        ),
+                        calibrationIds = listOf("CAL-001"),
+                        calibrationVerificationNumbers = listOf("12345678"),
+                        ecuName = "ECM",
+                    ),
+                    connected = true,
+                    actions = noActions,
+                )
+            }
+        }
+        compose.onNodeWithText("On-board monitor tests (mode 06)").assertIsDisplayed()
+        compose.onNodeWithText("MID 01 · TID 01 · 100 (limits 80..200) · ECU 7E8").assertIsDisplayed()
+        compose.onNodeWithText("Module identity").assertIsDisplayed()
+        compose.onNodeWithText("ECU name: ECM").assertIsDisplayed()
+        compose.onNodeWithText("Calibration IDs: CAL-001").assertIsDisplayed()
+        compose.onNodeWithText("CVNs: 12345678").assertIsDisplayed()
+    }
+
+    @Test
     fun names_the_ecu_live_values_come_from() {
         compose.setContent {
             OdeebyTheme {

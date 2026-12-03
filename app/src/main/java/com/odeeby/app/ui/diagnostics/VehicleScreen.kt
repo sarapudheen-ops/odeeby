@@ -148,6 +148,73 @@ private fun VehicleHeader(
             )
         }
         MonitorsCard(snapshot)
+        FreezeFrameCard(snapshot)
+        Mode06Card(snapshot)
+        ModuleInfoCard(snapshot)
+    }
+}
+
+@Composable
+private fun FreezeFrameCard(snapshot: Snapshot) {
+    val frame = snapshot.freezeFrame ?: return
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Freeze frame", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Captured when ${frame.code ?: "a code"} was stored",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (frame.values.isEmpty()) {
+                Text("The car did not report any captured values.", style = MaterialTheme.typography.bodySmall)
+            }
+            frame.values.forEach { value ->
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(value.name, style = MaterialTheme.typography.bodySmall)
+                    Text(value.formatted, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Mode06Card(snapshot: Snapshot) {
+    if (snapshot.mode06.isEmpty()) return
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("On-board monitor tests (mode 06)", style = MaterialTheme.typography.titleMedium)
+            snapshot.mode06.forEach { test ->
+                Text(test.label, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ModuleInfoCard(snapshot: Snapshot) {
+    val hasAnything = snapshot.calibrationIds.isNotEmpty() ||
+        snapshot.calibrationVerificationNumbers.isNotEmpty() ||
+        snapshot.ecuName != null
+    if (!hasAnything) return
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Module identity", style = MaterialTheme.typography.titleMedium)
+            snapshot.ecuName?.let { Text("ECU name: $it", style = MaterialTheme.typography.bodySmall) }
+            if (snapshot.calibrationIds.isNotEmpty()) {
+                Text(
+                    "Calibration IDs: ${snapshot.calibrationIds.joinToString(", ")}",
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            if (snapshot.calibrationVerificationNumbers.isNotEmpty()) {
+                Text(
+                    "CVNs: ${snapshot.calibrationVerificationNumbers.joinToString(", ")}",
+                    fontFamily = FontFamily.Monospace,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
     }
 }
 

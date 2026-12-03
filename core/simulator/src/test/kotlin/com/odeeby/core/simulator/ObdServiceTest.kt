@@ -186,12 +186,11 @@ class ObdServiceTest {
             ecuFactory = { selection ->
                 val id = "elm-${selection.atSp.lowercase()}"
                 listOf(
-                    ObdEcu(protocolId = id, canResponseId = "7E8", pendingDtc = listOf("P0101", "P0200")),
+                    ObdEcu(protocolId = id, canResponseId = "7E8", codes = Codes(pending = listOf("P0101", "P0200"))),
                     ObdEcu(
                         protocolId = id,
                         canResponseId = "7E9",
-                        pendingDtc = listOf("P0700"),
-                        permanentDtc = listOf("P0113"),
+                        codes = Codes(pending = listOf("P0700"), permanent = listOf("P0113")),
                     ),
                 )
             },
@@ -213,8 +212,8 @@ class ObdServiceTest {
             ecuFactory = { selection ->
                 val id = "elm-${selection.atSp.lowercase()}"
                 listOf(
-                    ObdEcu(protocolId = id, pendingDtc = listOf("P0300"), permanentDtc = listOf("P0301")),
-                    ObdEcu(protocolId = id, canResponseId = "7E9", pendingDtc = listOf("C0035")),
+                    ObdEcu(protocolId = id, codes = Codes(pending = listOf("P0300"), permanent = listOf("P0301"))),
+                    ObdEcu(protocolId = id, canResponseId = "7E9", codes = Codes(pending = listOf("C0035"))),
                 )
             },
         )

@@ -24,22 +24,31 @@ interface SimulatedEcu {
     fun handle(request: ByteArray, header: String?): ByteArray?
 }
 
+/**
+ * The trouble codes a simulated ECU carries, one list per OBD mode.
+ *
+ * Grouped so the ECU constructor stays within detekt's parameter limit and so
+ * a test can say exactly which list a code belongs to.
+ */
+data class Codes(
+    val stored: List<String> = emptyList(),
+    val pending: List<String> = emptyList(),
+    val permanent: List<String> = emptyList(),
+    /**
+     * When set, the stored-codes request (03) is answered with these hex bytes
+     * instead of [stored]. Lets a test drive a malformed or negative answer
+     * through the whole read path.
+     */
+    val storedAnswer: String? = null,
+)
+
 /** A minimal ELM OBD-II ECU: mode 01, 02, 03, 07, 09. */
 class ObdEcu(
     override val protocolId: String = "elm-6",
     override val name: String = "Engine",
     private val vin: String = "1HGCM82633A004352",
-    private val dtc: List<String> = listOf("P0301"),
-    /** Mode 07: codes pending for the current drive cycle. */
-    private val pendingDtc: List<String> = emptyList(),
-    /** Mode 0A: permanent codes, which only the ECU itself can clear. */
-    private val permanentDtc: List<String> = emptyList(),
-    /**
-     * When set, the stored-codes request (03) is answered with these hex bytes
-     * instead of the code list. Lets a test drive a malformed or negative
-     * answer through the whole read path.
-     */
-    private val storedCodesAnswer: String? = null,
+    /** What this ECU stores as stored (03), pending (07) and permanent (0A) codes. */
+    private val codes: Codes = Codes(stored = listOf("P0301")),
     private val rpm: Int = 750,
     private val speed: Int = 0,
     private val coolantC: Int = 90,
@@ -49,6 +58,21 @@ class ObdEcu(
      */
     private val canResponseId: String = "7E8",
 ) : SimulatedEcu {
+
+    /**
+     * Shorthand for the common case of naming only the stored codes, which most
+     * tests care about. Use the primary constructor to set pending or permanent
+     * codes as well.
+     */
+    constructor(
+        protocolId: String = "elm-6",
+        name: String = "Engine",
+        dtc: List<String> = listOf("P0301"),
+        rpm: Int = 750,
+        speed: Int = 0,
+        coolantC: Int = 90,
+        canResponseId: String = "7E8",
+    ) : this(protocolId, name, vin = "1HGCM82633A004352", codes = Codes(stored = dtc), rpm, speed, coolantC, canResponseId)
 
     /**
      * Legacy buses carry no count byte and may use one message per line. The
@@ -69,14 +93,18 @@ class ObdEcu(
         return when (mode) {
             0x01 -> handleMode01(request)
             0x02 -> handleMode02(request)
-            0x03 -> storedCodesAnswer?.let(com.odeeby.core.obd.Hex::decode) ?: encodeDtcs(0x43, dtc)
-            0x07 -> encodeDtcs(0x47, pendingDtc)
-            0x0A -> encodeDtcs(0x4A, permanentDtc)
+            0x03 -> codes.storedAnswer?.let(com.odeeby.core.obd.Hex::decode) ?: encodeDtcs(0x43, codes.stored)
+            0x07 -> encodeDtcs(0x47, codes.pending)
+            0x0A -> encodeDtcs(0x4A, codes.permanent)
             0x09 -> handleMode09(request)
             0x04 -> byteArrayOf(0x44)
-            0x06 -> byteArrayOf(
-                0x46, 0x01, 0x01, 0x09, 0x00, 0x64, 0x00, 0x50, 0x00, 0xC8.toByte(),
-            )
+            // 0600 advertises MID 0x01 (bit 31 of the first page); any other
+            // MID is answered with one test record for MID 0x01.
+            0x06 -> if (request.getOrNull(1)?.toInt()?.and(0xFF) == 0x00) {
+                byteArrayOf(0x46, 0x80.toByte(), 0x00, 0x00, 0x00)
+            } else {
+                byteArrayOf(0x46, 0x01, 0x01, 0x09, 0x00, 0x64, 0x00, 0x50, 0x00, 0xC8.toByte())
+            }
             else -> null
         }
     }
