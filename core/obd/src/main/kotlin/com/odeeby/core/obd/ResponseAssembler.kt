@@ -166,8 +166,8 @@ object ResponseAssembler {
         val answers = mutableListOf<EcuAnswer>()
         val pending = mutableListOf<ParsedLine>()
         for (frame in frames) {
-            val pciBytes = IsoTpCodec.parse(frame.data)
-            val pci = pciBytes ?: run {
+            val pci = IsoTpCodec.parse(frame.data)
+            if (pci == null) {
                 rejected.add(StatusLine(frame.raw, "not an ISO-TP frame"))
                 continue
             }
