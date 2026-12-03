@@ -106,21 +106,12 @@ class DiagnosticsRepository(
         private const val READ_TIMEOUT_MS = 5_000L
 
         /**
-         * The dashboard set. Every one is a plain mode 01 read that any car
-         * built after 2001 should answer, and none of them are manufacturer
+         * The dashboard read set, in the order the screen shows it: rpm,
+         * speed, coolant, intake air, throttle, MAF, module voltage, fuel
+         * level and oil temperature. Every one is a plain mode 01 read that a
+         * car built after 2001 should answer, and none are manufacturer
          * specific.
          */
-        val DASHBOARD_PIDS = listOf(
-            // The display order lives in the screen; this is the read set.
-            0x0C, // rpm
-            0x0D, // speed
-            0x05, // coolant
-            0x0F, // intake air
-            0x11, // throttle
-            0x10, // MAF
-            0x42, // control module voltage
-            0x2F, // fuel level
-            0x5C, // oil temperature
-        )
+        val DASHBOARD_PIDS = listOf(0x0C, 0x0D, 0x05, 0x0F, 0x11, 0x10, 0x42, 0x2F, 0x5C)
     }
 }
