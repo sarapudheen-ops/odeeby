@@ -95,10 +95,14 @@ class ObdService(private val session: AdapterSession) {
         // Common (compression-ignition) layouts put bits 0-2 in A; the
         // spark-ignition layout puts them in B. A generic reader must not
         // pretend to know which engine it is talking to, so it tries both.
+        // The low nibble of C says whether the whole test set is complete; the
+        // per-monitor "incomplete" bits live in D. Bit 0 of C clear means the
+        // ECU has finished its tests, not that one particular monitor has.
+        val testSetIncomplete = c and 0x0F != 0
         val monitors = listOf(
-            readiness("Misfire", supportedOr(b, a, 0x01), incomplete = c and 0x01 != 0),
-            readiness("Fuel system", supportedOr(b, a, 0x02), incomplete = c and 0x02 != 0),
-            readiness("Components", supportedOr(b, a, 0x04), incomplete = c and 0x04 != 0),
+            readiness("Misfire", supportedOr(b, a, 0x01), incomplete = testSetIncomplete),
+            readiness("Fuel system", supportedOr(b, a, 0x02), incomplete = testSetIncomplete),
+            readiness("Components", supportedOr(b, a, 0x04), incomplete = testSetIncomplete),
         )
         return StatusReport(
             milOn = a and 0x80 != 0,
