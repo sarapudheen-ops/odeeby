@@ -22,7 +22,7 @@ Everything is built, tested and released by GitHub Actions. There is no local An
 
 | Module | Purpose |
 | --- | --- |
-| `:app` | Application shell and navigation |
+| `:app` | Application shell, screens, foreground adapter service |
 | `:core:obd` | Pure-Kotlin protocol model, command queue, safety gate |
 | `:core:simulator` | Fake vLinker MC+ and stateful simulated ECUs for tests |
 | `:core:transport-bt` | Bluetooth Classic SPP (preferred) and BLE transports |
@@ -44,10 +44,20 @@ Identification DIDs are read-only except F198/F199. The raw terminal cannot obta
   and exports the report as text or JSON for the first garage visit.
 - **Raw terminal (M1).** Expert-only, read-only terminal: adapter commands and read-only
   diagnostic messages only. Every refusal is shown with its reason and never reaches the bus.
-- **Generic reads (M3, core only).** `ObdService` reads supported PIDs, live values, MIL and
-  readiness, stored/pending/permanent codes, freeze frames, mode 06 test results and
-  mode 09 vehicle information. All of it is proven against the simulated car; **no screen
-  shows it yet** and nothing has run on a real vehicle.
+- **Vehicle screen (M3).** Reads VIN, supported PIDs, MIL state, stored/pending/permanent
+  codes and readiness once, then polls a nine-value dashboard every two seconds. A PID the
+  car does not answer shows a dash, never a zero. Freeze frames, mode 06 test results and
+  calibration IDs are implemented in `ObdService` but not on screen yet.
+  All of this is proven against the simulated car only; nothing has run on a real vehicle.
+
+## Milestones
+
+| # | Milestone | State |
+| --- | --- | --- |
+| M0 | Build, CI, protocol core, safety gate | Done, green in CI |
+| M1 | Real adapter connection, self-test, raw terminal | Done, green in CI |
+| M3 | Generic read path and vehicle screen | Core and first screen done, green in CI |
+| M2/M4 | Manufacturer data packs, VIN decode, guided tests | Not started |
 
 ## Verification status
 
