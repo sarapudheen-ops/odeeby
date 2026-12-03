@@ -52,15 +52,20 @@ class ObdService(private val session: AdapterSession) {
     suspend fun supportedPids(mode: Int = 0x01): Set<Int> {
         val supported = sortedSetOf<Int>()
         var base = 0x00
-        while (base < 0x100) {
-            val mask = readPidPayload(mode, base)?.takeIf { it.size >= 4 }?.let { readInt(it, 0) } ?: break
+        var mask = readPidBitmap(mode, base)
+        // The last bit of a bitmap announces a further page.
+        while (mask != null && mask and 1 != 0) {
             supported.addAll(ObdPids.supportedPids(base, mask))
-            // The last bit of a bitmap announces a further page.
-            if (mask and 1 == 0) break
             base += 0x20
+            mask = readPidBitmap(mode, base)
         }
+        if (mask != null) supported.addAll(ObdPids.supportedPids(base, mask))
         return supported
     }
+
+    /** Reads the 32-bit supported-PID bitmap at [base], or null if unanswered. */
+    private suspend fun readPidBitmap(mode: Int, base: Int): Int? =
+        readPidPayload(mode, base)?.takeIf { it.size >= 4 }?.let { readInt(it, 0) }
 
     /** Reads one live value. Null when the car does not answer this PID. */
     suspend fun readPid(pid: Int): PidValue? {
