@@ -34,6 +34,12 @@ class ObdEcu(
     private val pendingDtc: List<String> = emptyList(),
     /** Mode 0A: permanent codes, which only the ECU itself can clear. */
     private val permanentDtc: List<String> = emptyList(),
+    /**
+     * When set, the stored-codes request (03) is answered with these hex bytes
+     * instead of the code list. Lets a test drive a malformed or negative
+     * answer through the whole read path.
+     */
+    private val storedCodesAnswer: String? = null,
     private val rpm: Int = 750,
     private val speed: Int = 0,
     private val coolantC: Int = 90,
@@ -63,7 +69,7 @@ class ObdEcu(
         return when (mode) {
             0x01 -> handleMode01(request)
             0x02 -> handleMode02(request)
-            0x03 -> encodeDtcs(0x43, dtc)
+            0x03 -> storedCodesAnswer?.let(com.odeeby.core.obd.Hex::decode) ?: encodeDtcs(0x43, dtc)
             0x07 -> encodeDtcs(0x47, pendingDtc)
             0x0A -> encodeDtcs(0x4A, permanentDtc)
             0x09 -> handleMode09(request)

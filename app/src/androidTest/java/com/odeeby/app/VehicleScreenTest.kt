@@ -62,6 +62,44 @@ class VehicleScreenTest {
     }
 
     @Test
+    fun shows_the_last_read_problem() {
+        compose.setContent {
+            OdeebyTheme {
+                VehicleScreen(
+                    snapshot = DiagnosticsRepository.Snapshot(
+                        lastReadProblem = "03: CAN codes answer has no count byte (ECU 7E8)",
+                    ),
+                    connected = true,
+                    actions = noActions,
+                )
+            }
+        }
+        compose.onNodeWithText(
+            "Last read problem: 03: CAN codes answer has no count byte (ECU 7E8)",
+        ).assertIsDisplayed()
+    }
+
+    @Test
+    fun shows_the_ecu_beside_each_code() {
+        compose.setContent {
+            OdeebyTheme {
+                VehicleScreen(
+                    snapshot = DiagnosticsRepository.Snapshot(
+                        storedCodes = listOf(DiagnosticsRepository.CodeEntry("P0301", "7E8")),
+                        pendingCodes = listOf(DiagnosticsRepository.CodeEntry("P0715", "7E9")),
+                        permanentCodes = listOf(DiagnosticsRepository.CodeEntry("P0716", "7E9")),
+                    ),
+                    connected = true,
+                    actions = noActions,
+                )
+            }
+        }
+        compose.onNodeWithText("P0301 · ECU 7E8").assertIsDisplayed()
+        compose.onNodeWithText("P0715 · ECU 7E9").assertIsDisplayed()
+        compose.onNodeWithText("P0716 · ECU 7E9").assertIsDisplayed()
+    }
+
+    @Test
     fun names_the_ecu_live_values_come_from() {
         compose.setContent {
             OdeebyTheme {
@@ -73,7 +111,7 @@ class VehicleScreenTest {
             }
         }
         compose.onNodeWithText(
-            "Live values are read from ECU 7E8; codes and readiness are merged from every ECU.",
+            "Live values and readiness are read from ECU 7E8; codes are merged from every ECU.",
         ).assertIsDisplayed()
     }
 }

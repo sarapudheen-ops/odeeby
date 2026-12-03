@@ -66,12 +66,12 @@ fun VehicleScreen(
 }
 
 @Composable
-private fun CodeSection(title: String, codes: List<String>, colour: Color) {
+private fun CodeSection(title: String, codes: List<DiagnosticsRepository.CodeEntry>, colour: Color) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             for (code in codes) {
-                Text(code, fontFamily = FontFamily.Monospace, color = colour)
+                Text(code.label, fontFamily = FontFamily.Monospace, color = colour)
             }
         }
     }
@@ -132,11 +132,18 @@ private fun VehicleHeader(
         snapshot.problem?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
+        snapshot.lastReadProblem?.let {
+            Text(
+                "Last read problem: $it",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
         VehicleCard(snapshot)
         StatusCard(snapshot)
         snapshot.liveEcuId?.let {
             Text(
-                "Live values are read from ECU $it; codes and readiness are merged from every ECU.",
+                "Live values and readiness are read from ECU $it; codes are merged from every ECU.",
                 style = MaterialTheme.typography.bodySmall,
             )
         }
