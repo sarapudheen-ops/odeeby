@@ -30,6 +30,10 @@ class ObdEcu(
     override val name: String = "Engine",
     private val vin: String = "1HGCM82633A004352",
     private val dtc: List<String> = listOf("P0301"),
+    /** Mode 07: codes pending for the current drive cycle. */
+    private val pendingDtc: List<String> = emptyList(),
+    /** Mode 0A: permanent codes, which only the ECU itself can clear. */
+    private val permanentDtc: List<String> = emptyList(),
     private val rpm: Int = 750,
     private val speed: Int = 0,
     private val coolantC: Int = 90,
@@ -59,8 +63,9 @@ class ObdEcu(
         return when (mode) {
             0x01 -> handleMode01(request)
             0x02 -> handleMode02(request)
-            0x03 -> encodeDtcs(dtc)
-            0x07, 0x0A -> encodeDtcs(emptyList())
+            0x03 -> encodeDtcs(0x43, dtc)
+            0x07 -> encodeDtcs(0x47, pendingDtc)
+            0x0A -> encodeDtcs(0x4A, permanentDtc)
             0x09 -> handleMode09(request)
             0x04 -> byteArrayOf(0x44)
             0x06 -> byteArrayOf(
@@ -184,9 +189,9 @@ class ObdEcu(
             if (index == messages.lastIndex) list else list + MESSAGE_SEPARATOR
         }.toByteArray()
 
-    private fun encodeDtcs(codes: List<String>): ByteArray {
+    private fun encodeDtcs(service: Int, codes: List<String>): ByteArray {
         val bytes = mutableListOf<Byte>()
-        bytes.add(0x43)
+        bytes.add(service.toByte())
         if (!legacy) bytes.add(codes.size.toByte())
         for (code in codes) {
             val b = encodeDtc(code)
