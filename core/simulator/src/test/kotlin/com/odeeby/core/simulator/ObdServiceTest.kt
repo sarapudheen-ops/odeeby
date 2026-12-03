@@ -157,16 +157,4 @@ class ObdServiceTest {
         session.close()
     }
 
-    @Test
-    fun `parses adapter lines with and without headers`() {
-        val fake = FakeAdapter()
-        fake.connect()
-        val session = AdapterSession(fake, CoroutineScope(Dispatchers.Unconfined))
-        val obd = ObdService(session)
-        assertEquals("410C1AF8", com.odeeby.core.obd.Hex.encode(obd.hexOf("7E8 41 0C 1A F8")!!))
-        assertEquals("410C1AF8", com.odeeby.core.obd.Hex.encode(obd.hexOf("410C1AF8")!!))
-        assertEquals("410C1AF8", com.odeeby.core.obd.Hex.encode(obd.hexOf("18DAF110 41 0C 1A F8")!!))
-        assertNull(obd.hexOf("NO DATA"))
-        session.close()
-    }
 }

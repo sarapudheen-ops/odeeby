@@ -222,33 +222,10 @@ class ObdService(private val session: AdapterSession) {
      */
     private fun payloadAfter(lines: List<String>, expectedService: Int, countBytes: Int): ByteArray {
         return lines.asSequence()
-            .mapNotNull { hexOf(it) }
+            .mapNotNull { AdapterLine.payload(it) }
             .firstOrNull { it.size > countBytes && (it[0].toInt() and 0xFF) == expectedService }
             ?: ByteArray(0)
     }
-
-    /**
-     * Turns one printed line into bytes, dropping the CAN header the adapter
-     * prints when headers are on: three hex digits for 11-bit CAN, eight for
-     * 29-bit. A line with no header is used as-is.
-     */
-    internal fun hexOf(line: String): ByteArray? {
-        val cleaned = line.replace(" ", "").replace(":", "").uppercase()
-        if (cleaned.length < 4 || !cleaned.all { it.isHexDigit() }) return null
-        val candidates = buildList {
-            if (cleaned.length % 2 == 1) add(cleaned.drop(3))
-            if (cleaned.length % 2 == 0 && cleaned.startsWith("18")) add(cleaned.drop(8))
-            if (cleaned.length % 2 == 0) add(cleaned)
-        }
-        for (candidate in candidates) {
-            if (candidate.length >= 2 && candidate.length % 2 == 0) {
-                runCatching { Hex.decode(candidate) }.getOrNull()?.let { return it }
-            }
-        }
-        return null
-    }
-
-    private fun Char.isHexDigit() = this in '0'..'9' || this in 'A'..'F'
 
     private fun decodeDtcPairs(bytes: List<Int>): List<Dtc> {
         val codes = mutableListOf<Dtc>()
