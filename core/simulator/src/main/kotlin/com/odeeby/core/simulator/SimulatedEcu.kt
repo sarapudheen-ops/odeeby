@@ -45,9 +45,13 @@ class ObdEcu(
         return when (mode) {
             0x01 -> handleMode01(request)
             0x02 -> handleMode02(request)
-            0x03, 0x07 -> encodeDtcs(dtc)
+            0x03 -> encodeDtcs(dtc)
+            0x07, 0x0A -> encodeDtcs(emptyList())
             0x09 -> handleMode09(request)
             0x04 -> byteArrayOf(0x44)
+            0x06 -> byteArrayOf(
+                0x46, 0x01, 0x01, 0x09, 0x00, 0x64, 0x00, 0x50, 0x00, 0xC8.toByte(),
+            )
             else -> null
         }
     }
@@ -55,7 +59,10 @@ class ObdEcu(
     private fun handleMode01(request: ByteArray): ByteArray? {
         val pid = request.getOrNull(1)?.toInt()?.and(0xFF) ?: return null
         val data = when (pid) {
-            0x00 -> byteArrayOf(0x00, 0x00, 0x00, 0x00)
+            // PIDs 01, 03, 04, 05, 0C, 0D, 0F and 20 are advertised.
+            0x00 -> byteArrayOf(0xD5.toByte(), 0x98.toByte(), 0x18.toByte(), 0x01)
+            0x20 -> byteArrayOf(0x00, 0x00, 0x00, 0x00)
+            0x01 -> byteArrayOf(0x00, 0x07, 0x65, 0x00)
             0x0C -> {
                 val raw = rpm * 4
                 byteArrayOf(((raw ushr 8) and 0xFF).toByte(), (raw and 0xFF).toByte())
@@ -69,12 +76,20 @@ class ObdEcu(
         return byteArrayOf(0x41, pid.toByte()) + data
     }
 
+    /**
+     * Mode 02 is "02 <frame> <PID>". Frame 0 echoes the stored code as two
+     * bytes; the data PIDs reuse the mode 01 values.
+     */
     private fun handleMode02(request: ByteArray): ByteArray? {
-        val pid = request.getOrNull(1)?.toInt()?.and(0xFF) ?: return null
-        return when (pid) {
-            0x02 -> byteArrayOf(0x42, 0x02, 0x01, 0x33.toByte())
-            else -> null
+        val frame = request.getOrNull(1)?.toInt()?.and(0xFF) ?: return null
+        val pid = request.getOrNull(2)?.toInt()?.and(0xFF) ?: return null
+        if (frame != 0) return null
+        val data = when (pid) {
+            0x00 -> byteArrayOf(0x03, 0x01)
+            0x02 -> byteArrayOf(0x43, 0x01, ((rpm * 4) ushr 8 and 0xFF).toByte(), (rpm * 4 and 0xFF).toByte())
+            else -> return null
         }
+        return byteArrayOf(0x42, 0x00, pid.toByte()) + data
     }
 
     private fun handleMode09(request: ByteArray): ByteArray? {
@@ -87,9 +102,13 @@ class ObdEcu(
             }
             0x04 -> {
                 val cal = "CAL-001".toByteArray(Charsets.US_ASCII)
-                byteArrayOf(0x49, 0x04, cal.size.toByte()) + cal
+                byteArrayOf(0x49, 0x04, 0x01) + cal
             }
             0x06 -> byteArrayOf(0x49, 0x06, 0x01, 0x12, 0x34, 0x56, 0x78)
+            0x0A -> {
+                val name = "ECM".toByteArray(Charsets.US_ASCII)
+                byteArrayOf(0x49, 0x0A, 0x01) + name
+            }
             else -> null
         }
     }
