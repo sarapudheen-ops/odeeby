@@ -2,6 +2,7 @@ package com.odeeby.app.diagnostics
 
 import com.odeeby.core.obd.AdapterSession
 import com.odeeby.core.obd.ObdService
+import com.odeeby.core.simulator.Codes
 import com.odeeby.core.simulator.FakeAdapter
 import com.odeeby.core.simulator.ObdEcu
 import kotlinx.coroutines.CoroutineScope
@@ -41,9 +42,11 @@ class DiagnosticsRepositoryTest {
                         protocolId = id,
                         name = "Transmission",
                         canResponseId = "7E9",
-                        dtc = listOf("P0700"),
-                        pendingDtc = listOf("P0715"),
-                        permanentDtc = listOf("P0716"),
+                        codes = Codes(
+                            stored = listOf("P0700"),
+                            pending = listOf("P0715"),
+                            permanent = listOf("P0716"),
+                        ),
                     ),
                 )
             },
@@ -66,13 +69,46 @@ class DiagnosticsRepositoryTest {
     }
 
     @Test
+    fun `freeze frame, mode 06 and the module identity reach the snapshot`() = runTest {
+        val fake = FakeAdapter(
+            ecuFactory = { selection ->
+                listOf(ObdEcu(protocolId = "elm-${selection.atSp.lowercase()}", dtc = listOf("P0301"), rpm = 3200))
+            },
+        )
+        val (repository, session) = repositoryFor(fake)
+        try {
+            repository.readIdentityAndCodes()
+            val snapshot = repository.snapshot.value
+            // Mode 02: the frame behind the stored code.
+            val freeze = snapshot.freezeFrame
+            assertNotNull("the freeze frame must be read", freeze)
+            assertEquals("P0301", freeze!!.code)
+            assertTrue(
+                "the captured rpm must be in the frame, got ${freeze.values.map { it.pid }}",
+                freeze.values.any { it.pid == 0x0C },
+            )
+            // Mode 06: the advertised MID's test record.
+            assertEquals(1, snapshot.mode06.size)
+            assertEquals(0x01, snapshot.mode06.single().obdMid)
+            assertEquals("7E8", snapshot.mode06.single().ecuId)
+            assertTrue(snapshot.mode06.single().label.startsWith("MID 01 · TID 01 · 100"))
+            // Mode 09: calibration ID, CVN and ECU name.
+            assertEquals(listOf("CAL-001"), snapshot.calibrationIds)
+            assertEquals(listOf("12345678"), snapshot.calibrationVerificationNumbers)
+            assertEquals("ECM", snapshot.ecuName)
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
     fun `a refused decode reaches the screen and a clean read clears it`() = runTest {
         // A stored-codes answer with an even byte count on CAN has no count
         // byte, so the read path refuses to decode it rather than guessing.
         // That refusal has to reach the screen.
         val bad = FakeAdapter(
             ecuFactory = { selection ->
-                listOf(ObdEcu(protocolId = "elm-${selection.atSp.lowercase()}", storedCodesAnswer = "430102"))
+                listOf(ObdEcu(protocolId = "elm-${selection.atSp.lowercase()}", codes = Codes(storedAnswer = "430102")))
             },
         )
         val (repository, session) = repositoryFor(bad)

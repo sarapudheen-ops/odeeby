@@ -55,9 +55,10 @@ Identification DIDs are read-only except F198/F199. The raw terminal cannot obta
 - **Raw terminal (M1).** Expert-only, read-only terminal: adapter commands and read-only
   diagnostic messages only. Every refusal is shown with its reason and never reaches the bus.
 - **Vehicle screen (M3).** Reads VIN, supported PIDs, MIL state, stored/pending/permanent
-  codes and readiness once, then polls a nine-value dashboard every two seconds. A PID the
-  car does not answer shows a dash, never a zero. Freeze frames, mode 06 test results and
-  calibration IDs are implemented in `ObdService` but not on screen yet.
+  codes, readiness, the freeze frame, the mode 06 monitoring tests and the module identity
+  once, then polls a nine-value dashboard every two seconds. A PID the car does not answer
+  shows a dash, never a zero. Calibration IDs, CVNs and the ECU name appear under
+  "Module identity".
   All of this is proven against the simulated car only; nothing has run on a real vehicle.
 
 ## Milestones

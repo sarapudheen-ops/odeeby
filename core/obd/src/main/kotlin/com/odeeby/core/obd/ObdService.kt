@@ -213,6 +213,19 @@ class ObdService(
     }
 
     /**
+     * The OBD MIDs this car advertises for mode 06, read from the `0600`
+     * bitmap. Mode 06 uses the same 32-bit supported-PID layout as mode 01,
+     * but the bits name MIDs rather than PIDs.
+     */
+    suspend fun supportedMode06Mids(): Set<Int> {
+        // The answer is "46 <32-bit MID bitmap>": one echo byte, then the mask.
+        val mask = request("0600").answersWithService(0x46).firstOrNull()?.let { answer ->
+            answer.payload.copyOfRange(1, answer.payload.size).takeIf { it.size >= 4 }?.let { readInt(it, 0) }
+        } ?: return emptySet()
+        return ObdPids.supportedPids(0x00, mask).toSet()
+    }
+
+    /**
      * Mode 06: on-board monitoring test results for one OBD MID, merged across
      * ECUs. The record shape is `46 <OBDMID> <TID> <UAS> <value> <min> <max>`
      * and one answer may hold several TIDs.
