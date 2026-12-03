@@ -61,8 +61,9 @@ Identification DIDs are read-only except F198/F199. The raw terminal cannot obta
 
 ## Verification status
 
-Proven by unit tests against simulated ECUs: the protocol codecs, the command queue, the
-safety gate, the adapter self-test, the read path and the terminal rules.
+Proven by 152 unit tests against simulated ECUs: the protocol codecs, the command queue, the
+safety gate, the adapter self-test, the read path, adapter line parsing and the terminal
+rules. Pull requests run assemble, Android lint, detekt, ktlint and the tests.
 
 Not proven anywhere yet: real Bluetooth adapters, real vehicles, and the Compose screens on
 a device (the emulator workflow exists but has not been dispatched). The self-test report and
