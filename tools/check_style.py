@@ -39,6 +39,8 @@ def main() -> int:
                 problems.append(f"{path}:{number}: line is {len(line)} chars (max {MAX_LINE})")
             if line.rstrip() != line:
                 problems.append(f"{path}:{number}: trailing whitespace")
+            if line == "" and number < len(lines) and lines[number] == "}":
+                problems.append(f"{path}:{number}: blank line before closing brace")
         indexes = [i for i, line in enumerate(lines) if line.startswith("import ")]
         if indexes:
             imports = [lines[i] for i in indexes]

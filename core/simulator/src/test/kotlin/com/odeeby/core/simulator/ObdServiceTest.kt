@@ -156,5 +156,4 @@ class ObdServiceTest {
         assertTrue("only read services may reach the bus, saw $offenders", offenders.isEmpty())
         session.close()
     }
-
 }
