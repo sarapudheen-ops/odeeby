@@ -27,7 +27,11 @@ class ObdServiceTest {
         coolantC: Int = 90,
         dtc: List<String> = listOf("P0301"),
     ) = FakeAdapter(
-        ecuFactory = { listOf(ObdEcu(rpm = rpm, speed = speed, coolantC = coolantC, dtc = dtc)) },
+        ecuFactory = { selection ->
+            // The ECU must answer on whatever protocol the adapter settled on.
+            val id = "elm-${selection.atSp.lowercase()}"
+            listOf(ObdEcu(protocolId = id, rpm = rpm, speed = speed, coolantC = coolantC, dtc = dtc))
+        },
     )
 
     private suspend fun service(fake: FakeAdapter, block: suspend (ObdService, AdapterSession) -> Unit) {
