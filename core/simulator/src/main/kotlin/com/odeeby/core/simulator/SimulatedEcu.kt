@@ -133,13 +133,12 @@ class ObdEcu(
             'U' -> 0xC0
             else -> 0x00
         }
-        // The first hex digit after the letter is the two bits kept apart from
-        // the rest of the code number: P0xxx keeps it in bits 4-5.
-        val firstDigit = code[1].digitToInt(16)
-        val rest = code.substring(2).toInt(16)
+        // Codes are written P0301, but the wire form is system bits in the top
+        // two bits and a 14-bit number in the rest: P0301 -> 0x0301.
+        val number = code.substring(1).toInt(16) and 0x3FFF
         return byteArrayOf(
-            (system or (firstDigit shl 4) or ((rest ushr 8) and 0x0F)).toByte(),
-            (rest and 0xFF).toByte(),
+            (system or ((number ushr 8) and 0x3F)).toByte(),
+            (number and 0xFF).toByte(),
         )
     }
 }
