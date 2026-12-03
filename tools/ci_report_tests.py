@@ -11,11 +11,19 @@ import xml.etree.ElementTree as ET
 FAULTS = ("failure", "error")
 
 
+# JVM unit tests and instrumented tests write their XML to different places.
+RESULT_GLOBS = (
+    "**/build/test-results/**/TEST-*.xml",
+    "**/build/outputs/androidTest-results/**/TEST-*.xml",
+)
+
+
 def collect():
     """Returns (failed, total) by scanning Gradle's JUnit XML."""
     failed = []
     total = 0
-    for path in sorted(glob.glob("**/build/test-results/**/TEST-*.xml", recursive=True)):
+    paths = sorted({p for pattern in RESULT_GLOBS for p in glob.glob(pattern, recursive=True)})
+    for path in paths:
         try:
             root = ET.parse(path).getroot()
         except ET.ParseError:

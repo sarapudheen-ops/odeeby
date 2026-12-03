@@ -63,7 +63,10 @@ jobs:
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: ./gradlew connectedDebugAndroidTest --stacktrace
+          # One line on purpose: the action runs each line of `script` in its own
+          # shell. The redirect keeps the Gradle output in a file so it can be
+          # republished below even when the job log is unreadable from outside.
+          script: ./gradlew connectedDebugAndroidTest --stacktrace > /tmp/gradle.log 2>&1
 
       # The job log and the report artifact can be unreachable from outside
       # GitHub, so the outcome and the failing tests are also written to the
@@ -75,6 +78,42 @@ jobs:
           echo "### Instrumented tests, API ${{ matrix.api }}: $outcome" >> "$GITHUB_STEP_SUMMARY"
           python3 tools/ci_report_tests.py --summary >> "$GITHUB_STEP_SUMMARY" 2>&1 || true
           python3 tools/ci_report_tests.py >> "$GITHUB_STEP_SUMMARY" 2>&1 || true
+
+      # Annotations are readable without signing in, unlike the job log. When the
+      # emulator fails before Gradle writes a report there is nothing else to
+      # read, so the few lines that name the failure are republished there.
+      - name: Publish the failure as annotations
+        if: always()
+        run: |
+          {
+            adb devices -l 2>&1 || true
+            ls "$HOME/.android/avd" 2>&1 || true
+            ps -eo pid,etime,cmd 2>&1 | grep -i "[q]emu" | head -3 || true
+            timeout 30 adb logcat -d -t 120 2>&1 || true
+          } > /tmp/emulator-state.txt 2>&1
+          python3 - <<'PY'
+          import pathlib
+          import re
+
+          interesting = re.compile(
+              r"error|fail|fatal|denied|refused|timeout|timed out|panic|abort|"
+              r"INSTALL_|exited|not found|cannot|unable|KVM|crash",
+              re.IGNORECASE,
+          )
+
+          def publish(title, path, fallback):
+              source = pathlib.Path(path)
+              lines = source.read_text(errors="replace").splitlines() if source.exists() else [fallback]
+              picked = [line for line in lines if interesting.search(line)][-8:]
+              if not picked:
+                  picked = lines[-8:]
+              for line in picked:
+                  text = line.strip().replace("%", "%25").replace("\r", "%0D")
+                  print(f"::error title={title}::{text[:900]}")
+
+          publish("gradle", "/tmp/gradle.log", "Gradle never ran: the emulator step failed first.")
+          publish("emu-${{ matrix.api }}", "/tmp/emulator-state.txt", "no adb or emulator state")
+          PY
 
       - name: Upload instrumented test reports
         if: always()
