@@ -54,37 +54,35 @@ data class SelfTestReport(
         appendLine("  \"batteryVoltage\": " + jsonString(batteryVoltage) + ",")
         appendLine("  \"startedAtMs\": $startedAtMs,")
         appendLine("  \"finishedAtMs\": $finishedAtMs,")
-        appendLine("  \"captures\": [")
-        captures.forEachIndexed { index, capture ->
-            val line = "    { \"request\": " + jsonString(capture.request) +
-                ", \"state\": " + jsonObject(capture.state) +
-                ", \"lines\": " + jsonArray(capture.lines) + " }"
-            appendLine(line + if (index == captures.lastIndex) "" else ",")
-        }
-        appendLine("  ],")
         appendLine("  \"entries\": [")
-        entries.forEachIndexed { index, e ->
-            appendLine(
-                "    { \"protocolId\": " + jsonString(e.protocolId) +
-                    ", \"displayName\": " + jsonString(e.displayName) +
-                    ", \"preset\": " + jsonString(e.preset) +
-                    ", \"source\": " + jsonString(e.source) +
-                    ", \"selected\": ${e.selected}" +
-                    ", \"stprs\": " + jsonString(e.stprs) +
-                    ", \"atdp\": " + jsonString(e.atdp) +
-                    ", \"atdpn\": " + jsonString(e.atdpn) +
-                    ", \"probeKind\": " + jsonString(e.probe.kind) +
-                    ", \"probeRequest\": " + jsonString(e.probe.request) +
-                    ", \"probeResponse\": " + jsonArray(e.probe.response) +
-                    ", \"answered\": ${e.probe.answered}" +
-                    ", \"timedOut\": ${e.probe.timedOut}" +
-                    ", \"elapsedMs\": ${e.elapsedMs}" +
-                    ", \"note\": " + jsonString(e.note) + " }" + if (index == entries.lastIndex) "" else ",",
-            )
+        entries.forEachIndexed { index, entry ->
+            appendLine(entryJson(entry) + if (index == entries.lastIndex) "" else ",")
         }
         appendLine("  ]")
         append("}")
     }
+
+    /** One entry, shaped exactly like `schemas/self-test-report.schema.json`. */
+    private fun entryJson(entry: SelfTestEntry): String =
+        "    { \"protocolId\": " + jsonString(entry.protocolId) +
+            ", \"displayName\": " + jsonString(entry.displayName) +
+            ", \"preset\": " + jsonString(entry.preset) +
+            ", \"source\": " + jsonString(entry.source) +
+            ", \"selected\": " + entry.selected +
+            ", \"stprs\": " + jsonString(entry.stprs) +
+            ", \"atdp\": " + jsonString(entry.atdp) +
+            ", \"atdpn\": " + jsonString(entry.atdpn) +
+            ", \"probe\": " + probeJson(entry.probe) +
+            ", \"elapsedMs\": " + entry.elapsedMs +
+            ", \"note\": " + jsonString(entry.note) + " }"
+
+    private fun probeJson(probe: ProbeResult): String =
+        "{ \"kind\": " + jsonString(probe.kind) +
+            ", \"request\": " + jsonString(probe.request) +
+            ", \"response\": " + jsonArray(probe.response) +
+            ", \"answered\": " + probe.answered +
+            ", \"timedOut\": " + probe.timedOut +
+            ", \"elapsedMs\": " + probe.elapsedMs + " }"
 
     private fun jsonString(value: String?): String {
         if (value == null) return "null"
@@ -95,9 +93,6 @@ data class SelfTestReport(
 
     private fun jsonArray(values: List<String>): String =
         values.joinToString(", ", "[", "]") { jsonString(it) }
-
-    private fun jsonObject(values: Map<String, String>): String =
-        values.entries.joinToString(", ", "{", "}") { jsonString(it.key) + ": " + jsonString(it.value) }
 
     fun toText(): String = buildString {
         appendLine("Odeeby adapter & protocol self-test")
