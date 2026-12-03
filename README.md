@@ -3,7 +3,7 @@
 Professional Android OBD-II diagnostic application for a multi-brand independent garage.
 
 - **Adapter:** Vgate vLinker MC+ (Bluetooth Classic SPP + BLE)
-- **Scope:** generic OBD-II/EOBD, UDS, KWP2000, KWP1281 (when supported), J1939, raw CAN
+- **Scope:** generic OBD-II/EOBD read path (live data, codes, readiness, mode 06, mode 09)
 - **Model:** offline-first, read-only by default, sideloaded APK — no cloud, no analytics, no Play Store
 
 ## Build
@@ -26,7 +26,7 @@ Everything is built, tested and released by GitHub Actions. There is no local An
 | `:core:obd` | Pure-Kotlin protocol model, command queue, safety gate |
 | `:core:simulator` | Fake vLinker MC+ and stateful simulated ECUs for tests |
 | `:core:transport-bt` | Bluetooth Classic SPP (preferred) and BLE transports |
-| `:core:data` | Room user data, DataStore settings |
+| `:core:data` | Empty. The build file and manifest exist so the module wiring is in place; no user data is stored yet. |
 
 Exceptions kept on purpose: `.editorconfig` (ktlint rules) and
 `config/detekt/detekt.yml` (detekt thresholds). `tools/ci_report_tests.py` is the only script
@@ -44,7 +44,9 @@ Identification DIDs are read-only except F198/F199. The raw terminal cannot obta
   the app waits for permissions, and one connection is shared by every screen and by the
   foreground adapter service.
 - **Adapter self-test (M1).** The app runs the full read-only preset sweep, shows progress,
-  and exports the report as text or JSON for the first garage visit.
+  and exports the report as text or JSON for the first garage visit. The JSON carries the raw
+  adapter lines of the standard reads (`schemaVersion` 1.1), which is what makes it usable as
+  a handoff.
 - **Headers.** `ATH1` is on for the whole session and is not changed per read. ECU ids are
   needed to keep two modules apart and to merge their codes, and ISO-TP reassembly needs the
   frames grouped by ECU. The read path also accepts headers-off output (bare `0N ...` frames,
@@ -81,10 +83,10 @@ consecutive frames; the legacy protocols print a three-byte header and a check b
 byte instead of trusting it, and reads the bus family from `ATDPN` rather than guessing. The
 simulator emits the same shapes, so the unit tests exercise real framing.
 
-Still unproven: real Bluetooth adapters, real vehicles, and the Compose screens on a device
-(the emulator workflow exists but has not been dispatched). Nothing here has been run against
-a car. The self-test report, with its raw captures of the standard reads, is the handoff
-artifact for that first garage run.
+The Compose UI tests run on an emulator in CI: the instrumented workflow has run green on
+API 26 and API 35. Still unproven: real Bluetooth adapters and real vehicles. Nothing here
+has been run against a car. The self-test report, with its raw captures of the standard reads,
+is the handoff artifact for that first garage run.
 
 ## Licence
 
