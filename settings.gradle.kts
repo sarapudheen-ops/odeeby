@@ -30,5 +30,4 @@ include(
     ":core:simulator",
     ":core:transport-bt",
     ":core:data",
-    ":feature:hello",
 )

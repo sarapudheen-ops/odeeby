@@ -7,9 +7,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# contents: write stays required by the commit-comment steps below, which post
+# the test summary back onto the commit. `pull-requests: write` was unused and
+# is dropped: nothing in this workflow comments on or labels a pull request.
 permissions:
   contents: write
-  pull-requests: write
 
 concurrency:
   group: ci-${{ github.ref }}

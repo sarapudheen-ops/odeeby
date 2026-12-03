@@ -134,6 +134,13 @@ private fun VehicleHeader(
         }
         VehicleCard(snapshot)
         StatusCard(snapshot)
+        snapshot.liveEcuId?.let {
+            Text(
+                "Live values are read from ECU $it; codes and readiness are merged from every ECU.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        MonitorsCard(snapshot)
     }
 }
 
@@ -182,10 +189,41 @@ private fun StatusCard(snapshot: Snapshot) {
                     "${snapshot.permanentCodes.size} permanent",
                 style = MaterialTheme.typography.bodySmall,
             )
-            if (snapshot.incompleteMonitors.isNotEmpty()) {
+            if (!snapshot.readinessLayoutKnown) {
+                Text(
+                    "This ECU reports its readiness bytes inconsistently, so no monitor is marked ready.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else if (snapshot.incompleteMonitors.isNotEmpty()) {
                 Text(
                     "Not ready: ${snapshot.incompleteMonitors.joinToString(", ")}",
                     style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MonitorsCard(snapshot: Snapshot) {
+    if (snapshot.monitors.isEmpty()) return
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Readiness monitors", style = MaterialTheme.typography.titleMedium)
+            snapshot.monitors.forEach { monitor ->
+                val state = when {
+                    !monitor.supported -> "not supported"
+                    monitor.complete -> "ready"
+                    else -> "not ready"
+                }
+                Text(
+                    "${monitor.name}: $state",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (monitor.supported && !monitor.complete) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
                 )
             }
         }

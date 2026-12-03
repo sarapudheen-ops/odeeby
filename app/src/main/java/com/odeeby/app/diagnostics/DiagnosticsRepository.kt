@@ -28,12 +28,22 @@ class DiagnosticsRepository(
         val permanentCodes: List<String> = emptyList(),
         val milOn: Boolean? = null,
         val dtcCount: Int? = null,
-        val incompleteMonitors: List<String> = emptyList(),
+        /** Every readiness monitor the ECU reports, supported or not. */
+        val monitors: List<MonitorState> = emptyList(),
+        val incompleteMonitors: List<String> =
+            monitors.filter { it.supported && !it.complete }.map { it.name },
+        /** False when the ECU's readiness bytes contradict themselves. */
+        val readinessLayoutKnown: Boolean = true,
+        /** The ECU live values are read from, 7E8 when it answers. */
+        val liveEcuId: String? = null,
         val lastReadAtMs: Long? = null,
         val reading: Boolean = false,
         val problem: String? = null,
         val report: SelfTestReport? = null,
     )
+
+    /** One readiness monitor, exactly as the ECU reported it. */
+    data class MonitorState(val name: String, val supported: Boolean, val complete: Boolean)
 
     private val _snapshot = MutableStateFlow(Snapshot())
     val snapshot: StateFlow<Snapshot> = _snapshot.asStateFlow()
@@ -60,10 +70,11 @@ class DiagnosticsRepository(
                 permanentCodes = permanent,
                 milOn = status?.milOn,
                 dtcCount = status?.dtcCount,
-                incompleteMonitors = status?.monitors
-                    ?.filter { it.supported && !it.complete }
-                    ?.map { it.name }
+                monitors = status?.monitors
+                    ?.map { MonitorState(it.name, it.supported, it.complete) }
                     .orEmpty(),
+                readinessLayoutKnown = status?.layoutKnown ?: true,
+                liveEcuId = service.preferredEcu,
                 lastReadAtMs = System.currentTimeMillis(),
                 reading = false,
                 problem = null,
