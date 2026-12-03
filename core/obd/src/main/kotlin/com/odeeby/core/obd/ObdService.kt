@@ -78,34 +78,35 @@ class ObdService(private val session: AdapterSession) {
     /** Reads several PIDs in order, skipping the ones the car does not answer. */
     suspend fun readPids(pids: List<Int>): List<PidValue> = pids.mapNotNull { readPid(it) }
 
-    /** Mode 01 PID 01: MIL state, DTC count and monitor readiness. */
+    /**
+     * Mode 01 PID 01: MIL state, DTC count and readiness.
+     *
+     * Only the three monitors whose bits are unambiguous across J1979
+     * revisions are named: misfire, fuel system and components. The supported
+     * bits are in B and the incomplete bits in C. Other monitors differ by
+     * standard revision, so their raw bytes are kept and not guessed at.
+     */
     suspend fun status(): StatusReport? {
         val payload = readPidPayload(0x01, 0x01) ?: return null
         if (payload.size < 4) return null
         val a = payload[0].toInt() and 0xFF
         val b = payload[1].toInt() and 0xFF
         val c = payload[2].toInt() and 0xFF
-        val d = payload[3].toInt() and 0xFF
-        // Bit set in A means "supported", bit set in B/C/D means "not complete".
         val monitors = listOf(
-            ReadinessMonitor("Misfire", a and 0x01 != 0, b and 0x01 == 0),
-            ReadinessMonitor("Fuel system", a and 0x02 != 0, b and 0x02 == 0),
-            ReadinessMonitor("Components", a and 0x04 != 0, b and 0x04 == 0),
-            ReadinessMonitor("Catalyst", a and 0x08 != 0, c and 0x01 == 0),
-            ReadinessMonitor("Heated catalyst", a and 0x10 != 0, c and 0x02 == 0),
-            ReadinessMonitor("Evaporative system", a and 0x20 != 0, c and 0x04 == 0),
-            ReadinessMonitor("Secondary air", a and 0x40 != 0, c and 0x08 == 0),
-            ReadinessMonitor("O2 sensor", a and 0x80 != 0, c and 0x10 == 0),
-            ReadinessMonitor("O2 sensor heater", b and 0x10 != 0, d and 0x01 == 0),
-            ReadinessMonitor("EGR system", b and 0x20 != 0, d and 0x02 == 0),
+            readiness("Misfire", supported = b and 0x01 != 0, incomplete = c and 0x01 != 0),
+            readiness("Fuel system", supported = b and 0x02 != 0, incomplete = c and 0x02 != 0),
+            readiness("Components", supported = b and 0x04 != 0, incomplete = c and 0x04 != 0),
         )
         return StatusReport(
-            milOn = (payload[0].toInt() and 0x80) != 0,
-            dtcCount = payload[1].toInt() and 0x7F,
+            milOn = a and 0x80 != 0,
+            dtcCount = a and 0x7F,
             monitors = monitors,
-            raw = payload,
+            raw = payload.copyOfRange(0, 4),
         )
     }
+
+    private fun readiness(name: String, supported: Boolean, incomplete: Boolean) =
+        ReadinessMonitor(name = name, supported = supported, complete = !incomplete)
 
     /** Mode 03: stored emission codes. */
     suspend fun storedDtcs(): List<Dtc> = readDtcMode(0x03)
@@ -119,16 +120,18 @@ class ObdService(private val session: AdapterSession) {
     /**
      * Mode 02: the freeze frame behind a code. [frame] 0 gives the frame that
      * captured the stored code; 1..255 ask for a specific frame.
+     *
+     * Mode 02 is addressed as "02 <frame> <pid>", so the echo to strip is
+     * three bytes, not the two used by the live-data modes.
      */
     suspend fun freezeFrame(frame: Int = 0): FreezeFrame? {
-        val header = readPidPayload(0x02, frame) ?: return null
-        val dtc = decodeDtcPair(header.copyOfRange(0, minOf(2, header.size)))
+        val header = readMode02Payload(frame, 0x00) ?: return null
+        val dtc = decodeDtcPair(header)
         val values = FREEZE_FRAME_PIDS.mapNotNull { pid ->
             val definition = ObdPids.mode01[pid]
-            // Mode 02 addressing is mode 02, frame number, then the PID.
-            val payload = readPidPayload(0x02, (frame shl 8) or pid)
-            val data = payload?.takeIf { definition != null && it.size >= definition.bytes }
-            data?.let { ObdPids.decode(pid, it) }
+            val payload = readMode02Payload(frame, pid)
+            payload?.takeIf { definition != null && it.size >= definition.bytes }
+                ?.let { ObdPids.decode(pid, it) }
         }
         return FreezeFrame(dtc, values)
     }
@@ -197,8 +200,9 @@ class ObdService(private val session: AdapterSession) {
         if (result.timedOut || result.unsupported) return emptyList()
         // Modes 03/07/0A answer with a count byte, then two bytes per code.
         val payload = payloadAfter(result.lines, mode + 0x40, countBytes = 1)
-        if (payload.size < 2) return emptyList()
-        val bodies = (1 until payload.size).map { payload[it].toInt() and 0xFF }
+        if (payload.size < 4) return emptyList()
+        // Byte 0 is the answered service, byte 1 the count, then pairs.
+        val bodies = (2 until payload.size).map { payload[it].toInt() and 0xFF }
         return decodeDtcPairs(bodies)
     }
 
@@ -210,6 +214,16 @@ class ObdService(private val session: AdapterSession) {
         val payload = payloadAfter(result.lines, mode + 0x40, countBytes = 2)
         if (payload.size <= 2) return null
         return payload.copyOfRange(2, payload.size)
+    }
+
+    /** Sends "02 <frame> <pid>" and returns the data bytes after the echo. */
+    private suspend fun readMode02Payload(frame: Int, pid: Int): ByteArray? {
+        val request = "02%02X%02X".format(frame and 0xFF, pid and 0xFF)
+        val result = session.sendRaw(request)
+        if (result.timedOut || result.unsupported) return null
+        val payload = payloadAfter(result.lines, 0x42, countBytes = 3)
+        if (payload.size <= 3) return null
+        return payload.copyOfRange(3, payload.size)
     }
 
     /**

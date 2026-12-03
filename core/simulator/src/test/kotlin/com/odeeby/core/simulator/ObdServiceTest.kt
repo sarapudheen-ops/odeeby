@@ -50,9 +50,9 @@ class ObdServiceTest {
         val fake = car()
         service(fake) { obd, _ ->
             val pids = obd.supportedPids()
-            assertTrue("PIDs: $pids", pids.containsAll(setOf(1, 3, 4, 5, 12, 13, 15, 32)))
-            // The second page is empty and is not advertised, so the walk stops.
-            assertTrue("should stop at the unadvertised next page, got $pids", pids.none { it > 0x20 })
+            assertTrue("PIDs: $pids", pids.containsAll(setOf(1, 4, 5, 12, 13, 15)))
+            // Page one does not announce a further page, so nothing above 0x20.
+            assertTrue("should stop when page one ends, got $pids", pids.none { it > 0x20 })
         }
     }
 
@@ -82,15 +82,16 @@ class ObdServiceTest {
         service(fake) { obd, _ ->
             val status = obd.status()
             assertNotNull(status)
-            assertEquals(7, status!!.dtcCount)
-            assertTrue(status.milOn)
+            // Fixture A=00 (MIL off, no codes), B=07, C=65.
+            assertEquals(0, status!!.dtcCount)
+            assertTrue("MIL must be off when bit 7 of A is clear", !status.milOn)
             val misfire = status.monitors.first { it.name == "Misfire" }
             assertTrue(misfire.supported)
-            assertTrue(misfire.complete)
-            val catalyst = status.monitors.first { it.name == "Catalyst" }
-            assertTrue("catalyst is advertised and not complete", catalyst.supported && !catalyst.complete)
-            val egr = status.monitors.first { it.name == "EGR system" }
-            assertTrue("unsupported monitor must say so", !egr.supported)
+            assertTrue("bit 0 of C is clear, so misfire is complete", misfire.complete)
+            val fuel = status.monitors.first { it.name == "Fuel system" }
+            assertTrue("C has bit 1 set, so fuel is still incomplete", fuel.supported && !fuel.complete)
+            val components = status.monitors.first { it.name == "Components" }
+            assertTrue(components.supported && components.complete)
         }
     }
 

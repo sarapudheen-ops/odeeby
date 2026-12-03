@@ -59,8 +59,8 @@ class ObdEcu(
     private fun handleMode01(request: ByteArray): ByteArray? {
         val pid = request.getOrNull(1)?.toInt()?.and(0xFF) ?: return null
         val data = when (pid) {
-            // PIDs 01, 03, 04, 05, 0C, 0D, 0F and 20 are advertised.
-            0x00 -> byteArrayOf(0xD5.toByte(), 0x98.toByte(), 0x18.toByte(), 0x01)
+            // Advertises 01, 04, 05, 0C, 0D and 0F, then says "no more pages".
+            0x00 -> byteArrayOf(0x98.toByte(), 0x18, 0x00, 0x00)
             0x20 -> byteArrayOf(0x00, 0x00, 0x00, 0x00)
             0x01 -> byteArrayOf(0x00, 0x07, 0x65, 0x00)
             0x0C -> {
@@ -86,9 +86,13 @@ class ObdEcu(
         if (frame != 0) return null
         val data = when (pid) {
             0x00 -> byteArrayOf(0x03, 0x01)
-            0x02 -> byteArrayOf(0x43, 0x01, ((rpm * 4) ushr 8 and 0xFF).toByte(), (rpm * 4 and 0xFF).toByte())
+            0x02 -> {
+                val raw = rpm * 4
+                byteArrayOf(((raw ushr 8) and 0xFF).toByte(), (raw and 0xFF).toByte())
+            }
             else -> return null
         }
+        // "42 <frame> <pid> <data>": the frame byte is part of the echo.
         return byteArrayOf(0x42, 0x00, pid.toByte()) + data
     }
 
