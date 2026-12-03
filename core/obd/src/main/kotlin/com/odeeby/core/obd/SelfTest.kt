@@ -131,7 +131,7 @@ data class SelfTestReport(
          * as adapter state for each one.
          */
         val CAPTURE_REQUESTS = listOf(
-            "0100", "010C", "0101", "020000", "03", "07", "0600", "0900", "0902", "0904", "0906", "090A",
+            "0100", "010C", "0101", "020000", "03", "07", "0A", "0600", "0900", "0902", "0904", "0906", "090A",
         )
 
         val CAPTURE_STATE_COMMANDS = listOf("ATDP", "ATDPN", "ATH1", "ATCAF1")

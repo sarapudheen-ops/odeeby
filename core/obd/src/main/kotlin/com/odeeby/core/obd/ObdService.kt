@@ -153,10 +153,12 @@ class ObdService(
     suspend fun permanentDtcs(): List<Dtc> = readDtcMode(0x0A)
 
     private suspend fun readDtcMode(mode: Int): List<Dtc> {
-        val answers = request("%02X".format(mode)).answersWithService(mode + 0x40)
+        // 0x03 answers 0x43, 0x07 answers 0x47 and 0x0A answers 0x4A.
+        val service = mode + 0x40
+        val answers = request("%02X".format(mode)).answersWithService(service)
         val codes = mutableListOf<Dtc>()
         for (answer in answers) {
-            val decoded = ObdDecode.dtcs(answer.payload, answer.ecuId, canBus)
+            val decoded = ObdDecode.dtcs(answer.payload, answer.ecuId, canBus, service)
             decoded.malformed?.let {
                 lastProblem = Problem("%02X".format(mode), "$it (ECU ${answer.ecuId ?: "?"})")
             }
