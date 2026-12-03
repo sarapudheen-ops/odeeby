@@ -41,8 +41,8 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
             )
-            // Signing is configured from the environment in release.yml only.
-            // Local release builds are unsigned; CI signs them.
+            // Local release builds are unsigned: no signing config is set
+            // here, and no release workflow exists yet.
         }
         debug {
             isMinifyEnabled = false

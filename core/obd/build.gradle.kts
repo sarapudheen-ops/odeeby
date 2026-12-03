@@ -17,3 +17,11 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.turbine)
 }
+
+// The JSON schemas are checked in at the repository root; the tests validate
+// the self-test report against the same file the garage tooling will use.
+sourceSets {
+    test {
+        resources.srcDir(rootProject.file("schemas"))
+    }
+}

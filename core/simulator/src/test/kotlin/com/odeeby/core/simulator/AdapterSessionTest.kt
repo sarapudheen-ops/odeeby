@@ -301,7 +301,9 @@ class AdapterSessionTest {
             live.lines.any { it.contains("41 0C") || it.contains("410C") },
         )
         assertEquals("the adapter state is recorded with every read", 4, live.state.size)
-        assertTrue("the JSON keeps its schema shape", report.toJson().contains("\"schemaVersion\": \"1.0\""))
+        val json = report.toJson()
+        assertTrue("the JSON declares its schema version", json.contains("\"schemaVersion\": \"1.1\""))
+        assertTrue("the JSON carries the raw capture of each read", json.contains("\"captures\": ["))
         assertTrue("the text report carries the raw lines", report.toText().contains("Raw captures"))
         s.close()
     }
