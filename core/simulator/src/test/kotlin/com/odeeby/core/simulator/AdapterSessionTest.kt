@@ -2,10 +2,12 @@ package com.odeeby.core.simulator
 
 import com.odeeby.core.obd.AdapterSelfTest
 import com.odeeby.core.obd.AdapterSession
+import com.odeeby.core.obd.BusFamily
 import com.odeeby.core.obd.GateDecision
 import com.odeeby.core.obd.Preconditions
 import com.odeeby.core.obd.Protocols
 import com.odeeby.core.obd.SafetyGate
+import com.odeeby.core.obd.SelfTestReport
 import com.odeeby.core.obd.WriteRequest
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -66,7 +68,9 @@ class AdapterSessionTest {
         // Nothing in the self-test may be a write: all probes are read-only.
         val payloads = fake.written.drop(probeStart)
             .filter { it.isNotBlank() && !it.startsWith("AT") && !it.startsWith("ST") && !it.startsWith("VT") }
-        assertTrue(payloads.all { it in setOf("0100", "22F190", "00FECA", "3E00") })
+        val allowedPuts = setOf("0100", "22F190", "00FECA", "3E00") + SelfTestReport.CAPTURE_REQUESTS
+        assertTrue("unexpected payload: " + payloads.filterNot { it in allowedPuts },
+            payloads.all { it in allowedPuts })
         assertTrue(report.toText().contains("self-test"))
         s.close()
     }
@@ -185,6 +189,71 @@ class AdapterSessionTest {
         s.setHeader("7E1")
         val result = s.sendRaw("1003")
         assertTrue(result.lines.any { it.contains("7F 10 78") || it.contains("7F1078") })
+        s.close()
+    }
+
+    // Section 4.2: after ATSP0 the adapter is asked what it found.
+    @Test
+    fun `bus is detected from the ATDPN answer`() = runTest {
+        val fake = FakeAdapter(ecuFactory = { selection ->
+            listOf(ObdEcu(protocolId = "elm-${selection.atSp.lowercase()}"))
+        })
+        fake.connect()
+        val s = session(fake)
+        assertTrue(s.initialize())
+        assertEquals(BusFamily.CAN_11BIT, s.activeBus)
+        assertEquals("ATDPN=A6", s.busDetectionSource)
+        assertTrue(fake.busWrites.contains("0100"))
+        s.close()
+    }
+
+    @Test
+    fun `an explicit protocol fixes the bus without a probe`() = runTest {
+        val fake = FakeAdapter()
+        fake.connect()
+        val s = session(fake)
+        s.initialize()
+        fake.busWrites.clear()
+        s.selectProtocol(Protocols.all.first { it.id == "elm-3" })
+        assertEquals(BusFamily.ISO_9141_2, s.activeBus)
+        assertTrue("no bus probe may be sent", fake.busWrites.none { it == "0100" })
+        s.close()
+    }
+
+    // Section 4.7: the long-request probe must not go near the vehicle.
+    @Test
+    fun `capability probe never sends a padded diagnostic request`() = runTest {
+        val fake = FakeAdapter()
+        fake.connect()
+        val s = session(fake)
+        s.initialize()
+        val caps = s.capabilities.value!!
+        assertTrue("no padded 22F190 may reach the bus: " + fake.busWrites,
+            fake.busWrites.none { it.startsWith("22F190") })
+        assertEquals(true, caps.longRequestSupported)
+        s.close()
+    }
+
+    @Test
+    fun `no answer leaves the bus unknown`() = runTest {
+        // An ECU on a protocol this adapter is not speaking: 0100 gets NO DATA.
+        val fake = FakeAdapter(ecuFactory = { listOf(ObdEcu(protocolId = "elm-z")) })
+        fake.connect()
+        val s = session(fake)
+        s.initialize()
+        assertEquals(BusFamily.UNKNOWN, s.activeBus)
+        assertEquals("no protocol reported", s.busDetectionSource)
+        s.close()
+    }
+
+    @Test
+    fun `an explicit protocol number is accepted by ATDPN parsing`() = runTest {
+        val fake = FakeAdapter()
+        fake.connect()
+        val s = session(fake)
+        s.initialize()
+        s.selectProtocol(Protocols.all.first { it.id == "elm-5" })
+        assertEquals(BusFamily.KWP2000, s.activeBus)
         s.close()
     }
 }

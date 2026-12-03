@@ -11,6 +11,9 @@ class TerminalTest {
 
     private val terminal = Terminal()
 
+    /** A fresh terminal, for tests that assert on history. */
+    private fun freshTerminal() = Terminal()
+
     @Test
     fun `allows read-only adapter commands`() {
         assertNull(terminal.review("ATRV").refusal)
@@ -41,6 +44,32 @@ class TerminalTest {
         }
     }
 
+    // Section 4.6: the session-control and vendor commands that can persist.
+    @Test
+    fun `refuses a programming session and stops on a routine`() {
+        listOf("1002", "32 01", "3201").forEach {
+            assertNotNull("$it must be refused", terminal.review(it).refusal)
+        }
+        listOf("1001", "1003").forEach {
+            assertNull("$it may be typed", terminal.review(it).refusal)
+        }
+    }
+
+    @Test
+    fun `refuses buffer dumps and baud changes`() {
+        listOf("ATBD", "ATBD96", "STPBR500", "STPBRR").forEach {
+            assertNotNull("$it must be refused", terminal.review(it).refusal)
+        }
+    }
+
+    @Test
+    fun `allows no adapter command that changes the bus or the car`() {
+        // Every entry that used to sit in the allow list only for symmetry.
+        listOf("ATIB10", "ATWM", "ATKW0", "ATSW00", "VTIMSP", "VTIIAP", "VTISOSI", "VTP291").forEach {
+            assertNotNull("$it must be refused", terminal.review(it).refusal)
+        }
+    }
+
     @Test
     fun `refuses unknown commands and junk`() {
         assertNotNull(terminal.review("HELLO").refusal)
@@ -58,12 +87,13 @@ class TerminalTest {
 
     @Test
     fun `history only records accepted commands`() {
-        terminal.review("ATRV")
-        terminal.review("ATZ")
-        terminal.review("0100")
-        assertEquals(listOf("ATRV", "0100"), terminal.historySnapshot())
-        terminal.clearHistory()
-        assertTrue(terminal.historySnapshot().isEmpty())
+        val isolated = freshTerminal()
+        isolated.review("ATRV")
+        isolated.review("ATZ")
+        isolated.review("0100")
+        assertEquals(listOf("ATRV", "0100"), isolated.historySnapshot())
+        isolated.clearHistory()
+        assertTrue(isolated.historySnapshot().isEmpty())
     }
 
     @Test

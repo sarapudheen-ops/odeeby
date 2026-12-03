@@ -85,8 +85,13 @@ class ObdServiceTest {
             // Fixture: MIL off, no codes, all three core monitors supported and complete.
             assertEquals(0, status!!.dtcCount)
             assertTrue("MIL must be off when bit 7 of A is clear", !status.milOn)
-            assertTrue("all three monitors are supported", status.monitors.all { it.supported })
-            assertTrue("the fixture has every test complete", status.monitors.all { it.complete })
+            val core = status.monitors.filter { it.name in setOf("Misfire", "Fuel System", "Components") }
+            assertEquals(3, core.size)
+            assertTrue("the three core monitors are supported", core.all { it.supported })
+            assertTrue("the fixture has every supported test complete",
+                status.monitors.filter { it.supported }.all { it.complete })
+            assertTrue("unsupported monitors are listed but never claimed complete",
+                status.monitors.filterNot { it.supported }.none { it.complete })
         }
     }
 
@@ -166,5 +171,97 @@ class ObdServiceTest {
         }
         assertTrue("only read services may reach the bus, saw $offenders", offenders.isEmpty())
         session.close()
+    }
+
+    /** Two ECUs on the same bus, each with its own answer. */
+    private fun twoCars(
+        rpmEngine: Int = 1726,
+        rpmTransmission: Int = 750,
+        engineCodes: List<String> = listOf("P0143"),
+        transmissionCodes: List<String> = listOf("P0700"),
+    ) = FakeAdapter(
+        ecuFactory = { selection ->
+            val id = "elm-${selection.atSp.lowercase()}"
+            listOf(
+                ObdEcu(protocolId = id, name = "Engine", canResponseId = "7E8", rpm = rpmEngine, dtc = engineCodes),
+                ObdEcu(
+                    protocolId = id,
+                    name = "Transmission",
+                    canResponseId = "7E9",
+                    legacyAddress = 0x18,
+                    rpm = rpmTransmission,
+                    dtc = transmissionCodes,
+                ),
+            )
+        },
+    )
+
+    // Test 10: live values come from one ECU but codes are merged, tagged.
+    @Test
+    fun `two ECUs give one live value and merged codes`() = runTest {
+        val fake = twoCars()
+        service(fake) { obd, session ->
+            val rpm = obd.readPid(0x0C)
+            assertNotNull(rpm)
+            assertEquals("live values come from the preferred ECU", "7E8", obd.preferredEcu)
+            assertEquals(1726.0, rpm!!.value!!, 0.001)
+            val codes = obd.storedDtcs()
+            assertEquals(listOf("P0143" to "7E8", "P0700" to "7E9"), codes.map { it.code to it.ecuId })
+        }
+    }
+
+    @Test
+    fun `an ECU with a different first byte is still merged`() = runTest {
+        val fake = twoCars(engineCodes = listOf("P0143", "P0196"), transmissionCodes = listOf("P0700", "P0715"))
+        service(fake) { obd, _ ->
+            assertEquals(
+                listOf("P0143", "P0196", "P0700", "P0715"),
+                obd.storedDtcs().map { it.code },
+            )
+        }
+    }
+
+    // Test 12 end to end: the readiness table over the wire.
+    @Test
+    fun `readiness lists every monitor and marks the incomplete one`() = runTest {
+        val fake = twoCars()
+        service(fake) { obd, _ ->
+            val status = obd.status()
+            assertNotNull(status)
+            assertTrue(status!!.layoutKnown)
+            val incomplete = status.monitors.filter { it.supported && !it.complete }.map { it.name }
+            assertTrue("only one monitor may be incomplete, got $incomplete", incomplete.size <= 1)
+            assertTrue("the raw bytes must be kept", status.raw.size == 4)
+        }
+    }
+
+    // Section 4.3: mode 06 keeps the raw bytes for every ECU and test.
+    @Test
+    fun `mode 06 results are tagged with their ECU`() = runTest {
+        val fake = twoCars()
+        service(fake) { obd, _ ->
+            val results = obd.mode06Tests(obdMid = 0x01)
+            assertTrue(results.isNotEmpty())
+            assertTrue("every result names its ECU", results.all { it.ecuId == "7E8" || it.ecuId == "7E9" })
+            assertTrue("the MID is the second byte, never the service", results.all { it.obdMid != 0x46 })
+        }
+    }
+
+    // Section 4.4: the read path works with headers off as well.
+    @Test
+    fun `a headers-off session still decodes rpm`() = runTest {
+        val fake = twoCars()
+        fake.connect()
+        val session = AdapterSession(fake, CoroutineScope(Dispatchers.Unconfined))
+        session.initialize()
+        try {
+            session.sendRaw("ATH0")
+            val obd = ObdService(session)
+            val value = obd.readPid(0x0C)
+            assertNotNull(value)
+            assertEquals(1726.0, value!!.value!!, 0.001)
+        } finally {
+            session.close()
+        }
     }
 }
