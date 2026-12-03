@@ -56,6 +56,7 @@ class AdapterSession(
     private val scope: CoroutineScope,
     val rawLog: RawLog = RawLog(),
 ) {
+
     private val queue = CommandQueue(link, scope, rawLog)
     private val _capabilities = MutableStateFlow<CapabilityReport?>(null)
     val capabilities: StateFlow<CapabilityReport?> = _capabilities.asStateFlow()
@@ -66,6 +67,23 @@ class AdapterSession(
     private var header: String? = null
     private var receiveFilter: String? = null
     private var flowControl: FlowControl? = null
+
+    /**
+     * The bus the adapter is actually talking on, established once per
+     * connection by [detectBus] and read by every diagnostic request.
+     *
+     * Header policy: ATH1 stays on for the whole session. ECU ids are needed
+     * to merge multi-ECU answers, and ISO-TP reassembly needs the frames
+     * grouped per ECU, so turning headers off for reads would cost more than
+     * it saves. The assembler handles every shape either way.
+     */
+    private val _activeBus = MutableStateFlow(BusFamily.UNKNOWN)
+    val activeBus: BusFamily get() = _activeBus.value
+
+    /** How the bus was established, for the self-test report. */
+    @Volatile
+    var busDetectionSource: String? = null
+        private set
 
     data class FlowControl(val header: String, val data: String, val mode: String?)
 
@@ -110,6 +128,8 @@ class AdapterSession(
         val dP = queue.sendTolerant("ATDP")
         val dpn = queue.sendTolerant("ATDPN")
 
+        val detected = detectBus()
+        notes.addAll(detected)
         val (supportedSt, _) = probeStCommands()
         val (supportedVt, unsupportedVt) = probeVtCommands()
         val longProbe = probeLongRequests()
@@ -169,16 +189,81 @@ class AdapterSession(
         return supported to unsupported
     }
 
+    /**
+     * Asks the adapter, not the car, whether it accepts long messages.
+     *
+     * The previous version sent 48- and 1023-byte UDS ReadDataByIdentifier
+     * requests to the vehicle. That is a diagnostic request the car has to
+     * process, and a padded request can be rejected or answered noisily by a
+     * real ECU. ATAL is an adapter setting and STPBRR a read-only report, so
+     * neither puts anything on the bus. Anything left unproven is "unknown".
+     */
     private suspend fun probeLongRequests(): Pair<Boolean?, Int?> {
-        // 48 bytes is the documented safe long request. Some units accept
-        // 1023. We probe with an inert read-only payload and adapt.
-        val probe48 = "22F190".padEnd(96, '0')
-        val r48 = queue.sendTolerant(probe48)
-        if (r48.unsupported) return false to null
-        if (r48.timedOut) return null to null
-        val probe512 = "22F190".padEnd(2046, '0')
-        val r512 = queue.sendTolerant(probe512)
-        return true to if (r512.unsupported || r512.timedOut) 48 else 1023
+        val atal = queue.sendTolerant("ATAL")
+        if (atal.unsupported) return false to null
+        if (atal.timedOut) return null to null
+        // STN units also report their UART buffer; absence is not a failure.
+        val buffer = queue.sendTolerant("STBRR")
+        val bytes = buffer.firstLine.filter { it.isDigit() }.toIntOrNull()
+        return true to bytes
+    }
+
+    /**
+     * Establishes which bus the adapter is on.
+     *
+     * When a protocol was selected explicitly its [Protocol.bus] is the answer.
+     * Under automatic search the adapter only knows after a successful
+     * request, so one short read of the supported-PID bitmap is sent and the
+     * reported protocol number (ATDPN, e.g. "A6") is mapped. If nothing
+     * answers, the bus stays UNKNOWN and the assembler decides per line.
+     */
+    suspend fun detectBus(): List<String> {
+        val notes = mutableListOf<String>()
+        val selected = _protocol.value
+        if (selected != null && selected.bus != BusFamily.UNKNOWN) {
+            _activeBus.value = selected.bus
+            busDetectionSource = "selected protocol ${selected.id}"
+            return notes
+        }
+        val probe = queue.sendTolerant("0100", AdapterCommand.LONG_TIMEOUT_MS)
+        if (probe.timedOut) {
+            notes.add("Bus detection: no answer to 0100; treating the bus as unknown")
+            busDetectionSource = "unanswered"
+            return notes
+        }
+        val dpn = queue.sendTolerant("ATDPN")
+        val answer = dpn.firstLine.trim()
+        val family = busFamilyOfDpn(answer)
+        _activeBus.value = family
+        busDetectionSource = if (isNoProtocol(answer)) "no protocol reported" else "ATDPN=$answer"
+        if (family == BusFamily.UNKNOWN) {
+            notes.add("Bus detection: adapter reported '$answer'; treating the bus as unknown")
+        }
+        return notes
+    }
+
+    /** Re-reads ATDPN, for callers that changed the protocol outside [detectBus]. */
+    suspend fun refreshBus(): BusFamily {
+        val answer = queue.sendTolerant("ATDPN").firstLine.trim()
+        val family = busFamilyOfDpn(answer)
+        if (family != BusFamily.UNKNOWN) {
+            _activeBus.value = family
+            busDetectionSource = "ATDPN=$answer"
+        }
+        return _activeBus.value
+    }
+
+    /**
+     * Puts the adapter's own command timeout back to the default. A legacy
+     * mode 09 read raises it per request; this keeps the next request quick.
+     */
+    suspend fun restoreDefaultTimeout() {
+        queue.sendTolerant("ATST32")
+    }
+
+    /** Raises the adapter's own timeout for one slow legacy read. */
+    suspend fun raiseTimeout(units: String = "ATST64") {
+        queue.sendTolerant(units)
     }
 
     /** Selects a protocol and records the choice. Read-only. */
@@ -186,6 +271,10 @@ class AdapterSession(
         val result = queue.send(Protocols.selectCommand(protocol))
         if (!result.unsupported && !result.timedOut) {
             _protocol.value = protocol
+            if (protocol.bus != BusFamily.UNKNOWN) {
+                _activeBus.value = protocol.bus
+                busDetectionSource = "selected protocol ${protocol.id}"
+            }
         }
         return result
     }

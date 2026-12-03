@@ -1,19 +1,32 @@
 package com.odeeby.core.obd
 
 /**
- * Read-only OBD-II (SAE J1979) interrogation built on top of a live
- * [AdapterSession].
+ * Read-only OBD-II (SAE J1979) interrogation built on a live [AdapterSession].
  *
- * Every method here is a *read*. Clearing codes is a write and lives in M6
- * behind [SafetyGate]; this class has no code path that can change the car.
+ * Every method here is a *read*. Clearing codes is a write and lives behind
+ * [SafetyGate]; this class has no code path that can change the car.
  *
- * Responses are parsed from what the adapter actually printed, including the
- * multi-line CAN form where each line is one frame. Unknown PIDs and unknown
- * DTCs are surfaced raw rather than guessed.
+ * Responses are assembled by [ResponseAssembler] from what the adapter
+ * actually prints — CAN frames with ISO-TP framing, STN segments, or legacy
+ * frames with a check byte — and decoded by [ObdDecode]. The message shapes
+ * that differ between CAN and the legacy protocols are selected with the
+ * session's active [BusFamily], never guessed.
+ *
+ * Multi-ECU buses: live values come from one ECU chosen consistently
+ * ([preferredEcu], 7E8 by default), while codes, readiness and mode 06 results
+ * are merged across every answering ECU with the ECU id attached.
  */
-class ObdService(private val session: AdapterSession) {
+class ObdService(
+    private val session: AdapterSession,
+    /**
+     * The ECU live values are read from: 7E8 when it answers, otherwise the
+     * first to answer. Fixed for the session so the dashboard cannot flicker
+     * between modules. Codes, readiness and mode 06 are always merged.
+     */
+    val preferredEcu: String? = DEFAULT_ECU,
+) {
 
-    data class Dtc(val code: String) {
+    data class Dtc(val code: String, val ecuId: String? = null) {
         /** P = powertrain, C = chassis, B = body, U = network. */
         val system: Char get() = code.firstOrNull() ?: '?'
     }
@@ -24,6 +37,8 @@ class ObdService(private val session: AdapterSession) {
         val milOn: Boolean,
         val dtcCount: Int,
         val monitors: List<ReadinessMonitor>,
+        val layoutKnown: Boolean,
+        val ecuId: String?,
         val raw: ByteArray,
     ) {
         override fun equals(other: Any?): Boolean = this === other
@@ -39,35 +54,64 @@ class ObdService(private val session: AdapterSession) {
         val testValue: Int,
         val minLimit: Int,
         val maxLimit: Int,
-    )
+        val ecuId: String?,
+        val raw: ByteArray,
+    ) {
+        override fun equals(other: Any?): Boolean = this === other
+        override fun hashCode(): Int = System.identityHashCode(this)
+    }
 
     data class VehicleInfo(
         val vin: String?,
+        val vinEcuId: String?,
         val calibrationIds: List<String>,
         val calibrationVerificationNumbers: List<String>,
         val ecuName: String?,
+        val supportedInfoTypes: Set<Int>,
     )
 
-    /** Reads the advertised PID bitmaps for [mode] (0x01 live, 0x02 freeze frame). */
-    suspend fun supportedPids(mode: Int = 0x01): Set<Int> {
+    /** A decode that could not be trusted, surfaced instead of guessed at. */
+    data class Problem(val request: String, val reason: String)
+
+    /** The most recent problem, or null. Kept for the screen and the export. */
+    @Volatile
+    var lastProblem: Problem? = null
+        private set
+
+    private val bus: BusFamily get() = session.activeBus
+
+    private val canBus: Boolean get() = bus.framing == BusFraming.CAN
+
+    // ------------------------------------------------------------- PIDs ----
+
+    /** Reads the advertised live-data PID bitmaps. */
+    suspend fun supportedPids(): Set<Int> = supportedBitmapPages(mode = 0x01)
+
+    /**
+     * Walks the supported-PID bitmaps of a mode.
+     *
+     * Mode 02 is deliberately not offered here: PID 00 in mode 02 is the
+     * freeze-frame DTC, not a supported-PID bitmap, so asking for it would
+     * corrupt the answer.
+     */
+    private suspend fun supportedBitmapPages(mode: Int): Set<Int> {
+        require(mode == 0x01) { "only mode 01 advertises a supported-PID bitmap" }
         val supported = sortedSetOf<Int>()
         var base = 0x00
-        var mask = readPidBitmap(mode, base)
-        // The last bit of a bitmap announces a further page.
+        var mask = readBitmap(base)
         while (mask != null && mask and 1 != 0) {
             supported.addAll(ObdPids.supportedPids(base, mask))
             base += 0x20
-            mask = readPidBitmap(mode, base)
+            mask = readBitmap(base)
         }
         if (mask != null) supported.addAll(ObdPids.supportedPids(base, mask))
         return supported
     }
 
-    /** Reads the 32-bit supported-PID bitmap at [base], or null if unanswered. */
-    private suspend fun readPidBitmap(mode: Int, base: Int): Int? =
-        readPidPayload(mode, base)?.takeIf { it.size >= 4 }?.let { readInt(it, 0) }
+    private suspend fun readBitmap(base: Int): Int? =
+        readPidPayload(0x01, base)?.takeIf { it.size >= 4 }?.let { readInt(it, 0) }
 
-    /** Reads one live value. Null when the car does not answer this PID. */
+    /** Reads one live value from the preferred ECU. Null when it does not answer. */
     suspend fun readPid(pid: Int): PidValue? {
         val definition = ObdPids.mode01[pid] ?: return null
         val payload = readPidPayload(0x01, pid) ?: return null
@@ -79,47 +123,27 @@ class ObdService(private val session: AdapterSession) {
     suspend fun readPids(pids: List<Int>): List<PidValue> = pids.mapNotNull { readPid(it) }
 
     /**
-     * Mode 01 PID 01: MIL state, DTC count and readiness.
+     * Mode 01 PID 01: MIL, DTC count and readiness, merged across ECUs.
      *
-     * Only the three monitors whose bits are unambiguous across J1979
-     * revisions are named: misfire, fuel system and components. The supported
-     * bits are in B and the incomplete bits in C. Other monitors differ by
-     * standard revision, so their raw bytes are kept and not guessed at.
+     * The chosen ECU is the preferred one when it answers, otherwise the first
+     * to answer, so the dashboard does not flicker between modules.
      */
     suspend fun status(): StatusReport? {
-        val payload = readPidPayload(0x01, 0x01) ?: return null
-        if (payload.size < 4) return null
-        val a = payload[0].toInt() and 0xFF
-        val b = payload[1].toInt() and 0xFF
-        val c = payload[2].toInt() and 0xFF
-        // Common (compression-ignition) layouts put bits 0-2 in A; the
-        // spark-ignition layout puts them in B. A generic reader must not
-        // pretend to know which engine it is talking to, so it tries both.
-        // The low nibble of C says whether the whole test set is complete; the
-        // per-monitor "incomplete" bits live in D. Bit 0 of C clear means the
-        // ECU has finished its tests, not that one particular monitor has.
-        val testSetIncomplete = c and 0x0F != 0
-        val monitors = listOf(
-            readiness("Misfire", supportedOr(b, a, 0x01), incomplete = testSetIncomplete),
-            readiness("Fuel system", supportedOr(b, a, 0x02), incomplete = testSetIncomplete),
-            readiness("Components", supportedOr(b, a, 0x04), incomplete = testSetIncomplete),
-        )
+        val answers = request("0101").answersWithService(0x41)
+        val chosen = answers.firstOrNull { it.ecuId == preferredEcu } ?: answers.firstOrNull() ?: return null
+        val statusBytes = ObdDecode.stripEcho(chosen.payload, 2) ?: return null
+        val decoded = ObdDecode.readiness(statusBytes) ?: return null
         return StatusReport(
-            milOn = a and 0x80 != 0,
-            dtcCount = a and 0x7F,
-            monitors = monitors,
-            raw = payload.copyOfRange(0, 4),
+            milOn = decoded.milOn,
+            dtcCount = decoded.dtcCount,
+            monitors = decoded.monitors.map { ReadinessMonitor(it.name, it.supported, it.complete) },
+            layoutKnown = decoded.layoutKnown,
+            ecuId = chosen.ecuId,
+            raw = decoded.raw,
         )
     }
 
-    /** A monitor bit is supported when either candidate layout has it set. */
-    private fun supportedOr(primary: Int, fallback: Int, bit: Int): Boolean =
-        primary and bit != 0 || fallback and bit != 0
-
-    private fun readiness(name: String, supported: Boolean, incomplete: Boolean) =
-        ReadinessMonitor(name = name, supported = supported, complete = !incomplete)
-
-    /** Mode 03: stored emission codes. */
+    /** Mode 03: stored emission codes, merged across every answering ECU. */
     suspend fun storedDtcs(): List<Dtc> = readDtcMode(0x03)
 
     /** Mode 07: pending codes for the current drive cycle. */
@@ -127,6 +151,19 @@ class ObdService(private val session: AdapterSession) {
 
     /** Mode 0A: permanent codes. They clear themselves when the ECU is ready. */
     suspend fun permanentDtcs(): List<Dtc> = readDtcMode(0x0A)
+
+    private suspend fun readDtcMode(mode: Int): List<Dtc> {
+        val answers = request("%02X".format(mode)).answersWithService(mode + 0x40)
+        val codes = mutableListOf<Dtc>()
+        for (answer in answers) {
+            val decoded = ObdDecode.dtcs(answer.payload, answer.ecuId, canBus)
+            decoded.malformed?.let {
+                lastProblem = Problem("%02X".format(mode), "$it (ECU ${answer.ecuId ?: "?"})")
+            }
+            codes.addAll(decoded.codes.map { Dtc(it.code, it.ecuId) })
+        }
+        return codes.distinctBy { it.code to it.ecuId }
+    }
 
     /**
      * Mode 02: the freeze frame behind a code. [frame] 0 gives the frame that
@@ -140,8 +177,6 @@ class ObdService(private val session: AdapterSession) {
         val dtc = decodeDtcPair(header)
         val values = FREEZE_FRAME_PIDS.mapNotNull { pid ->
             val payload = readMode02Payload(frame, pid) ?: return@mapNotNull null
-            // Freeze-frame PIDs are the mode 01 PIDs; a PID that has no
-            // definition is still shown as raw bytes rather than dropped.
             val definition = ObdPids.mode01[pid]
             when {
                 definition == null -> PidValue(
@@ -159,134 +194,154 @@ class ObdService(private val session: AdapterSession) {
         return FreezeFrame(dtc, values)
     }
 
-    /** Mode 06: on-board monitoring test results for one OBD MID. */
+    /**
+     * Mode 06: on-board monitoring test results for one OBD MID, merged across
+     * ECUs. The record shape is `46 <OBDMID> <TID> <UAS> <value> <min> <max>`
+     * and one answer may hold several TIDs.
+     */
     suspend fun mode06Tests(obdMid: Int): List<Mode06Result> {
-        val result = session.sendRaw("06%02X".format(obdMid))
-        if (result.timedOut || result.unsupported) return emptyList()
-        val payload = payloadAfter(result.lines, 0x46, countBytes = 2)
-        if (payload.size < 8) return emptyList()
-        val tests = mutableListOf<Mode06Result>()
-        var offset = 2
-        // A test record is TID, UAS, three two-byte fields.
-        while (offset + 8 <= payload.size) {
-            tests.add(
+        val answers = request("06%02X".format(obdMid)).answersWithService(0x46)
+        return answers.flatMap { answer ->
+            ObdDecode.mode06(answer.payload, answer.ecuId).map {
                 Mode06Result(
-                    obdMid = payload[0].toInt() and 0xFF,
-                    tid = payload[offset].toInt() and 0xFF,
-                    unitAndScaleId = payload[offset + 1].toInt() and 0xFF,
-                    testValue = readShort(payload, offset + 2),
-                    minLimit = readShort(payload, offset + 4),
-                    maxLimit = readShort(payload, offset + 6),
-                ),
-            )
-            offset += 8
+                    obdMid = it.obdMid,
+                    tid = it.tid,
+                    unitAndScaleId = it.unitAndScaleId,
+                    testValue = it.testValue,
+                    minLimit = it.minLimit,
+                    maxLimit = it.maxLimit,
+                    ecuId = it.ecuId,
+                    raw = it.raw,
+                )
+            }
         }
-        return tests
     }
 
     /**
      * Mode 09: VIN, calibration IDs, CVNs and the ECU name.
      *
-     * A mode 09 answer is "49 PID <count> <data>". Adapters reassemble the
-     * multi-frame ISOTP transport for us, so one request per PID is enough; if
-     * an adapter only returns part of the VIN, [vin] is null rather than a
-     * half-string.
+     * PID 00 is read first so unsupported information types are never asked
+     * for. On a legacy bus the message-count PID is read before the data, and
+     * the multi-message answer gets a longer timeout.
      */
     suspend fun vehicleInfo(): VehicleInfo {
-        val vin = mode09Text(0x02)
-        val calId = mode09Text(0x04)
-        val cvn = mode09Bytes(0x06)?.let { Hex.encode(it) }
+        val supported = mode09SupportedTypes()
+        val timeout = if (canBus) DEFAULT_TIMEOUT_MS else LEGACY_TIMEOUT_MS
+        val vinChunks = if (0x02 in supported) mode09Chunks(0x02, timeout) else emptyList()
+        val vinAnswer = vinChunks.firstOrNull { it.ecuId != null && vinOf(listOf(it.chunk)) != null }
         return VehicleInfo(
-            vin = vin?.takeIf { it.length == 17 && it.all { c -> c.isLetterOrDigit() } },
-            calibrationIds = listOfNotNull(calId),
-            calibrationVerificationNumbers = listOfNotNull(cvn),
-            ecuName = mode09Text(0x0A),
+            vin = vinOf(vinChunks.map { it.chunk }),
+            vinEcuId = vinAnswer?.ecuId,
+            calibrationIds = if (0x04 in supported) {
+                ObdDecode.calibrationIds(mode09Chunks(0x04, timeout).map { it.chunk })
+            } else {
+                emptyList()
+            },
+            calibrationVerificationNumbers = if (0x06 in supported) {
+                ObdDecode.calibrationVerificationNumbers(mode09Chunks(0x06, timeout).map { it.chunk })
+            } else {
+                emptyList()
+            },
+            ecuName = if (0x0A in supported) {
+                ObdDecode.ecuName(mode09Chunks(0x0A, timeout).map { it.chunk })
+            } else {
+                null
+            },
+            supportedInfoTypes = supported,
         )
     }
 
-    private suspend fun mode09Text(pid: Int): String? {
-        val bytes = mode09Bytes(pid) ?: return null
-        val text = bytes.decodeToString().trim().trimEnd('\u0000')
-        return text.takeIf { it.isNotEmpty() && it.all { c -> c.code in 0x20..0x7E } }
+    private fun vinOf(chunks: List<ByteArray>) = ObdDecode.vin(chunks)
+
+    private data class Chunk(val ecuId: String?, val chunk: ByteArray)
+
+    private suspend fun mode09SupportedTypes(): Set<Int> {
+        val answer = request("0900").firstWithService(0x49) ?: return DEFAULT_INFO_TYPES
+        val item = ObdDecode.mode09Items(answer.payload, 0x00) ?: return DEFAULT_INFO_TYPES
+        if (item.size < 4) return DEFAULT_INFO_TYPES
+        val types = sortedSetOf<Int>()
+        for (bit in 0 until 32) {
+            if (readInt(item, 0) shr (31 - bit) and 1 == 1) types.add(bit + 1)
+        }
+        return types.ifEmpty { DEFAULT_INFO_TYPES }
     }
 
-    private suspend fun mode09Bytes(pid: Int): ByteArray? {
-        val result = session.sendRaw("09%02X".format(pid))
-        if (result.timedOut || result.unsupported) return null
-        val payload = payloadAfter(result.lines, 0x49, countBytes = 3)
-        if (payload.size <= 3) return null
-        return payload.copyOfRange(3, payload.size)
+    /**
+     * Collects the answers of one mode 09 information type.
+     *
+     * On CAN the adapter reassembles the whole multi-frame message, so one
+     * answer holds every item. On a legacy bus each message carries one item
+     * and arrives as its own answer; the count PID says how many to expect.
+     */
+    private suspend fun mode09Chunks(pid: Int, timeoutMs: Long): List<Chunk> {
+        if (!canBus) {
+            val expected = mode09MessageCount(pid, timeoutMs)
+            if (expected > 0) {
+                return readLegacyMode09(pid, expected, timeoutMs)
+            }
+        }
+        val answers = request("09%02X".format(pid), timeoutMs).answersWithService(0x49)
+        return answers.mapNotNull { answer ->
+            ObdDecode.mode09Items(answer.payload, pid)?.let { Chunk(answer.ecuId, it) }
+        }
     }
 
-    private suspend fun readDtcMode(mode: Int): List<Dtc> {
-        val result = session.sendRaw("%02X".format(mode))
-        if (result.timedOut || result.unsupported) return emptyList()
-        // Modes 03/07/0A answer with a count byte, then two bytes per code.
-        val payload = payloadAfter(result.lines, mode + 0x40, countBytes = 1)
-        if (payload.size < 4) return emptyList()
-        // Byte 0 is the answered service, byte 1 the count, then pairs.
-        val bodies = (2 until payload.size).map { payload[it].toInt() and 0xFF }
-        return decodeDtcPairs(bodies)
+    private suspend fun readLegacyMode09(pid: Int, expected: Int, timeoutMs: Long): List<Chunk> {
+        val answers = request("09%02X".format(pid), timeoutMs).answersWithService(0x49)
+        val chunks = mutableListOf<Chunk>()
+        for (answer in answers) {
+            val item = ObdDecode.mode09Items(answer.payload, pid) ?: continue
+            chunks.add(Chunk(answer.ecuId, item))
+            if (chunks.size >= expected) break
+        }
+        return chunks
+    }
+
+    private suspend fun mode09MessageCount(pid: Int, timeoutMs: Long): Int {
+        val countPid = ObdDecode.InfoType.values().firstOrNull { it.pid == pid }?.countPid ?: return 0
+        val answer = request("09%02X".format(countPid), timeoutMs).firstWithService(0x49) ?: return 0
+        val item = ObdDecode.mode09Items(answer.payload, countPid) ?: return 0
+        return item.firstOrNull()?.toInt()?.and(0xFF) ?: 0
+    }
+
+    // --------------------------------------------------------- plumbing ----
+
+    /** Sends one request and assembles the answer for the active bus. */
+    private suspend fun request(text: String, timeoutMs: Long = DEFAULT_TIMEOUT_MS): AssembledResponse {
+        val slow = timeoutMs > DEFAULT_TIMEOUT_MS
+        if (slow) session.raiseTimeout()
+        val result = session.sendRaw(text, timeoutMs)
+        if (slow) session.restoreDefaultTimeout()
+        if (result.unsupported) return AssembledResponse.EMPTY
+        return ResponseAssembler.assemble(result.lines, bus)
     }
 
     /** Sends one PID request and returns the data bytes after service and PID. */
     private suspend fun readPidPayload(mode: Int, pid: Int): ByteArray? {
-        val request = "%02X%02X".format(mode, pid and 0xFF)
-        val result = session.sendRaw(request)
-        if (result.timedOut || result.unsupported) return null
-        val payload = payloadAfter(result.lines, mode + 0x40, countBytes = 2)
-        if (payload.size <= 2) return null
-        return payload.copyOfRange(2, payload.size)
+        val answers = request("%02X%02X".format(mode, pid and 0xFF)).answersWithService(mode + 0x40)
+        val chosen = answers.firstOrNull { it.ecuId == preferredEcu } ?: answers.firstOrNull() ?: return null
+        return ObdDecode.stripEcho(chosen.payload, 2)
     }
 
     /** Sends "02 <frame> <pid>" and returns the data bytes after the echo. */
     private suspend fun readMode02Payload(frame: Int, pid: Int): ByteArray? {
-        val request = "02%02X%02X".format(frame and 0xFF, pid and 0xFF)
-        val result = session.sendRaw(request)
-        if (result.timedOut || result.unsupported) return null
-        val payload = payloadAfter(result.lines, 0x42, countBytes = 3)
-        if (payload.size <= 3) return null
-        return payload.copyOfRange(3, payload.size)
+        val answers = request("02%02X%02X".format(frame and 0xFF, pid and 0xFF)).answersWithService(0x42)
+        val chosen = answers.firstOrNull { it.ecuId == preferredEcu } ?: answers.firstOrNull() ?: return null
+        return ObdDecode.stripEcho(chosen.payload, 3)
     }
 
-    /**
-     * Extracts the first data frame that starts with [expectedService] and is
-     * longer than the echoed bytes.
-     *
-     * The adapter may print several ECUs; the first answering ECU wins, which
-     * is what a generic read should do. Multi-frame answers arrive here already
-     * reassembled by the adapter, so one line holds the whole message.
-     */
-    private fun payloadAfter(lines: List<String>, expectedService: Int, countBytes: Int): ByteArray {
-        val joined = lines.asSequence()
-            .mapNotNull { AdapterLine.payload(it) }
-            .firstOrNull { it.size > countBytes && (it[0].toInt() and 0xFF) == expectedService }
-        return joined ?: ByteArray(0)
-    }
+    private fun AssembledResponse.answersWithService(service: Int): List<EcuAnswer> =
+        answers.filter { it.payload.isNotEmpty() && (it.payload[0].toInt() and 0xFF) == service }
 
-    private fun decodeDtcPairs(bytes: List<Int>): List<Dtc> {
-        val codes = mutableListOf<Dtc>()
-        var index = 0
-        while (index + 1 < bytes.size) {
-            val a = bytes[index]
-            val b = bytes[index + 1]
-            if (a != 0 || b != 0) codes.add(Dtc(ObdPids.decodeDtc(a, b)))
-            index += 2
-        }
-        return codes
-    }
+    private fun AssembledResponse.firstWithService(service: Int): EcuAnswer? =
+        answersWithService(service).firstOrNull()
 
     private fun decodeDtcPair(bytes: ByteArray): Dtc? {
         if (bytes.size < 2) return null
-        val a = bytes[0].toInt() and 0xFF
-        val b = bytes[1].toInt() and 0xFF
-        if (a == 0 && b == 0) return null
-        return Dtc(ObdPids.decodeDtc(a, b))
-    }
-
-    private fun readShort(bytes: ByteArray, offset: Int): Int {
-        if (offset + 1 >= bytes.size) return 0
-        return ((bytes[offset].toInt() and 0xFF) shl 8) or (bytes[offset + 1].toInt() and 0xFF)
+        val high = bytes[0].toInt() and 0xFF
+        val low = bytes[1].toInt() and 0xFF
+        if (high == 0 && low == 0) return null
+        return Dtc(ObdPids.decodeDtc(high, low))
     }
 
     private fun readInt(bytes: ByteArray, offset: Int): Int {
@@ -298,8 +353,19 @@ class ObdService(private val session: AdapterSession) {
     }
 
     companion object {
+        /** The ECU live values are read from when it answers: the engine. */
+        const val DEFAULT_ECU = "7E8"
+
+        const val DEFAULT_TIMEOUT_MS = 2_000L
+
+        /** Legacy multi-message reads (mode 09) need longer than the default. */
+        const val LEGACY_TIMEOUT_MS = 5_000L
+
         /** Pair-PID numbers worth probing in a freeze frame. */
         private val FREEZE_FRAME_PIDS =
             listOf(0x02, 0x03, 0x04, 0x05, 0x0B, 0x0C, 0x0D, 0x0F, 0x10, 0x11, 0x1F, 0x21)
+
+        /** Mode 09 information types assumed when PID 00 cannot be read. */
+        private val DEFAULT_INFO_TYPES = setOf(0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x09, 0x0A)
     }
 }
