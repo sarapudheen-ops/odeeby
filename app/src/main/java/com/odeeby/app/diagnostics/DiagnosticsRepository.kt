@@ -23,9 +23,9 @@ class DiagnosticsRepository(
         val values: Map<Int, PidValue> = emptyMap(),
         val supported: Set<Int> = emptySet(),
         val vin: String? = null,
-        val storedCodes: List<String> = emptyList(),
-        val pendingCodes: List<String> = emptyList(),
-        val permanentCodes: List<String> = emptyList(),
+        val storedCodes: List<CodeEntry> = emptyList(),
+        val pendingCodes: List<CodeEntry> = emptyList(),
+        val permanentCodes: List<CodeEntry> = emptyList(),
         val milOn: Boolean? = null,
         val dtcCount: Int? = null,
         /** Every readiness monitor the ECU reports, supported or not. */
@@ -39,11 +39,22 @@ class DiagnosticsRepository(
         val lastReadAtMs: Long? = null,
         val reading: Boolean = false,
         val problem: String? = null,
+        /** The last decode the read path refused to trust, or null. */
+        val lastReadProblem: String? = null,
         val report: SelfTestReport? = null,
     )
 
     /** One readiness monitor, exactly as the ECU reported it. */
     data class MonitorState(val name: String, val supported: Boolean, val complete: Boolean)
+
+    /**
+     * One trouble code with the module that reported it. Two ECUs can store the
+     * same code, and the ECU is what tells the mechanic where to look.
+     */
+    data class CodeEntry(val code: String, val ecuId: String?) {
+        /** "P0301 · ECU 7E8", or just the code when the ECU is unknown. */
+        val label: String get() = if (ecuId == null) code else "$code · ECU $ecuId"
+    }
 
     private val _snapshot = MutableStateFlow(Snapshot())
     val snapshot: StateFlow<Snapshot> = _snapshot.asStateFlow()
@@ -59,9 +70,10 @@ class DiagnosticsRepository(
             val supported = guarded { service.supportedPids() } ?: emptySet()
             val status = guarded { service.status() }
             val info = guarded { service.vehicleInfo() }
-            val stored = guarded { service.storedDtcs().map { it.code } } ?: emptyList()
-            val pending = guarded { service.pendingDtcs().map { it.code } } ?: emptyList()
-            val permanent = guarded { service.permanentDtcs().map { it.code } } ?: emptyList()
+            val stored = guarded { service.storedDtcs().map { CodeEntry(it.code, it.ecuId) } } ?: emptyList()
+            val pending = guarded { service.pendingDtcs().map { CodeEntry(it.code, it.ecuId) } } ?: emptyList()
+            val permanent = guarded { service.permanentDtcs().map { CodeEntry(it.code, it.ecuId) } } ?: emptyList()
+            val readProblem = service.lastProblem?.let { "${it.request}: ${it.reason}" }
             _snapshot.value = _snapshot.value.copy(
                 supported = supported,
                 vin = info?.vin,
@@ -78,6 +90,7 @@ class DiagnosticsRepository(
                 lastReadAtMs = System.currentTimeMillis(),
                 reading = false,
                 problem = null,
+                lastReadProblem = readProblem,
             )
         } catch (e: Exception) {
             _snapshot.value = _snapshot.value.copy(
@@ -99,6 +112,7 @@ class DiagnosticsRepository(
             values = _snapshot.value.values + read,
             lastReadAtMs = System.currentTimeMillis(),
             problem = null,
+            lastReadProblem = service.lastProblem?.let { "${it.request}: ${it.reason}" },
         )
     }
 
