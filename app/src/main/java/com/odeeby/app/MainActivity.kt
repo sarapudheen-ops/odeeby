@@ -97,76 +97,94 @@ private fun OdeebyApp(viewModel: AdapterViewModel = viewModel()) {
             )
         },
     ) { padding ->
-        val modifier = Modifier.padding(padding)
-        when (screen) {
-            Screen.ADAPTER -> AdapterScreen(
-                state = ui.adapter,
-                list = AdapterList(
-                    candidates = ui.candidates,
-                    scanning = ui.scanning,
-                    problem = ui.problem,
-                    bluetoothReady = ui.bluetoothReady,
-                ),
-                busy = ui.busy,
-                actions = AdapterActions(
-                    onRefresh = viewModel::refresh,
-                    onScan = viewModel::scan,
-                    onConnect = viewModel::connect,
-                    onDisconnect = viewModel::disconnect,
-                    onSelfTest = {
-                        screen = Screen.SELF_TEST
-                        viewModel.runSelfTest()
-                    },
-                    onTerminal = { screen = Screen.TERMINAL },
-                    onVehicle = {
-                        screen = Screen.VEHICLE
-                        viewModel.readVehicle()
-                    },
-                ),
-                modifier = modifier,
-            )
-            Screen.VEHICLE -> {
-                val snapshot by viewModel.diagnostics.collectAsStateWithLifecycle()
-                val live = ui.adapter.link == LinkState.CONNECTED
-                // Refresh the fast values every two seconds while the screen is
-                // actually in front of the mechanic.
-                LaunchedEffect(screen, live) {
-                    while (live) {
-                        delay(2_000)
-                        viewModel.pollLive()
-                    }
+        ScreenBody(screen = screen, viewModel = viewModel, modifier = Modifier.padding(padding)) {
+            screen = it
+        }
+    }
+}
+
+/**
+ * Draws the current screen.
+ *
+ * Split out of [OdeebyApp] so the navigation shell stays short; each screen
+ * owns its own layout and this function only routes.
+ */
+@Composable
+private fun ScreenBody(
+    screen: Screen,
+    viewModel: AdapterViewModel,
+    modifier: Modifier,
+    onNavigate: (Screen) -> Unit,
+) {
+    val ui by viewModel.ui.collectAsStateWithLifecycle()
+    when (screen) {
+        Screen.ADAPTER -> AdapterScreen(
+            state = ui.adapter,
+            list = AdapterList(
+                candidates = ui.candidates,
+                scanning = ui.scanning,
+                problem = ui.problem,
+                bluetoothReady = ui.bluetoothReady,
+            ),
+            busy = ui.busy,
+            actions = AdapterActions(
+                onRefresh = viewModel::refresh,
+                onScan = viewModel::scan,
+                onConnect = viewModel::connect,
+                onDisconnect = viewModel::disconnect,
+                onSelfTest = {
+                    onNavigate(Screen.SELF_TEST)
+                    viewModel.runSelfTest()
+                },
+                onTerminal = { onNavigate(Screen.TERMINAL) },
+                onVehicle = {
+                    onNavigate(Screen.VEHICLE)
+                    viewModel.readVehicle()
+                },
+            ),
+            modifier = modifier,
+        )
+        Screen.VEHICLE -> {
+            val snapshot by viewModel.diagnostics.collectAsStateWithLifecycle()
+            val live = ui.adapter.link == LinkState.CONNECTED
+            // Refresh the fast values every two seconds while the screen is
+            // actually in front of the mechanic.
+            LaunchedEffect(screen, live) {
+                while (live) {
+                    delay(2_000)
+                    viewModel.pollLive()
                 }
-                VehicleScreen(
-                    snapshot = snapshot,
-                    connected = live,
-                    actions = VehicleActions(
-                        onRefresh = viewModel::readVehicle,
-                        onBack = { screen = Screen.ADAPTER },
-                    ),
-                    modifier = modifier,
-                )
             }
-            Screen.TERMINAL -> {
-                val lines by viewModel.terminal.collectAsStateWithLifecycle()
-                TerminalScreen(
-                    lines = lines,
-                    connected = ui.adapter.link == LinkState.CONNECTED,
-                    actions = TerminalActions(
-                        onSend = viewModel::sendTerminalLine,
-                        onClear = viewModel::clearTerminal,
-                    ),
-                    modifier = modifier,
-                )
-            }
-            Screen.SELF_TEST -> SelfTestScreen(
-                report = ui.report,
-                running = ui.selfTestRunning,
-                progress = ui.selfTestProgress,
-                onRun = viewModel::runSelfTest,
-                onBack = { screen = Screen.ADAPTER },
+            VehicleScreen(
+                snapshot = snapshot,
+                connected = live,
+                actions = VehicleActions(
+                    onRefresh = viewModel::readVehicle,
+                    onBack = { onNavigate(Screen.ADAPTER) },
+                ),
                 modifier = modifier,
             )
         }
+        Screen.TERMINAL -> {
+            val lines by viewModel.terminal.collectAsStateWithLifecycle()
+            TerminalScreen(
+                lines = lines,
+                connected = ui.adapter.link == LinkState.CONNECTED,
+                actions = TerminalActions(
+                    onSend = viewModel::sendTerminalLine,
+                    onClear = viewModel::clearTerminal,
+                ),
+                modifier = modifier,
+            )
+        }
+        Screen.SELF_TEST -> SelfTestScreen(
+            report = ui.report,
+            running = ui.selfTestRunning,
+            progress = ui.selfTestProgress,
+            onRun = viewModel::runSelfTest,
+            onBack = { onNavigate(Screen.ADAPTER) },
+            modifier = modifier,
+        )
     }
 }
 

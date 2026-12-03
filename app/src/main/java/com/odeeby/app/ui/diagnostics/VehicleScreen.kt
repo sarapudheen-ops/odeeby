@@ -25,19 +25,6 @@ import com.odeeby.app.diagnostics.DiagnosticsRepository.Snapshot
 import com.odeeby.core.obd.ObdPids
 import com.odeeby.core.obd.PidValue
 
-/** Everything the vehicle screen can ask for. */
-data class VehicleActions(
-    val onRefresh: () -> Unit,
-    val onBack: () -> Unit,
-)
-
-/**
- * The first real diagnostic screen: what the car is, what it reports, and the
- * live values a mechanic looks at first.
- *
- * Read-only. Codes are shown exactly as the ECU reports them; nothing here can
- * clear them, and nothing is inferred from a missing answer.
- */
 @Composable
 fun VehicleScreen(
     snapshot: Snapshot,
@@ -51,77 +38,8 @@ fun VehicleScreen(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = actions.onBack) { Text("Back") }
-                TextButton(onClick = actions.onRefresh, enabled = connected && !snapshot.reading) {
-                    Text(if (snapshot.reading) "Reading…" else "Read again")
-                }
-            }
-            if (!connected) {
-                Text(
-                    "No adapter connected. Connect first on the adapter screen.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
-            snapshot.problem?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-            }
+            VehicleHeader(snapshot = snapshot, connected = connected, actions = actions)
         }
-
-        item {
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Vehicle", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        snapshot.vin?.let { "VIN $it" } ?: "VIN not reported",
-                        fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text(
-                        "${snapshot.supported.size} PIDs supported" +
-                            (snapshot.lastReadAtMs?.let { " · read at ${clockText(it)}" } ?: ""),
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            }
-        }
-
-        item {
-            val mil = snapshot.milOn
-            val container = if (mil == true) {
-                MaterialTheme.colorScheme.errorContainer
-            } else {
-                MaterialTheme.colorScheme.surfaceVariant
-            }
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = container),
-            ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        when (mil) {
-                            true -> "Check-engine light is ON"
-                            false -> "Check-engine light is off"
-                            null -> "Check-engine light state unknown"
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        "${snapshot.storedCodes.size} stored · ${snapshot.pendingCodes.size} pending · " +
-                            "${snapshot.permanentCodes.size} permanent",
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    if (snapshot.incompleteMonitors.isNotEmpty()) {
-                        Text(
-                            "Not ready: ${snapshot.incompleteMonitors.joinToString(", ")}",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                }
-            }
-        }
-
         if (snapshot.storedCodes.isNotEmpty()) {
             item { CodeSection("Stored codes", snapshot.storedCodes, MaterialTheme.colorScheme.error) }
         }
@@ -131,7 +49,6 @@ fun VehicleScreen(
         if (snapshot.permanentCodes.isNotEmpty()) {
             item { CodeSection("Permanent codes", snapshot.permanentCodes, MaterialTheme.colorScheme.onSurface) }
         }
-
         item {
             Text("Live values", style = MaterialTheme.typography.titleMedium)
             Text(
@@ -190,4 +107,87 @@ private fun clockText(epochMs: Long): String {
     val mm = (seconds % 3600 / 60).toString().padStart(2, '0')
     val ss = (seconds % 60).toString().padStart(2, '0')
     return "$hh:$mm:$ss"
+}
+
+@Composable
+private fun VehicleHeader(
+    snapshot: Snapshot,
+    connected: Boolean,
+    actions: VehicleActions,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = actions.onBack) { Text("Back") }
+            TextButton(onClick = actions.onRefresh, enabled = connected && !snapshot.reading) {
+                Text(if (snapshot.reading) "Reading…" else "Read again")
+            }
+        }
+        if (!connected) {
+            Text(
+                "No adapter connected. Connect first on the adapter screen.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+        snapshot.problem?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+        VehicleCard(snapshot)
+        StatusCard(snapshot)
+    }
+}
+
+@Composable
+private fun VehicleCard(snapshot: Snapshot) {
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Vehicle", style = MaterialTheme.typography.titleMedium)
+            Text(
+                snapshot.vin?.let { "VIN $it" } ?: "VIN not reported",
+                fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Text(
+                "${snapshot.supported.size} PIDs supported" +
+                    (snapshot.lastReadAtMs?.let { " · read at ${clockText(it)}" } ?: ""),
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+    }
+}
+
+@Composable
+private fun StatusCard(snapshot: Snapshot) {
+    val mil = snapshot.milOn
+    val container = if (mil == true) {
+        MaterialTheme.colorScheme.errorContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = container),
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                when (mil) {
+                    true -> "Check-engine light is ON"
+                    false -> "Check-engine light is off"
+                    null -> "Check-engine light state unknown"
+                },
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Text(
+                "${snapshot.storedCodes.size} stored · ${snapshot.pendingCodes.size} pending · " +
+                    "${snapshot.permanentCodes.size} permanent",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (snapshot.incompleteMonitors.isNotEmpty()) {
+                Text(
+                    "Not ready: ${snapshot.incompleteMonitors.joinToString(", ")}",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+    }
 }

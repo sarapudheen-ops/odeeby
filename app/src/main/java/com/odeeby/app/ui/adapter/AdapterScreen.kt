@@ -77,11 +77,7 @@ fun AdapterScreen(
                 state = state,
                 busy = busy,
                 bluetoothReady = bluetoothReady,
-                onDisconnect = actions.onDisconnect,
-                onRefresh = actions.onRefresh,
-                onScan = actions.onScan,
-                onTerminal = actions.onTerminal,
-                onVehicle = actions.onVehicle,
+                actions = actions,
             )
         }
         if (problem != null) {
@@ -135,11 +131,7 @@ private fun ConnectionCard(
     state: AdapterState,
     busy: Boolean,
     bluetoothReady: Boolean,
-    onDisconnect: () -> Unit,
-    onRefresh: () -> Unit,
-    onScan: () -> Unit,
-    onTerminal: () -> Unit,
-    onVehicle: () -> Unit,
+    actions: AdapterActions,
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -184,12 +176,12 @@ private fun ConnectionCard(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (state.link == LinkState.CONNECTED) {
-                    OutlinedButton(onClick = onDisconnect) { Text("Disconnect") }
-                    TextButton(onClick = onVehicle) { Text("Vehicle") }
-                    TextButton(onClick = onTerminal) { Text("Raw terminal") }
+                    OutlinedButton(onClick = actions.onDisconnect) { Text("Disconnect") }
+                    TextButton(onClick = actions.onVehicle) { Text("Vehicle") }
+                    TextButton(onClick = actions.onTerminal) { Text("Raw terminal") }
                 } else {
-                    Button(onClick = onRefresh, enabled = bluetoothReady && !busy) { Text("Refresh list") }
-                    OutlinedButton(onClick = onScan, enabled = bluetoothReady && !busy) { Text("Scan for BLE") }
+                    Button(onClick = actions.onRefresh, enabled = bluetoothReady && !busy) { Text("Refresh list") }
+                    OutlinedButton(onClick = actions.onScan, enabled = bluetoothReady && !busy) { Text("Scan for BLE") }
                 }
             }
         }

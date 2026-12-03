@@ -4,9 +4,6 @@ import android.app.Application
 import com.odeeby.app.adapter.AdapterConnectionManager
 import com.odeeby.app.diagnostics.DiagnosticsRepository
 import com.odeeby.core.obd.ObdService
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 
 /**
  * Odeeby application.
@@ -23,15 +20,13 @@ class OdeebyApp : Application() {
 
     val connections: AdapterConnectionManager by lazy { AdapterConnectionManager(this) }
 
-    private val diagnosticsScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
     /**
      * The last read of the car. It outlives a screen rotation so the values a
      * mechanic just read do not vanish, and it can only ever use the read-only
      * [ObdService].
      */
     val diagnostics: DiagnosticsRepository by lazy {
-        DiagnosticsRepository(diagnosticsScope) {
+        DiagnosticsRepository {
             connections.adapter.currentSession?.let { ObdService(it) }
         }
     }
