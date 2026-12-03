@@ -92,10 +92,13 @@ class ObdService(private val session: AdapterSession) {
         val a = payload[0].toInt() and 0xFF
         val b = payload[1].toInt() and 0xFF
         val c = payload[2].toInt() and 0xFF
+        // Common (compression-ignition) layouts put bits 0-2 in A; the
+        // spark-ignition layout puts them in B. A generic reader must not
+        // pretend to know which engine it is talking to, so it tries both.
         val monitors = listOf(
-            readiness("Misfire", supported = b and 0x01 != 0, incomplete = c and 0x01 != 0),
-            readiness("Fuel system", supported = b and 0x02 != 0, incomplete = c and 0x02 != 0),
-            readiness("Components", supported = b and 0x04 != 0, incomplete = c and 0x04 != 0),
+            readiness("Misfire", supportedOr(b, a, 0x01), incomplete = c and 0x01 != 0),
+            readiness("Fuel system", supportedOr(b, a, 0x02), incomplete = c and 0x02 != 0),
+            readiness("Components", supportedOr(b, a, 0x04), incomplete = c and 0x04 != 0),
         )
         return StatusReport(
             milOn = a and 0x80 != 0,
@@ -104,6 +107,10 @@ class ObdService(private val session: AdapterSession) {
             raw = payload.copyOfRange(0, 4),
         )
     }
+
+    /** A monitor bit is supported when either candidate layout has it set. */
+    private fun supportedOr(primary: Int, fallback: Int, bit: Int): Boolean =
+        primary and bit != 0 || fallback and bit != 0
 
     private fun readiness(name: String, supported: Boolean, incomplete: Boolean) =
         ReadinessMonitor(name = name, supported = supported, complete = !incomplete)

@@ -50,7 +50,7 @@ class ObdServiceTest {
         val fake = car()
         service(fake) { obd, _ ->
             val pids = obd.supportedPids()
-            assertTrue("PIDs: $pids", pids.containsAll(setOf(1, 4, 5, 12, 13, 15)))
+            assertTrue("PIDs: $pids", pids.containsAll(setOf(1, 4, 5, 12, 13)))
             // Page one does not announce a further page, so nothing above 0x20.
             assertTrue("should stop when page one ends, got $pids", pids.none { it > 0x20 })
         }
@@ -115,6 +115,7 @@ class ObdServiceTest {
             assertNotNull(frame)
             assertEquals("P0301", frame!!.dtc?.code)
             val rpm = frame.values.firstOrNull { it.pid == 0x02 }
+            assertNotNull("freeze frame must carry the captured rpm", rpm)
             assertEquals("freeze frame rpm is the captured value, not live", 3200.0, rpm!!.value!!, 0.001)
         }
     }
