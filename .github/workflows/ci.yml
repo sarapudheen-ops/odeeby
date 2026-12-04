@@ -61,7 +61,7 @@ jobs:
           {
             echo "CI assemble failed for ${GITHUB_SHA} (${GITHUB_RUN_ID})."
             echo '```'
-            grep -n -E "^e:|^w:|error:|Error:|Unresolved reference|Compilation error" assemble.log | head -n 120 || true
+            grep -n -E "^e:|^w:|error:|Error:|Unresolved reference|Compilation error|Could not resolve|Could not find|Configuration cache" assemble.log | head -n 120 || true
             echo '```'
           } > comment.md
           gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" -F body=@comment.md || true
