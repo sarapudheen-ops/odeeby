@@ -234,6 +234,71 @@ class ObdServiceTest {
         }
     }
 
+    // Phase 1 defect 2: lastProblem was set and never read, so a decode the
+    // read path refused to trust was invisible. A refused answer is reported,
+    // survives an unrelated read, and only a clean answer to that same request
+    // clears it.
+    @Test
+    fun `a refused codes answer is reported and a clean read clears it`() = runTest {
+        // One shared ECU: the fake rebuilds its bus on every protocol change,
+        // so the factory must hand back the same object the test flips.
+        val ecu = FlickeringCodesEcu()
+        val fake = FakeAdapter(ecuFactory = { listOf(ecu) })
+        service(fake) { obd, _ ->
+            assertTrue("the malformed answer yields no codes", obd.storedDtcs().isEmpty())
+            val problem = obd.lastProblem
+            assertNotNull("the refusal must be visible", problem)
+            assertEquals("03", problem!!.request)
+            assertTrue("the reason is stated, got ${problem.reason}", problem.reason.contains("count byte"))
+
+            // Reading another mode must not erase a problem it did not find.
+            obd.pendingDtcs()
+            obd.permanentDtcs()
+            assertEquals("an unrelated clean read keeps the problem", problem, obd.lastProblem)
+
+            // The car answering the same request properly is what clears it.
+            ecu.malformed = false
+            assertEquals(listOf("P0301"), obd.storedDtcs().map { it.code })
+            assertNull("a clean read of the same request clears the problem", obd.lastProblem)
+        }
+    }
+
+    /**
+     * An engine ECU whose stored-codes answer is malformed while [malformed] is
+     * set: an even byte count on CAN means the count byte is missing, so the
+     * read path refuses to decode it rather than guessing.
+     */
+    private class FlickeringCodesEcu(
+        override val protocolId: String = "elm-0",
+    ) : SimulatedEcu {
+        var malformed: Boolean = true
+        private val real = ObdEcu(protocolId = protocolId)
+
+        override val name: String get() = real.name
+
+        override fun accepts(header: String?): Boolean = real.accepts(header)
+
+        override fun responseHeader(requestHeader: String?): String = real.responseHeader(requestHeader)
+
+        override fun handle(request: ByteArray, header: String?): ByteArray? =
+            if (malformed && request.firstOrNull()?.toInt()?.and(0xFF) == 0x03) {
+                com.odeeby.core.obd.Hex.decode("430102")
+            } else {
+                real.handle(request, header)
+            }
+    }
+
+    // Phase 3: the screen asks only for the mode 06 MIDs the car advertises.
+    @Test
+    fun `mode 06 advertised mids come from the 0600 bitmap`() = runTest {
+        val fake = car()
+        service(fake) { obd, _ ->
+            // The fixture advertises MID 0x01 only, so that is the only MID the
+            // screen will ask about.
+            assertEquals(setOf(0x01), obd.supportedMode06Mids())
+        }
+    }
+
     /** Two ECUs on the same bus, each with its own answer. */
     private fun twoCars(
         rpmEngine: Int = 1726,

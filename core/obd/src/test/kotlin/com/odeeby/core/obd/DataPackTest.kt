@@ -1,10 +1,17 @@
 package com.odeeby.core.obd
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -240,31 +247,99 @@ class SelfTestJsonTest {
 
     @Test
     fun `the report matches the checked-in schema`() {
-        val schema = Json.parseToJsonElement(SelfTestJsonTest::class.java.getResource("/self-test-report.schema.json")!!.readText())
-            .jsonObject
+        val schema = Json.parseToJsonElement(
+            SelfTestJsonTest::class.java.getResource("/self-test-report.schema.json")!!.readText(),
+        ).jsonObject
         val root = Json.parseToJsonElement(report().toJson()).jsonObject
 
-        // Required keys at the root.
-        val required = schema.getValue("required").jsonArray.map { it.jsonPrimitive.content }
+        // Root: every required key is present and nothing outside the schema.
+        val required = schema.stringList("required")
         assertTrue("missing root keys: ${required - root.keys}", root.keys.containsAll(required))
+        assertEquals(emptySet<String>(), root.keys - schema.properties().keys)
 
-        // additionalProperties: false at the root, allowed only by the schema.
-        val allowed = schema.getValue("properties").jsonObject.keys
-        assertEquals(emptySet<String>(), root.keys - allowed)
+        // The whole document, not just the root, then each rule on its own so a
+        // failure names the path that broke it.
+        val violations = mutableListOf<String>()
+        validate(schema, root, "$", violations)
+        assertEquals("the report must validate against the schema: $violations", emptyList<String>(), violations)
 
-        // Every capture object obeys the same two rules.
-        val captureSchema = schema.getValue("properties").jsonObject.getValue("captures").jsonObject
+        // Captures are the reason for schema 1.1: request, state and lines.
+        val captureSchema = schema.properties().getValue("captures").jsonObject
             .getValue("items").jsonObject
-        val captureAllowed = captureSchema.getValue("properties").jsonObject.keys
-        val captureRequired = captureSchema.getValue("required").jsonArray.map { it.jsonPrimitive.content }
-        for (capture in root.getValue("captures").jsonArray) {
+        val captures = root.getValue("captures").jsonArray
+        assertEquals(2, captures.size)
+        for (capture in captures) {
             val keys = capture.jsonObject.keys
-            assertTrue("capture is missing $captureRequired", keys.containsAll(captureRequired))
-            assertEquals(emptySet<String>(), keys - captureAllowed)
-            // state is a free-form map of adapter setting to value, all strings.
-            val stateSchema = captureSchema.getValue("properties").jsonObject.getValue("state").jsonObject
-            val stateValues = stateSchema.getValue("additionalProperties").jsonObject
-            assertEquals("string", stateValues.getValue("type").jsonPrimitive.content)
+            assertTrue("capture is missing ${captureSchema.stringList("required")}", keys.containsAll(captureSchema.stringList("required")))
+            assertEquals(emptySet<String>(), keys - captureSchema.properties().keys)
+        }
+
+        // 1.0 did not allow captures at all; the version the code writes is the
+        // one the schema documents.
+        assertEquals("1.1", root.getValue("schemaVersion").jsonPrimitive.content)
+        assertTrue(
+            "the schema pins the version the code writes",
+            schema.properties().getValue("schemaVersion").jsonObject.getValue("pattern").jsonPrimitive.content.contains("1\\.1"),
+        )
+
+        // additionalProperties: false is what makes an extra key an error, so
+        // prove the schema still says so at both levels that carry data.
+        assertFalse(schema.getValue("additionalProperties").jsonPrimitive.boolean)
+        assertFalse(captureSchema.getValue("additionalProperties").jsonPrimitive.boolean)
+    }
+
+    /** Required keys, allowed keys, shape and the closed-object rule, recursively. */
+    private fun validate(schema: JsonObject, value: JsonElement, path: String, errors: MutableList<String>) {
+        val types = schema["type"]?.let { element ->
+            if (element is JsonArray) element.map { it.jsonPrimitive.content } else listOf(element.jsonPrimitive.content)
+        }.orEmpty()
+        if (types.isNotEmpty()) {
+            val actual = when (value) {
+                is JsonObject -> "object"
+                is JsonArray -> "array"
+                is JsonNull -> "null"
+                is JsonPrimitive -> when {
+                    value.isString -> "string"
+                    value.content == "true" || value.content == "false" -> "boolean"
+                    else -> "integer"
+                }
+            }
+            if (actual !in types) {
+                errors.add("$path is $actual, schema wants $types")
+                return
+            }
+        }
+        when (value) {
+            is JsonObject -> {
+                val properties = schema.properties()
+                schema["required"]?.let { required ->
+                    required.jsonArray.map { it.jsonPrimitive.content }.forEach { key ->
+                        if (key !in value.keys) errors.add("$path.$key is required")
+                    }
+                }
+                val extra = schema["additionalProperties"]
+                if (extra != null && extra !is JsonObject && extra.jsonPrimitive.boolean.not()) {
+                    (value.keys - properties.keys).forEach { errors.add("$path.$it is not in the schema") }
+                }
+                for ((key, child) in value) {
+                    // A map with a free-form key space (the adapter state) is
+                    // validated against the shape its schema declares.
+                    val childSchema = properties[key] ?: extra?.takeIf { it is JsonObject }
+                    childSchema?.let { validate(it.jsonObject, child, "$path.$key", errors) }
+                }
+            }
+            is JsonArray -> {
+                val itemSchema = schema["items"]?.jsonObject
+                if (itemSchema != null) {
+                    value.forEachIndexed { index, child -> validate(itemSchema, child, "$path[$index]", errors) }
+                }
+            }
+            else -> Unit
         }
     }
+
+    private fun JsonObject.properties(): Map<String, JsonElement> = getValue("properties").jsonObject
+
+    private fun JsonObject.stringList(key: String): Set<String> =
+        getValue(key).jsonArray.map { it.jsonPrimitive.content }.toSet()
 }
