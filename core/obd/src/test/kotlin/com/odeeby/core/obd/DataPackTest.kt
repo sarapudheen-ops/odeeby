@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -288,54 +289,70 @@ class SelfTestJsonTest {
         assertFalse(captureSchema.getValue("additionalProperties").jsonPrimitive.boolean)
     }
 
-    /** Required keys, allowed keys, shape and the closed-object rule, recursively. */
+    /**
+     * Required keys, allowed keys, shape and the closed-object rule, recursively.
+     * Split into one small function per rule so a failure names the path.
+     */
     private fun validate(schema: JsonObject, value: JsonElement, path: String, errors: MutableList<String>) {
+        if (!typeMatches(schema, value, path, errors)) return
+        when (value) {
+            is JsonObject -> validateObject(schema, value, path, errors)
+            is JsonArray -> validateArray(schema, value, path, errors)
+            else -> Unit
+        }
+    }
+
+    /** False when the value's JSON type is not one the schema allows. */
+    private fun typeMatches(schema: JsonObject, value: JsonElement, path: String, errors: MutableList<String>): Boolean {
         val types = schema["type"]?.let { element ->
             if (element is JsonArray) element.map { it.jsonPrimitive.content } else listOf(element.jsonPrimitive.content)
         }.orEmpty()
-        if (types.isNotEmpty()) {
-            val actual = when (value) {
-                is JsonObject -> "object"
-                is JsonArray -> "array"
-                is JsonNull -> "null"
-                is JsonPrimitive -> when {
-                    value.isString -> "string"
-                    value.content == "true" || value.content == "false" -> "boolean"
-                    else -> "integer"
-                }
-            }
-            if (actual !in types) {
-                errors.add("$path is $actual, schema wants $types")
-                return
-            }
+        if (types.isEmpty()) return true
+        val actual = jsonTypeName(value)
+        if (actual in types) return true
+        errors.add("$path is $actual, schema wants $types")
+        return false
+    }
+
+    private fun jsonTypeName(value: JsonElement): String = when (value) {
+        is JsonObject -> "object"
+        is JsonArray -> "array"
+        is JsonNull -> "null"
+        is JsonPrimitive -> when {
+            value.isString -> "string"
+            value.booleanOrNull != null -> "boolean"
+            else -> "integer"
         }
-        when (value) {
-            is JsonObject -> {
-                val properties = schema.properties()
-                schema["required"]?.let { required ->
-                    required.jsonArray.map { it.jsonPrimitive.content }.forEach { key ->
-                        if (key !in value.keys) errors.add("$path.$key is required")
-                    }
-                }
-                val extra = schema["additionalProperties"]
-                if (extra != null && extra !is JsonObject && extra.jsonPrimitive.boolean.not()) {
-                    (value.keys - properties.keys).forEach { errors.add("$path.$it is not in the schema") }
-                }
-                for ((key, child) in value) {
-                    // A map with a free-form key space (the adapter state) is
-                    // validated against the shape its schema declares.
-                    val childSchema = properties[key] ?: extra?.takeIf { it is JsonObject }
-                    childSchema?.let { validate(it.jsonObject, child, "$path.$key", errors) }
-                }
-            }
-            is JsonArray -> {
-                val itemSchema = schema["items"]?.jsonObject
-                if (itemSchema != null) {
-                    value.forEachIndexed { index, child -> validate(itemSchema, child, "$path[$index]", errors) }
-                }
-            }
-            else -> Unit
+    }
+
+    /** A free-form map (the adapter state) is validated against its value schema. */
+    private fun validateObject(schema: JsonObject, value: JsonObject, path: String, errors: MutableList<String>) {
+        val properties = schema.properties()
+        schema["required"]?.jsonArray?.map { it.jsonPrimitive.content }?.forEach { key ->
+            if (key !in value.keys) errors.add("$path.$key is required")
         }
+        val extra = schema["additionalProperties"]
+        validateExtraKeys(properties, extra, value, path, errors)
+        for ((key, child) in value) {
+            val childSchema = properties[key] ?: extra?.takeIf { it is JsonObject }
+            childSchema?.let { validate(it.jsonObject, child, "$path.$key", errors) }
+        }
+    }
+
+    private fun validateExtraKeys(
+        properties: Map<String, JsonElement>,
+        extra: JsonElement?,
+        value: JsonObject,
+        path: String,
+        errors: MutableList<String>,
+    ) {
+        if (extra !is JsonPrimitive || extra.booleanOrNull != false) return
+        (value.keys - properties.keys).forEach { errors.add("$path.$it is not in the schema") }
+    }
+
+    private fun validateArray(schema: JsonObject, value: JsonArray, path: String, errors: MutableList<String>) {
+        val itemSchema = schema["items"]?.jsonObject ?: return
+        value.forEachIndexed { index, child -> validate(itemSchema, child, "$path[$index]", errors) }
     }
 
     private fun JsonObject.properties(): Map<String, JsonElement> = getValue("properties").jsonObject
