@@ -355,7 +355,9 @@ class SelfTestJsonTest {
         value.forEachIndexed { index, child -> validate(itemSchema, child, "$path[$index]", errors) }
     }
 
-    private fun JsonObject.properties(): Map<String, JsonElement> = getValue("properties").jsonObject
+    /** Empty for a free-form map such as `state`, which declares no properties. */
+    private fun JsonObject.properties(): Map<String, JsonElement> =
+        (this["properties"] as? JsonObject)?.entries.orEmpty().associate { it.key to it.value }
 
     private fun JsonObject.stringList(key: String): Set<String> =
         getValue(key).jsonArray.map { it.jsonPrimitive.content }.toSet()
