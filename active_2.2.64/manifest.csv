@@ -1,0 +1,17 @@
+file,size,sha256,note
+profiles_cat.json,411185,62f315c64d411ca93b15f0f827f446970756c9a6fb7d5bc85c2c9d165f72639f,active 2.2.64 catalog JSON (LZMA decompressed)
+profiles_db_0.bson,12251532,801a6dbca85e2a982754c1e6c6e309b88b0b73053da4cd8ad3816da454b0ab4b,active 2.2.64 decrypted BSON profile shard
+profiles_db_0.lzma,2264151,586af9e8d360542f5c19b3fe9114f55599141c275891b89d3c9a829f8faa0f3d,rebuilt 2.2.64 LZMA-alone shard; CRC32/length verified
+profiles_db_0.diff.dec,2326023,56afeaa9f892404851e43b86c2277f71d9737815775d0b4363dc1fcdbf876cb2,decrypted binary diff stream (12-byte header + patch commands)
+profiles_db_1.bson,12251468,fc9ce28e23437aa550442757fcf1b145d9a368bbc9530e16f85a8e50e39b94b4,active 2.2.64 decrypted BSON profile shard
+profiles_db_1.lzma,2257401,e24f326b5aafe1e2399636969b3112957d141520d921b0e07423cc32ca7ef6cf,rebuilt 2.2.64 LZMA-alone shard; CRC32/length verified
+profiles_db_1.diff.dec,2316901,a5cc8fbabd02cacb1d6d5c51df50b8cbb5f7e7a9dd3d8ae1115ecef28d9351c7,decrypted binary diff stream (12-byte header + patch commands)
+profiles_db_2.bson,12251466,8b91028f3424fdb00740b61cab75ef6fc31fea733597632b29137888e2df8b6d,active 2.2.64 decrypted BSON profile shard
+profiles_db_2.lzma,2238058,9b55bbe83c93bdaeb665c4342237d5ec5d794b0d4544aff5bdb7f6fd364be59f,rebuilt 2.2.64 LZMA-alone shard; CRC32/length verified
+profiles_db_2.diff.dec,2299053,9489fd719ae0ae879cc2335af749e5fd1d09b2b4ff10cfbc75206a211dafa23c,decrypted binary diff stream (12-byte header + patch commands)
+profiles_db_3.bson,12251523,9ae70c975d1e1fdca71fd1c3a5c95d57ae6aca5071bfb1043ee5fd5105729b87,active 2.2.64 decrypted BSON profile shard
+profiles_db_3.lzma,2245659,e619f48b812c2e66945913265981573e08b199a962478abf7233439e744a427c,rebuilt 2.2.64 LZMA-alone shard; CRC32/length verified
+profiles_db_3.diff.dec,2306111,45922ece7cf8ad9d8d055e2c61c7de97889b0b80e44f14c67a86bbe5501c4558,decrypted binary diff stream (12-byte header + patch commands)
+pack_manifest.json,795,bc9459e9a0b3d8ef97f8c977c0ca3d2cbfaf736111e390ee625cd10c77128861,original downloaded pack manifest (hashes of encrypted files)
+active.txt,79,e17379d6c4b5382b57bbaea832e0841a43e4b94a2c2c694e83c2e8a6da927337,app profile-pack state marker
+embedded_base.txt,72,54a21f11c5021089a370697eed5321d217bd201a42c3d3f6e8d5b714bcdf30a6,app profile-pack state marker
