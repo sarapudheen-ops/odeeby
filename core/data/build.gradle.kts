@@ -1,8 +1,23 @@
-// :core:data — Room user data, DataStore settings, import/export.
+// :core:data — Room user data, DataStore settings, import/export, vehicle catalog.
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.ksp)
+}
+
+// Robolectric normally downloads the Android SDK jar from Maven Central during the test run,
+// which fails on flaky networks. Resolving it through Gradle instead keeps the download inside
+// the build (with retries and caching) and hands the jar to Robolectric from disk.
+val robolectricSdkJars by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+
+val robolectricSdkDir = layout.buildDirectory.dir("robolectric-sdk")
+
+val copyRobolectricSdk = tasks.register<Copy>("copyRobolectricSdkJars") {
+    from(robolectricSdkJars)
+    into(robolectricSdkDir)
 }
 
 android {
@@ -41,6 +56,12 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.robolectric)
+    robolectricSdkJars("org.robolectric:android-all-instrumented:15-robolectric-12650502-i7")
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.espresso.core)
+}
+
+tasks.withType<Test>().configureEach {
+    dependsOn(copyRobolectricSdk)
+    systemProperty("robolectric.dependency.dir", robolectricSdkDir.get().asFile.absolutePath)
 }
