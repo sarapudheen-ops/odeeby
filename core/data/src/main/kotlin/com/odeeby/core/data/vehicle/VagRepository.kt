@@ -19,9 +19,7 @@ class VagRepository internal constructor(private val database: () -> SQLiteDatab
         val where = StringBuilder("WHERE 1 = 1")
         val trimmed = search.trim()
         if (trimmed.isNotEmpty()) {
-            where.append(" AND (CAST(id AS TEXT) LIKE ? OR EXISTS " +
-                "(SELECT 1 FROM vag_micro_items i JOIN vag_strings s ON s.offset = i.en_long_off " +
-                "WHERE i.container = vag_micro_containers.id AND s.text LIKE ?))")
+            where.append(CONTAINER_SEARCH)
             args += CatalogSql.prefix(trimmed)
             args += CatalogSql.like(trimmed)
         }
@@ -52,9 +50,7 @@ class VagRepository internal constructor(private val database: () -> SQLiteDatab
     } else {
         CatalogSql.scalarLong(
             database(),
-            "SELECT count(*) FROM vag_micro_containers WHERE (CAST(id AS TEXT) LIKE ? OR EXISTS " +
-                "(SELECT 1 FROM vag_micro_items i JOIN vag_strings s ON s.offset = i.en_long_off " +
-                "WHERE i.container = vag_micro_containers.id AND s.text LIKE ?))",
+            "SELECT count(*) FROM vag_micro_containers WHERE 1 = 1$CONTAINER_SEARCH",
             arrayOf(CatalogSql.prefix(search), CatalogSql.like(search)),
         ).toInt()
     }
@@ -278,6 +274,10 @@ class VagRepository internal constructor(private val database: () -> SQLiteDatab
     }.getOrDefault(emptyList())
 
     private companion object {
+        val CONTAINER_SEARCH: String = " AND (CAST(id AS TEXT) LIKE ? OR EXISTS " +
+            "(SELECT 1 FROM vag_micro_items i JOIN vag_strings s ON s.offset = i.en_long_off " +
+            "WHERE i.container = vag_micro_containers.id AND s.text LIKE ?))"
+
         @Suppress("MayBeConst")
         val ITEM_SELECT: String = "SELECT i.container AS container, i.seq AS seq, i.code_ref_raw AS code_ref_raw, " +
             "i.en_long_off AS en_long_off, i.ru_off AS ru_off, i.de_off AS de_off, " +
