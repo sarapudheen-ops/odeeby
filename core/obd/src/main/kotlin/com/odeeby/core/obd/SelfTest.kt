@@ -44,6 +44,8 @@ data class SelfTestReport(
     val rawLog: List<LogEntry>,
     /** Raw adapter lines for the standard reads, see [SelfTestReport.CAPTURE_REQUESTS]. */
     val captures: List<CaptureEntry> = emptyList(),
+    /** Debug-only: the last startup crash stored on this device, if any. */
+    val crashReport: String? = null,
 ) {
     /** JSON, hand-written so this module needs no serializer plugin. */
     fun toJson(): String = buildString {
@@ -63,7 +65,8 @@ data class SelfTestReport(
         captures.forEachIndexed { index, capture ->
             appendLine(captureJson(capture) + if (index == captures.lastIndex) "" else ",")
         }
-        appendLine("  ]")
+        appendLine("  ],")
+        appendLine("  \"crashReport\": " + jsonString(crashReport))
         append("}")
     }
 
@@ -136,6 +139,11 @@ data class SelfTestReport(
                 capture.state.forEach { (key, value) -> appendLine("    $key=$value") }
                 for (line in capture.lines) appendLine("  < $line")
             }
+        }
+        if (crashReport != null) {
+            appendLine()
+            appendLine("Last startup crash")
+            appendLine(crashReport)
         }
     }
 

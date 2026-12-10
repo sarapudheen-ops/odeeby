@@ -18,6 +18,15 @@ import com.odeeby.core.obd.ObdService
  */
 class OdeebyApp : Application() {
 
+    override fun onCreate() {
+        super.onCreate()
+        // Installed first so a crash anywhere during startup is recorded and the
+        // next launch can show it instead of a blank screen.
+        if (BuildConfig.DEBUG) {
+            CrashReporter.install(this)
+        }
+    }
+
     val connections: AdapterConnectionManager by lazy { AdapterConnectionManager(this) }
 
     /**

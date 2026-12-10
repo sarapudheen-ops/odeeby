@@ -140,6 +140,12 @@
         }
       }
     },
+    "crashReport": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "captures": {
       "type": "array",
       "items": {

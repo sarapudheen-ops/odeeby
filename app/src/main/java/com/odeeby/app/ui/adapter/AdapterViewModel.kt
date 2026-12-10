@@ -46,45 +46,57 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
     val ui: StateFlow<AdapterUiState> = _ui.asStateFlow()
 
     init {
-        viewModelScope.launch {
-            connections.adapter.state.collect { adapterState ->
-                _ui.value = _ui.value.copy(adapter = adapterState)
+        runCatching {
+            viewModelScope.launch {
+                connections.adapter.state.collect { adapterState ->
+                    _ui.value = _ui.value.copy(adapter = adapterState)
+                }
             }
-        }
-        viewModelScope.launch {
-            discovery.candidates.collect { list ->
-                _ui.value = _ui.value.copy(candidates = list)
+            viewModelScope.launch {
+                discovery.candidates.collect { list ->
+                    _ui.value = _ui.value.copy(candidates = list)
+                }
             }
-        }
-        viewModelScope.launch {
-            discovery.scanning.collect { waiting ->
-                _ui.value = _ui.value.copy(scanning = waiting)
+            viewModelScope.launch {
+                discovery.scanning.collect { waiting ->
+                    _ui.value = _ui.value.copy(scanning = waiting)
+                }
             }
-        }
-        viewModelScope.launch {
-            connections.busy.collect { working ->
-                _ui.value = _ui.value.copy(busy = working)
+            viewModelScope.launch {
+                connections.busy.collect { working ->
+                    _ui.value = _ui.value.copy(busy = working)
+                }
             }
+            refresh()
+        }.onFailure { e ->
+            _ui.value = _ui.value.copy(problem = e.message ?: "The app could not finish starting.")
         }
-        refresh()
     }
 
     fun refresh() {
-        val ready = discovery.bluetoothReady() && discovery.hasPermissions()
-        _ui.value = _ui.value.copy(bluetoothReady = ready)
-        if (discovery.hasPermissions()) {
-            discovery.refreshBonded()
+        runCatching {
+            val ready = discovery.bluetoothReady() && discovery.hasPermissions()
+            _ui.value = _ui.value.copy(bluetoothReady = ready)
+            if (discovery.hasPermissions()) {
+                discovery.refreshBonded()
+            }
+            _ui.value = _ui.value.copy(
+                candidates = discovery.candidates.value,
+                problem = discovery.problem.value,
+                bluetoothReady = ready,
+            )
+        }.onFailure { e ->
+            _ui.value = _ui.value.copy(problem = e.message ?: "Could not read Bluetooth state.")
         }
-        _ui.value = _ui.value.copy(
-            candidates = discovery.candidates.value,
-            problem = discovery.problem.value,
-            bluetoothReady = ready,
-        )
     }
 
     fun scan() {
-        discovery.startBleScan()
-        _ui.value = _ui.value.copy(scanning = discovery.scanning.value, problem = discovery.problem.value)
+        runCatching {
+            discovery.startBleScan()
+            _ui.value = _ui.value.copy(scanning = discovery.scanning.value, problem = discovery.problem.value)
+        }.onFailure { e ->
+            _ui.value = _ui.value.copy(problem = e.message ?: "Could not start scan.")
+        }
     }
 
     fun stopScan() = discovery.stopBleScan()
@@ -186,7 +198,16 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
     fun runSelfTest() {
         viewModelScope.launch {
             _ui.value = _ui.value.copy(selfTestRunning = true, selfTestProgress = 0 to 0)
-            val report = connections.runSelfTest { done, total, _ -> selfTestProgress(done, total) }
+            val report = runCatching {
+                connections.runSelfTest { done, total, _ -> selfTestProgress(done, total) }
+                    ?.copy(
+                        crashReport = if (com.odeeby.app.BuildConfig.DEBUG) {
+                            com.odeeby.app.CrashReporter.lastCrash(getApplication())
+                        } else {
+                            null
+                        },
+                    )
+            }.getOrNull()
             _ui.value = _ui.value.copy(
                 selfTestRunning = false,
                 report = report ?: _ui.value.report,
