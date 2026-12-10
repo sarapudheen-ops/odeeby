@@ -3,6 +3,7 @@ package com.odeeby.core.data.vehicle
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import java.io.File
+import java.io.InputStream
 import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
 
@@ -39,6 +40,9 @@ internal object CatalogAssetInstaller {
     const val UNVERSIONED = 1
 
     private const val COPY_BUFFER_BYTES = 256 * 1024
+
+    /** Set by the unit-test JVM only; see [openAsset]. */
+    private const val ASSET_PATH_PROPERTY = "odeeby.catalog.asset"
     private const val PREFS = "vehicle_catalog"
     private const val KEY_VERSION = "installed_asset_version"
     private const val KEY_SHA = "installed_asset_sha256"
@@ -185,7 +189,7 @@ internal object CatalogAssetInstaller {
     }
 
     private fun copyAsset(context: Context, target: File) {
-        context.assets.open(ASSET_NAME).use { compressed ->
+        openAsset(context).use { compressed ->
             GZIPInputStream(compressed).use { input ->
                 target.outputStream().use { output -> input.copyTo(output, COPY_BUFFER_BYTES) }
             }
@@ -219,9 +223,23 @@ internal object CatalogAssetInstaller {
         "SELECT name FROM sqlite_master WHERE type = 'table'",
     ) { it.getString(0) }.toSet()
 
+    /**
+     * Opens the compressed asset.
+     *
+     * On a device this is always the APK asset. Library-module unit tests run
+     * outside an APK, where that asset is not always merged into the test
+     * resources; the test JVM there sets [ASSET_PATH_PROPERTY] to the same file
+     * on disk, and nothing else ever sets it.
+     */
+    private fun openAsset(context: Context): InputStream {
+        val configured = System.getProperty(ASSET_PATH_PROPERTY)?.let(::File)
+        if (configured != null && configured.isFile) return configured.inputStream()
+        return context.assets.open(ASSET_NAME)
+    }
+
     private fun assetDigest(context: Context): String {
         val digest = MessageDigest.getInstance("SHA-256")
-        context.assets.open(ASSET_NAME).use { input ->
+        openAsset(context).use { input ->
             val buffer = ByteArray(COPY_BUFFER_BYTES)
             while (true) {
                 val read = input.read(buffer)

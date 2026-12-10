@@ -14,35 +14,33 @@ import org.robolectric.annotation.Config
 import java.io.File
 
 /**
- * Exercises editing against a small real SQLite database, not mocks.
+ * End-to-end round trips through the facade, against a small real SQLite database.
  *
- * The SDK is pinned because the build stages exactly one android-all jar (see
- * `robolectricSdkJars` in the module build file) instead of downloading one at test time.
+ * The finer rules of each repository live in their own tests; this class keeps the
+ * "write it, close it, reopen it, read it back" promise in one place, and it is the
+ * test that pins the Robolectric SDK. The SDK is pinned because the build stages
+ * exactly one android-all jar (see `robolectricSdkJars` in the module build file)
+ * instead of downloading one at test time.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class VehicleCatalogTest {
     private lateinit var context: Context
-    private lateinit var databaseFile: File
+    private lateinit var file: File
 
     @Before
     fun setUp() {
         context = RuntimeEnvironment.getApplication()
-        databaseFile = context.getDatabasePath(DATABASE_NAME)
-        databaseFile.parentFile?.mkdirs()
-        databaseFile.delete()
-        SQLiteDatabase.openOrCreateDatabase(databaseFile, null).use { database ->
-            SCHEMA.forEach(database::execSQL)
-        }
+        file = CatalogTestSchema.install(context)
     }
 
     @After
     fun tearDown() {
-        databaseFile.delete()
+        file.delete()
     }
 
     @Test
-    fun custom_records_are_saved_and_can_be_read_again() {
+    fun `custom records are saved and can be read again`() {
         val catalog = VehicleCatalog(context)
         val brandId = catalog.addBrand("Test brand")
         val modelId = catalog.addModel(brandId, "Test model")
@@ -59,51 +57,53 @@ class VehicleCatalogTest {
                 details = PidDetails(multiplier = 0.25, unit = 12),
             ),
         )
-        catalog.addDtc("custom", "p1234", "Test trouble code")
+        catalog.addDtc("Generic", "p1234", "Test trouble code")
         catalog.close()
 
         val reopened = VehicleCatalog(context)
-        assertEquals(1, reopened.brands().size)
+        assertEquals("Test brand", reopened.brands().first { it.id == brandId }.name)
         assertEquals(1, reopened.models(brandId).size)
         val profiles = reopened.profilesForModel(modelId)
         assertEquals(1, profiles.size)
-        assertEquals(1, profiles[0].pidCount)
-        val pids = reopened.pids(profile.shard, profile.docKey)
-        assertEquals("010C", pids[0].command)
-        assertEquals(0.25, pids[0].details.multiplier!!, 0.0001)
-        assertEquals("Test trouble code", reopened.findDtc("P1234")[0].description)
-        assertTrue(reopened.stats().pids == 1)
+        assertEquals(1, profiles.single().pidCount)
+        val pids = reopened.pidPage(profile.shard, profile.docKey).items
+        assertEquals("010C", pids.single().command)
+        assertEquals(0.25, pids.single().details.multiplier!!, 0.0001)
+        assertEquals("Test trouble code", reopened.findDtc("P1234").single().description)
+        assertEquals(1, reopened.countPids(profile.shard, profile.docKey))
+        assertEquals(VehicleCatalog.CUSTOM_SHARD, profile.shard)
         reopened.close()
     }
 
     @Test
-    fun editing_a_pid_preserves_its_original_metadata() {
+    fun `editing a pid preserves its original metadata`() {
         val catalog = VehicleCatalog(context)
         val brandId = catalog.addBrand("Test brand")
         val modelId = catalog.addModel(brandId, "Test model")
         val profile = catalog.createProfile(modelId, "test-alias")
         val original = PidRecord(
-            profile.shard,
-            profile.docKey,
-            -1,
-            "010C",
-            "Engine speed",
-            "RPM",
-            "7E0",
-            PidDetails(pidId = 77, type = 3, multiplier = 1.0),
+            shard = profile.shard,
+            docKey = profile.docKey,
+            seq = -1,
+            command = "010C",
+            name = "Engine speed",
+            shortName = "RPM",
+            header = "7E0",
+            details = PidDetails(pidId = 77, type = 3, multiplier = 1.0),
         )
         catalog.savePid(original)
-        SQLiteDatabase.openDatabase(databaseFile.path, null, SQLiteDatabase.OPEN_READWRITE).use {
+        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use {
             it.execSQL("UPDATE pids SET raw_json = '{\"CMD\":\"010C\",\"CUSTOM\":\"keep\"}'")
         }
         catalog.savePid(original.copy(seq = 0, details = PidDetails(multiplier = 2.0)))
 
-        val edited = catalog.pids(profile.shard, profile.docKey)[0]
-        assertEquals(77L, edited.details.pidId)
-        assertEquals(3, edited.details.type)
-        SQLiteDatabase.openDatabase(databaseFile.path, null, SQLiteDatabase.OPEN_READONLY).use {
+        val edited = catalog.pid(profile.shard, profile.docKey, 0)
+        assertEquals(77L, edited?.details?.pidId)
+        assertEquals(3, edited?.details?.type)
+        assertEquals(2.0, edited?.details?.multiplier!!, 0.0001)
+        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use {
             val json = it.rawQuery("SELECT raw_json FROM pids", null).use { cursor ->
-                cursor.moveToFirst()
+                assertTrue(cursor.moveToFirst())
                 cursor.getString(0)
             }
             assertTrue(json.contains("CUSTOM"))
@@ -112,32 +112,31 @@ class VehicleCatalogTest {
         catalog.close()
     }
 
-    @Test(expected = IllegalArgumentException::class)
-    fun duplicate_profile_alias_is_rejected() {
+    @Test
+    fun `a new brand, model and profile all show up in the statistics`() {
+        val catalog = VehicleCatalog(context)
+        val before = catalog.stats()
+        val brandId = catalog.addBrand("Second brand")
+        val modelId = catalog.addModel(brandId, "Second model")
+        catalog.createProfile(modelId, "second-alias")
+        val after = catalog.stats()
+        assertEquals(before.brands + 1, after.brands)
+        assertEquals(before.models + 1, after.models)
+        assertEquals(before.profiles + 1, after.profiles)
+        assertEquals("Second brand", catalog.brand(brandId)?.name)
+        assertEquals("Second model", catalog.model(modelId)?.name)
+        catalog.close()
+    }
+
+    @Test
+    fun `duplicate profile alias is rejected`() {
         val catalog = VehicleCatalog(context)
         val brandId = catalog.addBrand("Test brand")
         val modelId = catalog.addModel(brandId, "Test model")
         catalog.createProfile(modelId, "duplicate")
-        catalog.createProfile(modelId, "duplicate")
+        val error = runCatching { catalog.createProfile(modelId, "duplicate") }.exceptionOrNull()
+        assertTrue("expected a rejection, got $error", error is IllegalArgumentException)
+        assertEquals(1, catalog.profilesForModel(modelId).size)
         catalog.close()
-    }
-
-    companion object {
-        private const val DATABASE_NAME = "vehicle_catalog.db"
-        private val SCHEMA = listOf(
-            "CREATE TABLE brands (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE)",
-            "CREATE TABLE models (id INTEGER PRIMARY KEY, brand_id INTEGER NOT NULL, name TEXT NOT NULL)",
-            "CREATE TABLE catalog (model_id INTEGER NOT NULL, alias TEXT NOT NULL, PRIMARY KEY (model_id, alias))",
-            "CREATE TABLE profiles (shard INTEGER NOT NULL, doc_key TEXT NOT NULL, pi INTEGER, " +
-                "pid_count INTEGER NOT NULL, aliases_json TEXT NOT NULL, metadata_json TEXT NOT NULL, " +
-                "PRIMARY KEY (shard, doc_key))",
-            "CREATE TABLE profile_aliases (alias TEXT PRIMARY KEY, shard INTEGER NOT NULL, doc_key TEXT NOT NULL)",
-            "CREATE TABLE pids (shard INTEGER NOT NULL, doc_key TEXT NOT NULL, seq INTEGER NOT NULL, " +
-                "pid_id INTEGER, cmd TEXT, name TEXT, short_name TEXT, header TEXT, tp INTEGER, unit INTEGER, " +
-                "max REAL, min REAL, mul REAL, div REAL, ofs REAL, raw_json TEXT NOT NULL, " +
-                "PRIMARY KEY (shard, doc_key, seq))",
-            "CREATE TABLE dtcs (source TEXT NOT NULL, seq INTEGER NOT NULL, type INTEGER NOT NULL, " +
-                "code TEXT NOT NULL, description TEXT NOT NULL, PRIMARY KEY (source, seq))",
-        )
     }
 }

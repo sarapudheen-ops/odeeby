@@ -33,7 +33,8 @@ object PidConversion {
         var length = details.dataLength ?: response.size
         if (length <= 0) length = response.size
         if (response.size < length) {
-            return Result(null, "The answer is ${response.size} bytes but the catalog expects $length.", response)
+            val answer = plural(response.size)
+            return Result(null, "The answer is $answer but the catalog expects ${plural(length)}.", response)
         }
         if (length > 8) {
             return Result(null, "The catalog asks for a $length-byte value, which is not a number.", response)
@@ -49,6 +50,9 @@ object PidConversion {
         if (!value.isFinite()) return Result(null, "The conversion produced a non-finite number.", response)
         return Result(value, null, bytes)
     }
+
+    /** "1 byte" / "3 bytes", so the error messages read as sentences. */
+    private fun plural(count: Int): String = if (count == 1) "1 byte" else "$count bytes"
 
     /** The unsigned big-endian integer in [bytes]. */
     fun unsignedInteger(bytes: ByteArray): Long {

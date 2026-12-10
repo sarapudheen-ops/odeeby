@@ -64,4 +64,7 @@ dependencies {
 tasks.withType<Test>().configureEach {
     dependsOn(copyRobolectricSdk)
     systemProperty("robolectric.dependency.dir", robolectricSdkDir.get().asFile.absolutePath)
+    // Library-module unit tests run outside an APK, so the bundled catalog asset is handed to
+    // them from disk instead. `CatalogAssetInstaller` reads this property and nothing else.
+    systemProperty("odeeby.catalog.asset", file("src/main/assets/vehicle_catalog.db.gz").absolutePath)
 }
