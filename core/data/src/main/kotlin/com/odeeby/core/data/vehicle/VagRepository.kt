@@ -274,7 +274,7 @@ class VagRepository internal constructor(private val database: () -> SQLiteDatab
     }.getOrDefault(emptyList())
 
     private companion object {
-        val CONTAINER_SEARCH: String = " AND (CAST(id AS TEXT) LIKE ? OR EXISTS " +
+        const val CONTAINER_SEARCH: String = " AND (CAST(id AS TEXT) LIKE ? OR EXISTS " +
             "(SELECT 1 FROM vag_micro_items i JOIN vag_strings s ON s.offset = i.en_long_off " +
             "WHERE i.container = vag_micro_containers.id AND s.text LIKE ?))"
 
