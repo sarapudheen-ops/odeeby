@@ -2,6 +2,7 @@ package com.odeeby.core.simulator
 
 import com.odeeby.core.obd.AdapterSession
 import com.odeeby.core.obd.ObdService
+import com.odeeby.core.obd.Protocols
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
@@ -175,6 +176,62 @@ class ObdServiceTest {
         }
         assertTrue("only read services may reach the bus, saw $offenders", offenders.isEmpty())
         session.close()
+    }
+
+    // Phase 1 defect 1: pending (07) and permanent (0A) answers used to be
+    // rejected because every codes payload was required to start with 0x43.
+    @Test
+    fun `pending and permanent codes decode on CAN with their ECU ids`() = runTest {
+        val fake = FakeAdapter(
+            ecuFactory = { selection ->
+                val id = "elm-${selection.atSp.lowercase()}"
+                listOf(
+                    ObdEcu(protocolId = id, canResponseId = "7E8", codes = Codes(pending = listOf("P0101", "P0200"))),
+                    ObdEcu(
+                        protocolId = id,
+                        canResponseId = "7E9",
+                        codes = Codes(pending = listOf("P0700"), permanent = listOf("P0113")),
+                    ),
+                )
+            },
+        )
+        service(fake) { obd, _ ->
+            assertEquals(
+                listOf("P0101" to "7E8", "P0200" to "7E8", "P0700" to "7E9"),
+                obd.pendingDtcs().map { it.code to it.ecuId },
+            )
+            assertEquals(listOf("P0113" to "7E9"), obd.permanentDtcs().map { it.code to it.ecuId })
+            assertNull("a clean read is not a problem", obd.lastProblem)
+        }
+    }
+
+    // Same defect on a legacy bus, where the answer carries no count byte.
+    @Test
+    fun `pending and permanent codes decode on a legacy bus with their ECU ids`() = runTest {
+        val fake = FakeAdapter(
+            ecuFactory = { selection ->
+                val id = "elm-${selection.atSp.lowercase()}"
+                listOf(
+                    ObdEcu(protocolId = id, codes = Codes(pending = listOf("P0300"), permanent = listOf("P0301"))),
+                    ObdEcu(protocolId = id, canResponseId = "7E9", codes = Codes(pending = listOf("C0035"))),
+                )
+            },
+        )
+        fake.connect()
+        val session = AdapterSession(fake, CoroutineScope(Dispatchers.Unconfined))
+        session.initialize()
+        session.selectProtocol(Protocols.all.first { it.id == "elm-3" })
+        try {
+            val obd = ObdService(session)
+            assertEquals(
+                listOf("P0300" to "10", "C0035" to "18"),
+                obd.pendingDtcs().map { it.code to it.ecuId },
+            )
+            assertEquals(listOf("P0301" to "10"), obd.permanentDtcs().map { it.code to it.ecuId })
+            assertNull("a clean read is not a problem", obd.lastProblem)
+        } finally {
+            session.close()
+        }
     }
 
     /** Two ECUs on the same bus, each with its own answer. */

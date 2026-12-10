@@ -12,16 +12,19 @@ package com.odeeby.core.obd
  * that differ between CAN and the legacy protocols are selected with the
  * session's active [BusFamily], never guessed.
  *
- * Multi-ECU buses: live values come from one ECU chosen consistently
- * ([preferredEcu], 7E8 by default), while codes, readiness and mode 06 results
- * are merged across every answering ECU with the ECU id attached.
+ * Multi-ECU buses: live values and readiness come from one ECU chosen
+ * consistently ([preferredEcu], 7E8 by default, otherwise the first to answer),
+ * while codes and mode 06 results are merged across every answering ECU with
+ * the ECU id attached. Readiness is a per-ECU table and is not merged: the
+ * screen names the ECU it came from.
  */
 class ObdService(
     private val session: AdapterSession,
     /**
-     * The ECU live values are read from: 7E8 when it answers, otherwise the
-     * first to answer. Fixed for the session so the dashboard cannot flicker
-     * between modules. Codes, readiness and mode 06 are always merged.
+     * The ECU live values and readiness are read from: 7E8 when it answers,
+     * otherwise the first to answer. Fixed for the session so the dashboard
+     * cannot flicker between modules; [StatusReport.ecuId] names the module the
+     * readiness table came from. Codes and mode 06 results are always merged.
      */
     val preferredEcu: String? = DEFAULT_ECU,
 ) {
@@ -73,7 +76,13 @@ class ObdService(
     /** A decode that could not be trusted, surfaced instead of guessed at. */
     data class Problem(val request: String, val reason: String)
 
-    /** The most recent problem, or null. Kept for the screen and the export. */
+    /**
+     * The most recent decode problem, or null.
+     *
+     * Set when a codes answer cannot be trusted. A codes read that completes
+     * with nothing to report clears it again, so the screen does not keep
+     * showing a fault the car has stopped reporting.
+     */
     @Volatile
     var lastProblem: Problem? = null
         private set
@@ -123,10 +132,12 @@ class ObdService(
     suspend fun readPids(pids: List<Int>): List<PidValue> = pids.mapNotNull { readPid(it) }
 
     /**
-     * Mode 01 PID 01: MIL, DTC count and readiness, merged across ECUs.
+     * Mode 01 PID 01: MIL, DTC count and readiness from one ECU.
      *
      * The chosen ECU is the preferred one when it answers, otherwise the first
-     * to answer, so the dashboard does not flicker between modules.
+     * to answer, so the dashboard does not flicker between modules. Readiness
+     * is a per-module table, so this is deliberately not merged; the returned
+     * [StatusReport.ecuId] says which module answered.
      */
     suspend fun status(): StatusReport? {
         val answers = request("0101").answersWithService(0x41)
@@ -153,15 +164,22 @@ class ObdService(
     suspend fun permanentDtcs(): List<Dtc> = readDtcMode(0x0A)
 
     private suspend fun readDtcMode(mode: Int): List<Dtc> {
-        val answers = request("%02X".format(mode)).answersWithService(mode + 0x40)
+        // 0x03 answers 0x43, 0x07 answers 0x47 and 0x0A answers 0x4A.
+        val request = "%02X".format(mode)
+        val service = mode + 0x40
+        val answers = request(request).answersWithService(service)
         val codes = mutableListOf<Dtc>()
+        var problem: Problem? = null
         for (answer in answers) {
-            val decoded = ObdDecode.dtcs(answer.payload, answer.ecuId, canBus)
+            val decoded = ObdDecode.dtcs(answer.payload, answer.ecuId, canBus, service)
             decoded.malformed?.let {
-                lastProblem = Problem("%02X".format(mode), "$it (ECU ${answer.ecuId ?: "?"})")
+                problem = Problem(request, "$it (ECU ${answer.ecuId ?: "?"})")
             }
             codes.addAll(decoded.codes.map { Dtc(it.code, it.ecuId) })
         }
+        // A clean answer to this same request clears its old complaint. A
+        // problem found by one mode is not wiped by reading a different mode.
+        lastProblem = problem ?: lastProblem?.takeUnless { it.request == request }
         return codes.distinctBy { it.code to it.ecuId }
     }
 
@@ -192,6 +210,19 @@ class ObdService(
             }
         }
         return FreezeFrame(dtc, values)
+    }
+
+    /**
+     * The OBD MIDs this car advertises for mode 06, read from the `0600`
+     * bitmap. Mode 06 uses the same 32-bit supported-PID layout as mode 01,
+     * but the bits name MIDs rather than PIDs.
+     */
+    suspend fun supportedMode06Mids(): Set<Int> {
+        // The answer is "46 <32-bit MID bitmap>": one echo byte, then the mask.
+        val mask = request("0600").answersWithService(0x46).firstOrNull()?.let { answer ->
+            answer.payload.copyOfRange(1, answer.payload.size).takeIf { it.size >= 4 }?.let { readInt(it, 0) }
+        } ?: return emptySet()
+        return ObdPids.supportedPids(0x00, mask).toSet()
     }
 
     /**

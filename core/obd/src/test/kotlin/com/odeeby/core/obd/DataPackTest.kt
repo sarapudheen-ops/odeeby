@@ -1,5 +1,9 @@
 package com.odeeby.core.obd
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -177,41 +181,90 @@ class DataPackTest {
 
 class SelfTestJsonTest {
 
-    @Test
-    fun `self test report serializes to schema-shaped JSON`() {
-        val report = SelfTestReport(
-            adapter = "vLinker MC+",
-            firmware = "2.2.92",
-            batteryVoltage = "12.6V",
-            startedAtMs = 1000,
-            finishedAtMs = 2000,
-            entries = listOf(
-                SelfTestEntry(
-                    protocolId = "stn-51",
-                    displayName = "STN MS-CAN 11/125 (official)",
-                    preset = "51",
-                    source = "STN",
-                    selected = true,
-                    stprs = "51",
-                    atdp = "ISO 15765-4 CAN 11/500",
-                    atdpn = "6",
-                    probe = ProbeResult(
-                        kind = "uds-read",
-                        request = "22F190",
-                        response = listOf("7E8 10 14 62 F1 90 57 56 57"),
-                        answered = true,
-                        timedOut = false,
-                        elapsedMs = 42,
-                    ),
-                    elapsedMs = 120,
+    /** The report the self-test builds, with one capture of each shape. */
+    private fun report() = SelfTestReport(
+        adapter = "vLinker MC+",
+        firmware = "2.2.92",
+        batteryVoltage = "12.6V",
+        startedAtMs = 1000,
+        finishedAtMs = 2000,
+        entries = listOf(
+            SelfTestEntry(
+                protocolId = "stn-51",
+                displayName = "STN MS-CAN 11/125 (official)",
+                preset = "51",
+                source = "STN",
+                selected = true,
+                stprs = "51",
+                atdp = "ISO 15765-4 CAN 11/500",
+                atdpn = "6",
+                probe = ProbeResult(
+                    kind = "uds-read",
+                    request = "22F190",
+                    response = listOf("7E8 10 14 62 F1 90 57 56 57"),
+                    answered = true,
+                    timedOut = false,
+                    elapsedMs = 42,
                 ),
+                elapsedMs = 120,
             ),
-            rawLog = emptyList(),
-        )
-        val json = report.toJson()
-        assertTrue(json.contains("\"schemaVersion\": \"1.0\""))
-        assertTrue(json.contains("\"protocolId\": \"stn-51\""))
-        assertTrue(json.contains("\"request\": \"22F190\""))
-        assertTrue(json.contains("\"answered\": true"))
+        ),
+        rawLog = emptyList(),
+        captures = listOf(
+            CaptureEntry(
+                request = "010C",
+                state = mapOf("ATDP" to "ISO 15765-4 (CAN 11/500)", "ATDPN" to "A6"),
+                lines = listOf("7E8 04 41 0C 1A F8"),
+            ),
+            CaptureEntry(
+                request = "03",
+                state = mapOf("ATDP" to "ISO 15765-4 (CAN 11/500)", "ATDPN" to "A6"),
+                lines = listOf("7E8 06 43 02 01 43 01 96"),
+            ),
+        ),
+    )
+
+    @Test
+    fun `the report carries every raw capture and the schema version`() {
+        val root = Json.parseToJsonElement(report().toJson()).jsonObject
+        assertEquals("1.1", root.getValue("schemaVersion").jsonPrimitive.content)
+        val captures = root.getValue("captures").jsonArray
+        assertEquals(2, captures.size)
+        val first = captures[0].jsonObject
+        assertEquals("010C", first.getValue("request").jsonPrimitive.content)
+        assertEquals("A6", first.getValue("state").jsonObject.getValue("ATDPN").jsonPrimitive.content)
+        assertEquals(listOf("7E8 04 41 0C 1A F8"), first.getValue("lines").jsonArray.map { it.jsonPrimitive.content })
+        // The old flat shape must be gone: it broke the schema.
+        assertTrue(root.getValue("entries").jsonArray.single().jsonObject.containsKey("probe"))
+    }
+
+    @Test
+    fun `the report matches the checked-in schema`() {
+        val schema = Json.parseToJsonElement(SelfTestJsonTest::class.java.getResource("/self-test-report.schema.json")!!.readText())
+            .jsonObject
+        val root = Json.parseToJsonElement(report().toJson()).jsonObject
+
+        // Required keys at the root.
+        val required = schema.getValue("required").jsonArray.map { it.jsonPrimitive.content }
+        assertTrue("missing root keys: ${required - root.keys}", root.keys.containsAll(required))
+
+        // additionalProperties: false at the root, allowed only by the schema.
+        val allowed = schema.getValue("properties").jsonObject.keys
+        assertEquals(emptySet<String>(), root.keys - allowed)
+
+        // Every capture object obeys the same two rules.
+        val captureSchema = schema.getValue("properties").jsonObject.getValue("captures").jsonObject
+            .getValue("items").jsonObject
+        val captureAllowed = captureSchema.getValue("properties").jsonObject.keys
+        val captureRequired = captureSchema.getValue("required").jsonArray.map { it.jsonPrimitive.content }
+        for (capture in root.getValue("captures").jsonArray) {
+            val keys = capture.jsonObject.keys
+            assertTrue("capture is missing $captureRequired", keys.containsAll(captureRequired))
+            assertEquals(emptySet<String>(), keys - captureAllowed)
+            // state is a free-form map of adapter setting to value, all strings.
+            val stateSchema = captureSchema.getValue("properties").jsonObject.getValue("state").jsonObject
+            val stateValues = stateSchema.getValue("additionalProperties").jsonObject
+            assertEquals("string", stateValues.getValue("type").jsonPrimitive.content)
+        }
     }
 }

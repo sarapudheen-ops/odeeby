@@ -110,18 +110,24 @@ object ObdDecode {
     data class DtcDecode(val codes: List<ReportedDtc>, val malformed: String?)
 
     /**
-     * Decodes the payloads of a mode 03/07/0A answer.
+     * Decodes the payload of a mode 03, 07 or 0A answer. [service] is the
+     * answer's service id: 0x43 for stored, 0x47 for pending and 0x4A for
+     * permanent codes. Any other first byte is rejected rather than guessed at.
      *
-     * CAN carries `43 <count> <pairs>`; the legacy protocols carry `43 <pairs>`
-     * with no count and may use several messages per ECU. The two shapes are
-     * told apart by parity of the byte count after the service id: odd on CAN
-     * (count + whole pairs), even on legacy (whole pairs only).
+     * CAN carries `<service> <count> <pairs>`; the legacy protocols carry
+     * `<service> <pairs>` with no count and may use several messages per ECU.
+     * The two shapes are told apart by parity of the byte count after the
+     * service id: odd on CAN (count + whole pairs), even on legacy (whole pairs
+     * only). The count and pair layout is the same for all three services.
      */
-    fun dtcs(payload: ByteArray, ecuId: String?, canBus: Boolean): DtcDecode {
-        if (payload.size < 2 || (payload[0].toInt() and 0xFF) != 0x43) {
+    fun dtcs(payload: ByteArray, ecuId: String?, canBus: Boolean, service: Int = 0x43): DtcDecode {
+        if (payload.isEmpty() || (payload[0].toInt() and 0xFF) != service) {
             return DtcDecode(emptyList(), "not a codes answer")
         }
         val body = payload.copyOfRange(1, payload.size)
+        // A legacy ECU with nothing to report answers with the service byte
+        // alone ("48 6B 18 4A 15"). That is zero codes, not a malformed answer.
+        if (body.isEmpty()) return DtcDecode(emptyList(), null)
         if (!canBus) {
             if (body.size % 2 != 0) return DtcDecode(emptyList(), "legacy codes answer has an odd byte count")
             return DtcDecode(decodePairs(body, ecuId), null)

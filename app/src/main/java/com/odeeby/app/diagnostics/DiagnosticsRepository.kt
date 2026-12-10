@@ -23,9 +23,9 @@ class DiagnosticsRepository(
         val values: Map<Int, PidValue> = emptyMap(),
         val supported: Set<Int> = emptySet(),
         val vin: String? = null,
-        val storedCodes: List<String> = emptyList(),
-        val pendingCodes: List<String> = emptyList(),
-        val permanentCodes: List<String> = emptyList(),
+        val storedCodes: List<CodeEntry> = emptyList(),
+        val pendingCodes: List<CodeEntry> = emptyList(),
+        val permanentCodes: List<CodeEntry> = emptyList(),
         val milOn: Boolean? = null,
         val dtcCount: Int? = null,
         /** Every readiness monitor the ECU reports, supported or not. */
@@ -36,14 +36,52 @@ class DiagnosticsRepository(
         val readinessLayoutKnown: Boolean = true,
         /** The ECU live values are read from, 7E8 when it answers. */
         val liveEcuId: String? = null,
+        /** Mode 02: the frame behind the stored code, when the car has one. */
+        val freezeFrame: FreezeFrameState? = null,
+        /** Mode 06: every monitoring test result, merged across ECUs. */
+        val mode06: List<Mode06State> = emptyList(),
+        /** Mode 09: calibration IDs, CVNs and the ECU name. */
+        val calibrationIds: List<String> = emptyList(),
+        val calibrationVerificationNumbers: List<String> = emptyList(),
+        val ecuName: String? = null,
         val lastReadAtMs: Long? = null,
         val reading: Boolean = false,
         val problem: String? = null,
+        /** The last decode the read path refused to trust, or null. */
+        val lastReadProblem: String? = null,
         val report: SelfTestReport? = null,
     )
 
     /** One readiness monitor, exactly as the ECU reported it. */
     data class MonitorState(val name: String, val supported: Boolean, val complete: Boolean)
+
+    /** The freeze frame, flattened for display. */
+    data class FreezeFrameState(val code: String?, val values: List<PidValue>)
+
+    /** One mode 06 record, with the module that reported it. */
+    data class Mode06State(
+        val obdMid: Int,
+        val tid: Int,
+        val unitAndScaleId: Int,
+        val testValue: Int,
+        val minLimit: Int,
+        val maxLimit: Int,
+        val ecuId: String?,
+    ) {
+        /** "MID 01 · TID 01 · 100 (limits 80..200) · ECU 7E8" */
+        val label: String
+            get() = "MID %02X · TID %02X · %d (limits %d..%d)".format(obdMid, tid, testValue, minLimit, maxLimit) +
+                (ecuId?.let { " · ECU $it" } ?: "")
+    }
+
+    /**
+     * One trouble code with the module that reported it. Two ECUs can store the
+     * same code, and the ECU is what tells the mechanic where to look.
+     */
+    data class CodeEntry(val code: String, val ecuId: String?) {
+        /** "P0301 · ECU 7E8", or just the code when the ECU is unknown. */
+        val label: String get() = if (ecuId == null) code else "$code · ECU $ecuId"
+    }
 
     private val _snapshot = MutableStateFlow(Snapshot())
     val snapshot: StateFlow<Snapshot> = _snapshot.asStateFlow()
@@ -59,9 +97,12 @@ class DiagnosticsRepository(
             val supported = guarded { service.supportedPids() } ?: emptySet()
             val status = guarded { service.status() }
             val info = guarded { service.vehicleInfo() }
-            val stored = guarded { service.storedDtcs().map { it.code } } ?: emptyList()
-            val pending = guarded { service.pendingDtcs().map { it.code } } ?: emptyList()
-            val permanent = guarded { service.permanentDtcs().map { it.code } } ?: emptyList()
+            val stored = guarded { service.storedDtcs().map { CodeEntry(it.code, it.ecuId) } } ?: emptyList()
+            val pending = guarded { service.pendingDtcs().map { CodeEntry(it.code, it.ecuId) } } ?: emptyList()
+            val permanent = guarded { service.permanentDtcs().map { CodeEntry(it.code, it.ecuId) } } ?: emptyList()
+            val readProblem = service.lastProblem?.let { "${it.request}: ${it.reason}" }
+            val freeze = freezeFrameOf(service)
+            val mode06 = mode06Of(service)
             _snapshot.value = _snapshot.value.copy(
                 supported = supported,
                 vin = info?.vin,
@@ -75,9 +116,15 @@ class DiagnosticsRepository(
                     .orEmpty(),
                 readinessLayoutKnown = status?.layoutKnown ?: true,
                 liveEcuId = service.preferredEcu,
+                freezeFrame = freeze,
+                mode06 = mode06,
+                calibrationIds = info?.calibrationIds.orEmpty(),
+                calibrationVerificationNumbers = info?.calibrationVerificationNumbers.orEmpty(),
+                ecuName = info?.ecuName,
                 lastReadAtMs = System.currentTimeMillis(),
                 reading = false,
                 problem = null,
+                lastReadProblem = readProblem,
             )
         } catch (e: Exception) {
             _snapshot.value = _snapshot.value.copy(
@@ -99,6 +146,7 @@ class DiagnosticsRepository(
             values = _snapshot.value.values + read,
             lastReadAtMs = System.currentTimeMillis(),
             problem = null,
+            lastReadProblem = service.lastProblem?.let { "${it.request}: ${it.reason}" },
         )
     }
 
@@ -112,6 +160,23 @@ class DiagnosticsRepository(
 
     private suspend fun <T> guarded(block: suspend () -> T?): T? =
         withTimeoutOrNull(READ_TIMEOUT_MS) { runCatching { block() }.getOrNull() }
+
+    /** Mode 02, but only when the car stored a code to freeze. */
+    private suspend fun freezeFrameOf(service: ObdService): FreezeFrameState? =
+        guarded {
+            val frame = service.freezeFrame()
+            if (frame == null) null else FreezeFrameState(frame.dtc?.code, frame.values)
+        }
+
+    /** Mode 06 for every MID the car advertises, merged. */
+    private suspend fun mode06Of(service: ObdService): List<Mode06State> {
+        val mids = guarded { service.supportedMode06Mids() } ?: return emptyList()
+        return mids.flatMap { mid ->
+            guarded { service.mode06Tests(mid) }.orEmpty().map {
+                Mode06State(it.obdMid, it.tid, it.unitAndScaleId, it.testValue, it.minLimit, it.maxLimit, it.ecuId)
+            }
+        }
+    }
 
     companion object {
         private const val READ_TIMEOUT_MS = 5_000L
