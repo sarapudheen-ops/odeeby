@@ -131,7 +131,7 @@ private fun ProfileList(
     viewModel: DatabaseViewModel,
     onAdd: () -> Unit,
 ) {
-    CatalogListFrame(model.name, viewModel::backToModels, "Add profile", onAdd, "", {}, showFilter = false) {
+    CatalogListFrame(model.name, viewModel::backToModels, "Add profile", onAdd, "", null) {
         items(state.profiles, key = { "${it.shard}/${it.docKey}" }) { profile ->
             CatalogRow(
                 profile.title,
@@ -183,8 +183,7 @@ private fun CatalogListFrame(
     addLabel: String,
     onAdd: () -> Unit,
     query: String,
-    onQueryChange: (String) -> Unit,
-    showFilter: Boolean = true,
+    onQueryChange: ((String) -> Unit)?,
     content: LazyListScope.() -> Unit,
 ) {
     Column {
@@ -193,7 +192,7 @@ private fun CatalogListFrame(
             Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
             TextButton(onClick = onAdd) { Text(addLabel) }
         }
-        if (showFilter) {
+        if (onQueryChange != null) {
             OutlinedTextField(
                 value = query,
                 onValueChange = onQueryChange,

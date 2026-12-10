@@ -22,16 +22,20 @@ internal object CatalogAssetInstaller {
         val temporary = File(target.parentFile, "$DATABASE_NAME.installing")
         temporary.delete()
         try {
-            context.assets.open(ASSET_NAME).use { compressed ->
-                GZIPInputStream(compressed).use { input ->
-                    temporary.outputStream().use { output -> input.copyTo(output, COPY_BUFFER_BYTES) }
-                }
-            }
+            copyAsset(context, temporary)
             verify(temporary)
             check(temporary.renameTo(target)) { "Could not move the catalog into place." }
         } catch (error: Throwable) {
             temporary.delete()
             throw error
+        }
+    }
+
+    private fun copyAsset(context: Context, target: File) {
+        context.assets.open(ASSET_NAME).use { compressed ->
+            GZIPInputStream(compressed).use { input ->
+                target.outputStream().use { output -> input.copyTo(output, COPY_BUFFER_BYTES) }
+            }
         }
     }
 

@@ -8,6 +8,9 @@ import com.odeeby.core.data.vehicle.PidRecord
 import com.odeeby.core.data.vehicle.ProfileSummary
 import com.odeeby.core.data.vehicle.VehicleModel
 
+/** One labelled value in a catalog edit form. */
+data class FormField(val label: String, val initial: String = "")
+
 /** The current brand → model → profile drill-down. */
 data class CatalogSelection(
     val brand: Brand? = null,

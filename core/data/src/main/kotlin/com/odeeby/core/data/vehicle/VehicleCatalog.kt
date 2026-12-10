@@ -3,7 +3,6 @@ package com.odeeby.core.data.vehicle
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
-import android.database.sqlite.SQLiteDatabase
 import java.io.Closeable
 import java.util.Locale
 import java.util.UUID

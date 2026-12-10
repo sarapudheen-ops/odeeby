@@ -13,9 +13,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Modifier
 
-/** One labelled value in a catalog edit form. */
-data class FormField(val label: String, val initial: String = "")
-
 /** A small scrollable editor used for every catalog record type. */
 @Composable
 fun CatalogFormDialog(
