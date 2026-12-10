@@ -1,0 +1,261 @@
+package com.odeeby.core.data.vehicle
+
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import java.io.File
+
+/**
+ * Merges a newer bundled asset into a writable catalog that may hold user edits.
+ *
+ * The writable copy and the asset always derive from the same schema and the
+ * same bundled rows, so a row that exists in both carries the same primary key.
+ * The merge is therefore a row reconciliation:
+ *
+ * - Reference tables are replaced from the new asset; the app never edits them.
+ * - `brands` and `models` are merged by primary key. A row present in both keeps
+ *   the user's name, so a rename survives the upgrade. A row present only in
+ *   the writable copy was created by the user and is kept. A row present only
+ *   in the asset is new and is inserted.
+ * - `dtcs` and `dtc_translations` are merged by primary key; the user's rows
+ *   win, and rows the user added but the asset does not have stay.
+ * - `dtc_sources` is the asset's list plus any source the user created.
+ * - Profiles in shard 90, and everything hanging off them, are the user's own
+ *   and are never read, replaced or deleted. Bundled profiles are replaced.
+ *
+ * The whole merge runs in one transaction on top of a copy of the writable
+ * file; a failure leaves the previous file untouched.
+ */
+internal object CatalogMerge {
+
+    /** Replaced wholesale from the asset. */
+    private val referenceTables = listOf(
+        "vag_micro_containers",
+        "vag_micro_items",
+        "vag_micro_f",
+        "vag_micro_g",
+        "vag_strings",
+        "vag_model_codes",
+        "renault_ecus",
+        "embedded_dbs",
+        "embedded_db_entries",
+    )
+
+    fun merge(writable: SQLiteDatabase, assetFile: File) {
+        val asset = SQLiteDatabase.openDatabase(assetFile.path, null, SQLiteDatabase.OPEN_READONLY)
+        try {
+            writable.beginTransaction()
+            try {
+                mergeBrands(writable, asset)
+                mergeModels(writable, asset)
+                mergeDtos(writable, asset)
+                mergeTranslations(writable, asset)
+                mergeDtcSources(writable, asset)
+                for (table in referenceTables) replaceTable(writable, asset, table)
+                replaceBundledProfiles(writable, asset)
+                stamp(writable)
+                writable.setTransactionSuccessful()
+            } finally {
+                writable.endTransaction()
+            }
+        } finally {
+            asset.close()
+        }
+    }
+
+    // ------------------------------------------------- brands and models ---
+
+    private fun mergeBrands(writable: SQLiteDatabase, asset: SQLiteDatabase) {
+        val assetRows = CatalogSql.query(asset, "SELECT id, name FROM brands") { it.long("id") to it.string("name") }
+        val userRows = CatalogSql.query(writable, "SELECT id, name FROM brands") { it.long("id") to it.string("name") }
+        val merged = linkedMapOf<Long, String>()
+        for ((id, name) in assetRows) merged[id] = name
+        // The user's copy wins for rows that exist in both, and adds its own.
+        for ((id, name) in userRows) merged[id] = name
+        writable.execSQL("DELETE FROM brands")
+        for ((id, name) in merged) {
+            writable.execSQL("INSERT INTO brands (id, name) VALUES (?, ?)", arrayOf(id, name))
+        }
+    }
+
+    private data class ModelRow(val id: Long, val brandId: Long, val name: String)
+
+    private fun mergeModels(writable: SQLiteDatabase, asset: SQLiteDatabase) {
+        val select = "SELECT id, brand_id, name FROM models"
+        val merged = linkedMapOf<Long, ModelRow>()
+        for (row in CatalogSql.query(asset, select) { readModel(it) }) merged[row.id] = row
+        for (row in CatalogSql.query(writable, select) { readModel(it) }) merged[row.id] = row
+        val brandIds = CatalogSql.query(writable, "SELECT id FROM brands") { it.long(0) }.toSet()
+        writable.execSQL("DELETE FROM models")
+        for (row in merged.values) {
+            if (row.brandId !in brandIds) continue
+            writable.execSQL(
+                "INSERT INTO models (id, brand_id, name) VALUES (?, ?, ?)",
+                arrayOf(row.id, row.brandId, row.name),
+            )
+        }
+    }
+
+    private fun readModel(cursor: Cursor): ModelRow =
+        ModelRow(cursor.getLong(0), cursor.getLong(1), cursor.getString(2))
+
+    // -------------------------------------------------------------- DTCs ---
+
+    private data class DtcRow(
+        val source: String,
+        val seq: Int,
+        val type: Int,
+        val code: String,
+        val description: String,
+    )
+
+    private fun mergeDtos(writable: SQLiteDatabase, asset: SQLiteDatabase) {
+        val select = "SELECT source, seq, type, code, description FROM dtcs"
+        val merged = linkedMapOf<Pair<String, Int>, DtcRow>()
+        for (row in CatalogSql.query(asset, select) { readDtc(it) }) merged[row.source to row.seq] = row
+        for (row in CatalogSql.query(writable, select) { readDtc(it) }) merged[row.source to row.seq] = row
+        writable.execSQL("DELETE FROM dtcs")
+        for (row in merged.values) {
+            writable.execSQL(
+                "INSERT INTO dtcs (source, seq, type, code, description) VALUES (?, ?, ?, ?, ?)",
+                arrayOf(row.source, row.seq, row.type, row.code, row.description),
+            )
+        }
+    }
+
+    private fun readDtc(cursor: Cursor): DtcRow =
+        DtcRow(cursor.getString(0), cursor.getInt(1), cursor.getInt(2), cursor.getString(3), cursor.getString(4))
+
+    private data class TranslationRow(
+        val source: String,
+        val lang: String,
+        val seq: Int,
+        val type: Int,
+        val code: String,
+        val description: String,
+    )
+
+    private fun mergeTranslations(writable: SQLiteDatabase, asset: SQLiteDatabase) {
+        val select = "SELECT source, lang, seq, type, code, description FROM dtc_translations"
+        val merged = linkedMapOf<Triple<String, String, Int>, TranslationRow>()
+        for (row in CatalogSql.query(asset, select) { readTranslation(it) }) {
+            merged[Triple(row.source, row.lang, row.seq)] = row
+        }
+        for (row in CatalogSql.query(writable, select) { readTranslation(it) }) {
+            merged[Triple(row.source, row.lang, row.seq)] = row
+        }
+        writable.execSQL("DELETE FROM dtc_translations")
+        for (row in merged.values) {
+            writable.execSQL(
+                "INSERT INTO dtc_translations (source, lang, seq, type, code, description) " +
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                arrayOf(row.source, row.lang, row.seq, row.type, row.code, row.description),
+            )
+        }
+    }
+
+    private fun readTranslation(cursor: Cursor): TranslationRow = TranslationRow(
+        cursor.getString(0),
+        cursor.getString(1),
+        cursor.getInt(2),
+        cursor.getInt(3),
+        cursor.getString(4),
+        cursor.getString(5),
+    )
+
+    /** The asset's sources, plus any source the user created, with fresh counts. */
+    private fun mergeDtcSources(writable: SQLiteDatabase, asset: SQLiteDatabase) {
+        if ("dtc_sources" !in CatalogAssetInstaller.tableNames(writable)) return
+        val names = linkedMapOf<String, String>()
+        for (row in CatalogSql.query(asset, "SELECT id, name FROM dtc_sources") {
+            it.getString(0) to it.getString(1)
+        }) {
+            names[row.first] = row.second
+        }
+        for (row in CatalogSql.query(writable, "SELECT id, name FROM dtc_sources") {
+            it.getString(0) to it.getString(1)
+        }) {
+            names[row.first] = row.second
+        }
+        writable.execSQL("DELETE FROM dtc_sources")
+        for ((id, name) in names) {
+            val count = CatalogSql.scalarLong(writable, "SELECT count(*) FROM dtcs WHERE source = ?", arrayOf(id))
+            writable.execSQL(
+                "INSERT INTO dtc_sources (id, name, count) VALUES (?, ?, ?)",
+                arrayOf(id, name, count),
+            )
+        }
+    }
+
+    // ---------------------------------------------------- bundled tables ---
+
+    private fun replaceTable(writable: SQLiteDatabase, asset: SQLiteDatabase, table: String) {
+        if (table !in CatalogAssetInstaller.tableNames(writable)) return
+        writable.execSQL("DELETE FROM \"$table\"")
+        copyTable(asset, writable, table)
+    }
+
+    /**
+     * Replaces the bundled profiles and their children, leaving shard 90 alone.
+     *
+     * The deletes are ordered so no foreign key ever points at a deleted row:
+     * PIDs first, then aliases, then catalog links, then the profiles.
+     */
+    private fun replaceBundledProfiles(writable: SQLiteDatabase, asset: SQLiteDatabase) {
+        val shard = arrayOf(VehicleCatalog.CUSTOM_SHARD.toString())
+        writable.execSQL("DELETE FROM pids WHERE shard <> ?", shard)
+        writable.execSQL("DELETE FROM profile_aliases WHERE shard <> ?", shard)
+        writable.execSQL("DELETE FROM catalog WHERE alias NOT IN (SELECT alias FROM profile_aliases)")
+        writable.execSQL("DELETE FROM profiles WHERE shard <> ?", shard)
+        copyTable(asset, writable, "profiles", "shard <> ?", shard)
+        copyTable(asset, writable, "profile_aliases", "shard <> ?", shard)
+        copyTable(asset, writable, "catalog")
+        copyTable(asset, writable, "pids", "shard <> ?", shard)
+    }
+
+    private fun stamp(writable: SQLiteDatabase) {
+        if ("catalog_meta" !in CatalogAssetInstaller.tableNames(writable)) return
+        writable.execSQL(
+            "INSERT OR REPLACE INTO catalog_meta (key, value) VALUES (?, ?)",
+            arrayOf(VehicleCatalog.SCHEMA_VERSION_KEY, VehicleCatalog.SCHEMA_VERSION.toString()),
+        )
+    }
+
+    /** Copies a table, matching columns by name and preserving every value. */
+    private fun copyTable(
+        from: SQLiteDatabase,
+        to: SQLiteDatabase,
+        table: String,
+        where: String? = null,
+        args: Array<String> = emptyArray(),
+    ) {
+        val targetColumns = columns(to, table)
+        val sourceColumns = columns(from, table)
+        val shared = targetColumns.filter(sourceColumns::contains)
+        if (shared.isEmpty()) return
+        val columnList = shared.joinToString(", ") { "\"$it\"" }
+        val selection = where?.let { " WHERE $it" }.orEmpty()
+        val placeholders = shared.joinToString(", ") { "?" }
+        from.rawQuery("SELECT $columnList FROM \"$table\"$selection", args).use { cursor ->
+            to.compileStatement("INSERT INTO \"$table\" ($columnList) VALUES ($placeholders)").use { statement ->
+                while (cursor.moveToNext()) {
+                    statement.clearBindings()
+                    for (index in shared.indices) bind(statement, index + 1, cursor, index)
+                    statement.executeInsert()
+                }
+            }
+        }
+    }
+
+    private fun bind(statement: android.database.sqlite.SQLiteStatement, position: Int, cursor: Cursor, index: Int) {
+        when (cursor.getType(index)) {
+            Cursor.FIELD_TYPE_NULL -> statement.bindNull(position)
+            Cursor.FIELD_TYPE_INTEGER -> statement.bindLong(position, cursor.getLong(index))
+            Cursor.FIELD_TYPE_FLOAT -> statement.bindDouble(position, cursor.getDouble(index))
+            else -> statement.bindString(position, cursor.getString(index))
+        }
+    }
+
+    private fun columns(database: SQLiteDatabase, table: String): List<String> = runCatching {
+        CatalogSql.query(database, "PRAGMA table_info(\"$table\")") { it.getString(1) }
+    }.getOrDefault(emptyList())
+}
