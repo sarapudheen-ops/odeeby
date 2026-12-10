@@ -88,7 +88,7 @@ internal object CatalogMerge {
         val merged = linkedMapOf<Long, ModelRow>()
         for (row in CatalogSql.query(asset, select) { readModel(it) }) merged[row.id] = row
         for (row in CatalogSql.query(writable, select) { readModel(it) }) merged[row.id] = row
-        val brandIds = CatalogSql.query(writable, "SELECT id FROM brands") { it.long(0) }.toSet()
+        val brandIds = CatalogSql.query(writable, "SELECT id FROM brands") { it.getLong(0) }.toSet()
         writable.execSQL("DELETE FROM models")
         for (row in merged.values) {
             if (row.brandId !in brandIds) continue

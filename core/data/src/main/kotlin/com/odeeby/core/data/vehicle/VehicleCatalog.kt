@@ -261,7 +261,6 @@ class VehicleCatalog(context: Context) : Closeable {
                 "SELECT shard, doc_key FROM profile_aliases WHERE alias = ?",
                 arrayOf(alias),
             ) { it.getInt(0) to it.getString(1) } ?: continue
-            val key = owner.first.toString() to owner.second
             val otherAliases = CatalogSql.scalarLong(
                 database,
                 "SELECT count(*) FROM profile_aliases WHERE shard = ? AND doc_key = ?",
@@ -273,7 +272,7 @@ class VehicleCatalog(context: Context) : Closeable {
                     "(SELECT alias FROM profile_aliases WHERE shard = ? AND doc_key = ?)",
                 arrayOf(owner.first.toString(), owner.second),
             ) > 0
-            if (!linked) deleteProfileRecord(key.first, key.second)
+            if (!linked) deleteProfileRecord(owner.first, owner.second)
         }
     }
 
