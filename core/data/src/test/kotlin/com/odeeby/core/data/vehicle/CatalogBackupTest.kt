@@ -121,6 +121,7 @@ class CatalogBackupTest {
             assertEquals(189, reopened.stats().brands)
             assertNull(reopened.brands().firstOrNull { it.name == "Workshop brand" })
             assertTrue("the fixture's extra DTC is gone", reopened.findDtc("P0420").isEmpty())
+            assertEquals("the asset's own DTCs are there", 51_294, reopened.stats().dtcCodes)
             val setAside = File(
                 context.getDatabasePath(CatalogAssetInstaller.DATABASE_NAME).parentFile,
                 "vehicle_catalog.db.before-reset",

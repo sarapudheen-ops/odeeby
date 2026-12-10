@@ -87,11 +87,11 @@ class CatalogEditingTest {
         val reopened = reopen()
         assertNull(reopened.brand(audi.id))
         assertTrue(reopened.models(audi.id).isEmpty())
-        assertNull(reopened.profile(0, "1"))
+        assertNull("the shared profile lost its last model", reopened.profile(0, "1"))
         assertTrue(reopened.profileAliases(0, "1").isEmpty())
         assertEquals("the other brand's profile is untouched", 1, reopened.profile(2, "8")?.pidCount)
-        assertEquals("profile 0/1 lost its only model and went with it", 2, reopened.stats().profiles)
         assertEquals("only the other brand's catalog link survives", 1, reopened.stats().catalogRows)
+        assertEquals("only the other brands' profiles survive", 2, reopened.stats().profiles)
     }
 
     @Test
@@ -281,7 +281,11 @@ class CatalogEditingTest {
             ),
         )
         val raw = SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { database ->
-            CatalogSql.first(database, "SELECT raw_json FROM pids") { it.getString(0) }
+            CatalogSql.first(
+                database,
+                "SELECT raw_json FROM pids WHERE shard = ? AND doc_key = ?",
+                arrayOf(profile.shard.toString(), profile.docKey),
+            ) { it.getString(0) }
         }
         val json = JSONObject(raw!!)
         assertEquals("3A", json.getString("~"))

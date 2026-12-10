@@ -65,25 +65,26 @@ internal object CatalogMerge {
     // ------------------------------------------------- brands and models ---
 
     /**
-     * Reconciles `brands` without emptying the table.
+     * Reconciles `brands` by primary key.
      *
-     * The asset's rows are written first and the user's rows over them, so an
-     * existing brand keeps the user's name. `INSERT OR REPLACE` is used rather
-     * than a delete-and-rewrite: the table has child rows, and rewriting it
-     * would either trip the foreign key or briefly orphan every model.
+     * The asset's rows are written first and the user's rows over them, so a
+     * brand that exists in both keeps the user's name and a brand the user
+     * added survives. The table is never emptied first: `models` has a foreign
+     * key into it.
      */
     private fun mergeBrands(writable: SQLiteDatabase, asset: SQLiteDatabase) {
         val select = "SELECT id, name FROM brands"
-        for (row in CatalogSql.query(asset, select) { it.long("id") to it.string("name") }) {
-            upsertBrand(writable, row.first, row.second)
+        val upsert = writable.compileStatement("INSERT OR REPLACE INTO brands (id, name) VALUES (?, ?)")
+        upsert.use { statement ->
+            val assetRows = CatalogSql.query(asset, select) { it.long("id") to it.string("name") }
+            val userRows = CatalogSql.query(writable, select) { it.long("id") to it.string("name") }
+            for ((id, name) in assetRows + userRows) {
+                statement.clearBindings()
+                statement.bindLong(1, id)
+                statement.bindString(2, name)
+                statement.executeInsert()
+            }
         }
-        for (row in CatalogSql.query(writable, select) { it.long("id") to it.string("name") }) {
-            upsertBrand(writable, row.first, row.second)
-        }
-    }
-
-    private fun upsertBrand(writable: SQLiteDatabase, id: Long, name: String) {
-        writable.execSQL("INSERT OR REPLACE INTO brands (id, name) VALUES (?, ?)", arrayOf(id, name))
     }
 
     private data class ModelRow(val id: Long, val brandId: Long, val name: String)
@@ -94,12 +95,15 @@ internal object CatalogMerge {
         val brandIds = CatalogSql.query(writable, "SELECT id FROM brands") { it.getLong(0) }.toSet()
         val assetRows = CatalogSql.query(asset, select) { readModel(it) }
         val userRows = CatalogSql.query(writable, select) { readModel(it) }
-        for (row in assetRows + userRows) {
-            if (row.brandId !in brandIds) continue
-            writable.execSQL(
-                "INSERT OR REPLACE INTO models (id, brand_id, name) VALUES (?, ?, ?)",
-                arrayOf(row.id, row.brandId, row.name),
-            )
+        val upsert = writable.compileStatement("INSERT OR REPLACE INTO models (id, brand_id, name) VALUES (?, ?, ?)")
+        upsert.use { statement ->
+            for (row in (assetRows + userRows).filter { it.brandId in brandIds }) {
+                statement.clearBindings()
+                statement.bindLong(1, row.id)
+                statement.bindLong(2, row.brandId)
+                statement.bindString(3, row.name)
+                statement.executeInsert()
+            }
         }
     }
 
@@ -121,12 +125,19 @@ internal object CatalogMerge {
         val merged = linkedMapOf<Pair<String, Int>, DtcRow>()
         for (row in CatalogSql.query(asset, select) { readDtc(it) }) merged[row.source to row.seq] = row
         for (row in CatalogSql.query(writable, select) { readDtc(it) }) merged[row.source to row.seq] = row
-        writable.execSQL("DELETE FROM dtcs")
-        for (row in merged.values) {
-            writable.execSQL(
-                "INSERT INTO dtcs (source, seq, type, code, description) VALUES (?, ?, ?, ?, ?)",
-                arrayOf(row.source, row.seq, row.type, row.code, row.description),
-            )
+        val upsert = writable.compileStatement(
+            "INSERT OR REPLACE INTO dtcs (source, seq, type, code, description) VALUES (?, ?, ?, ?, ?)",
+        )
+        upsert.use { statement ->
+            for (row in merged.values) {
+                statement.clearBindings()
+                statement.bindString(1, row.source)
+                statement.bindLong(2, row.seq.toLong())
+                statement.bindLong(3, row.type.toLong())
+                statement.bindString(4, row.code)
+                statement.bindString(5, row.description)
+                statement.executeInsert()
+            }
         }
     }
 
@@ -151,13 +162,21 @@ internal object CatalogMerge {
         for (row in CatalogSql.query(writable, select) { readTranslation(it) }) {
             merged[Triple(row.source, row.lang, row.seq)] = row
         }
-        writable.execSQL("DELETE FROM dtc_translations")
-        for (row in merged.values) {
-            writable.execSQL(
-                "INSERT INTO dtc_translations (source, lang, seq, type, code, description) " +
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                arrayOf(row.source, row.lang, row.seq, row.type, row.code, row.description),
-            )
+        val upsert = writable.compileStatement(
+            "INSERT OR REPLACE INTO dtc_translations (source, lang, seq, type, code, description) " +
+                "VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        upsert.use { statement ->
+            for (row in merged.values) {
+                statement.clearBindings()
+                statement.bindString(1, row.source)
+                statement.bindString(2, row.lang)
+                statement.bindLong(3, row.seq.toLong())
+                statement.bindLong(4, row.type.toLong())
+                statement.bindString(5, row.code)
+                statement.bindString(6, row.description)
+                statement.executeInsert()
+            }
         }
     }
 
@@ -219,7 +238,18 @@ internal object CatalogMerge {
         val shard = arrayOf(VehicleCatalog.CUSTOM_SHARD.toString())
         writable.execSQL("DELETE FROM pids WHERE shard <> ?", shard)
         writable.execSQL("DELETE FROM profile_aliases WHERE shard <> ?", shard)
-        writable.execSQL("DELETE FROM catalog WHERE alias NOT IN (SELECT alias FROM profile_aliases)")
+        writable.execSQL(
+            "DELETE FROM catalog WHERE alias NOT IN (SELECT alias FROM profile_aliases) " +
+                "OR model_id NOT IN (SELECT id FROM models)",
+        )
+        // `catalog` is keyed by (model_id, alias), so a bundled link has to be removed
+        // before the asset's copy is inserted. Only links that go through a bundled
+        // alias are dropped; a link to the user's own profile (shard 90) is kept.
+        writable.execSQL(
+            "DELETE FROM catalog WHERE alias IN " +
+                "(SELECT alias FROM profile_aliases WHERE shard <> ?)",
+            shard,
+        )
         writable.execSQL("DELETE FROM profiles WHERE shard <> ?", shard)
         copyTable(asset, writable, "profiles", "shard <> ?", shard)
         copyTable(asset, writable, "profile_aliases", "shard <> ?", shard)

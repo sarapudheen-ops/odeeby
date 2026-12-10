@@ -196,7 +196,14 @@ internal object CatalogAssetInstaller {
         }
     }
 
-    /** True when the file opens, passes integrity_check and has the required tables. */
+    /**
+     * True when the file opens, passes integrity_check and has the required tables.
+     *
+     * Android opens SQLite lazily, so a file that is not a database only fails
+     * on the first query. Both the open and the inspection are therefore inside
+     * the same guard: whatever goes wrong becomes a problem string, never an
+     * exception that escapes to a caller that is about to replace a user file.
+     */
     fun verify(file: File): List<String> {
         val problems = mutableListOf<String>()
         val database = try {
@@ -204,16 +211,20 @@ internal object CatalogAssetInstaller {
         } catch (error: Exception) {
             return listOf("not a readable SQLite database: ${error.message}")
         }
-        database.use {
-            val integrity = it.rawQuery("PRAGMA integrity_check", null).use { cursor ->
-                when {
-                    cursor.moveToFirst() -> cursor.getString(0)
-                    else -> "no result"
+        try {
+            database.use {
+                val integrity = it.rawQuery("PRAGMA integrity_check", null).use { cursor ->
+                    when {
+                        cursor.moveToFirst() -> cursor.getString(0)
+                        else -> "no result"
+                    }
                 }
+                if (!integrity.equals("ok", ignoreCase = true)) problems += "integrity_check said: $integrity"
+                val present = tableNames(it)
+                CatalogTables.required.filterNot(present::contains).forEach { problems += "missing table $it" }
             }
-            if (!integrity.equals("ok", ignoreCase = true)) problems += "integrity_check said: $integrity"
-            val present = tableNames(it)
-            CatalogTables.required.filterNot(present::contains).forEach { problems += "missing table $it" }
+        } catch (error: Exception) {
+            return listOf("not a readable SQLite database: ${error.message}")
         }
         return problems
     }
