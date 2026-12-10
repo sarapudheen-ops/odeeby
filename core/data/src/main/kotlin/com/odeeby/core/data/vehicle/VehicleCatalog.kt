@@ -238,9 +238,7 @@ class VehicleCatalog(context: Context) : Closeable {
         return DtcRecord(cleanSource, seq, cleanCode, cleanDescription)
     }
 
-    override fun close() {
-        if (database.isInitialized()) database.close()
-    }
+    override fun close() = database.close()
 
     private fun pidValues(record: PidRecord, originalJson: String?): ContentValues {
         val details = record.details
@@ -249,8 +247,8 @@ class VehicleCatalog(context: Context) : Closeable {
             put("doc_key", record.docKey)
             put("seq", record.seq)
             putNullable("pid_id", details.pidId)
-            put("cmd", record.command.trim().uppercase(Locale.ROOT))
-            put("name", record.name.trim())
+            put("cmd", record.command.orEmpty().trim().uppercase(Locale.ROOT))
+            put("name", record.name.orEmpty().trim())
             putNullable("short_name", record.shortName?.trim()?.ifEmpty { null })
             putNullable("header", record.header?.trim()?.uppercase(Locale.ROOT)?.ifEmpty { null })
             putNullable("tp", details.type)
@@ -269,8 +267,8 @@ class VehicleCatalog(context: Context) : Closeable {
         val json = if (originalJson.isNullOrBlank()) JSONObject() else JSONObject(originalJson)
         return json.apply {
             putOpt("Id", details.pidId)
-            putOpt("CMD", record.command.trim().uppercase(Locale.ROOT))
-            putOpt("NM", record.name.trim())
+            putOpt("CMD", record.command.orEmpty().trim().uppercase(Locale.ROOT))
+            putOpt("NM", record.name.orEmpty().trim())
             putOpt("SNM", record.shortName?.trim()?.ifEmpty { null })
             putOpt("HDR", record.header?.trim()?.uppercase(Locale.ROOT)?.ifEmpty { null })
             putOpt("TP", details.type)
