@@ -10,10 +10,17 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
 import java.io.File
 
-/** Exercises editing against a small real SQLite database, not mocks. */
+/**
+ * Exercises editing against a small real SQLite database, not mocks.
+ *
+ * The SDK is pinned because the build stages exactly one android-all jar (see
+ * `robolectricSdkJars` in the module build file) instead of downloading one at test time.
+ */
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class VehicleCatalogTest {
     private lateinit var context: Context
     private lateinit var databaseFile: File
