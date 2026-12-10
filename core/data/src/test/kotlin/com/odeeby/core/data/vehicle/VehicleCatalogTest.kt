@@ -25,7 +25,7 @@ class VehicleCatalogTest {
         databaseFile.parentFile?.mkdirs()
         databaseFile.delete()
         SQLiteDatabase.openOrCreateDatabase(databaseFile, null).use { database ->
-            database.execSQL(SCHEMA)
+            SCHEMA.forEach(database::execSQL)
         }
     }
 
@@ -76,7 +76,13 @@ class VehicleCatalogTest {
         val modelId = catalog.addModel(brandId, "Test model")
         val profile = catalog.createProfile(modelId, "test-alias")
         val original = PidRecord(
-            profile.shard, profile.docKey, -1, "010C", "Engine speed", "RPM", "7E0",
+            profile.shard,
+            profile.docKey,
+            -1,
+            "010C",
+            "Engine speed",
+            "RPM",
+            "7E0",
             PidDetails(pidId = 77, type = 3, multiplier = 1.0),
         )
         catalog.savePid(original)
@@ -111,28 +117,20 @@ class VehicleCatalogTest {
 
     companion object {
         private const val DATABASE_NAME = "vehicle_catalog.db"
-        private const val SCHEMA = """
-            CREATE TABLE brands(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
-            CREATE TABLE models(id INTEGER PRIMARY KEY, brand_id INTEGER NOT NULL, name TEXT NOT NULL);
-            CREATE TABLE catalog(model_id INTEGER NOT NULL, alias TEXT NOT NULL, PRIMARY KEY(model_id, alias));
-            CREATE TABLE profiles(
-                shard INTEGER NOT NULL, doc_key TEXT NOT NULL, pi INTEGER,
-                pid_count INTEGER NOT NULL, aliases_json TEXT NOT NULL,
-                metadata_json TEXT NOT NULL, PRIMARY KEY(shard, doc_key)
-            );
-            CREATE TABLE profile_aliases(
-                alias TEXT PRIMARY KEY, shard INTEGER NOT NULL, doc_key TEXT NOT NULL
-            );
-            CREATE TABLE pids(
-                shard INTEGER NOT NULL, doc_key TEXT NOT NULL, seq INTEGER NOT NULL,
-                pid_id INTEGER, cmd TEXT, name TEXT, short_name TEXT, header TEXT,
-                tp INTEGER, unit INTEGER, max REAL, min REAL, mul REAL, div REAL,
-                ofs REAL, raw_json TEXT NOT NULL, PRIMARY KEY(shard, doc_key, seq)
-            );
-            CREATE TABLE dtcs(
-                source TEXT NOT NULL, seq INTEGER NOT NULL, type INTEGER NOT NULL,
-                code TEXT NOT NULL, description TEXT NOT NULL, PRIMARY KEY(source, seq)
-            );
-        """
+        private val SCHEMA = listOf(
+            "CREATE TABLE brands (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE)",
+            "CREATE TABLE models (id INTEGER PRIMARY KEY, brand_id INTEGER NOT NULL, name TEXT NOT NULL)",
+            "CREATE TABLE catalog (model_id INTEGER NOT NULL, alias TEXT NOT NULL, PRIMARY KEY (model_id, alias))",
+            "CREATE TABLE profiles (shard INTEGER NOT NULL, doc_key TEXT NOT NULL, pi INTEGER, " +
+                "pid_count INTEGER NOT NULL, aliases_json TEXT NOT NULL, metadata_json TEXT NOT NULL, " +
+                "PRIMARY KEY (shard, doc_key))",
+            "CREATE TABLE profile_aliases (alias TEXT PRIMARY KEY, shard INTEGER NOT NULL, doc_key TEXT NOT NULL)",
+            "CREATE TABLE pids (shard INTEGER NOT NULL, doc_key TEXT NOT NULL, seq INTEGER NOT NULL, " +
+                "pid_id INTEGER, cmd TEXT, name TEXT, short_name TEXT, header TEXT, tp INTEGER, unit INTEGER, " +
+                "max REAL, min REAL, mul REAL, div REAL, ofs REAL, raw_json TEXT NOT NULL, " +
+                "PRIMARY KEY (shard, doc_key, seq))",
+            "CREATE TABLE dtcs (source TEXT NOT NULL, seq INTEGER NOT NULL, type INTEGER NOT NULL, " +
+                "code TEXT NOT NULL, description TEXT NOT NULL, PRIMARY KEY (source, seq))",
+        )
     }
 }
