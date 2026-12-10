@@ -200,31 +200,34 @@ internal object CatalogAssetInstaller {
      * True when the file opens, passes integrity_check and has the required tables.
      *
      * Android opens SQLite lazily, so a file that is not a database only fails
-     * on the first query. Both the open and the inspection are therefore inside
-     * the same guard: whatever goes wrong becomes a problem string, never an
-     * exception that escapes to a caller that is about to replace a user file.
+     * on the first query. Both the open and the inspection are therefore guarded:
+     * whatever goes wrong becomes a problem string, never an exception escaping
+     * to a caller that is about to replace a user file.
      */
     fun verify(file: File): List<String> {
-        val problems = mutableListOf<String>()
         val database = try {
             SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY)
         } catch (error: Exception) {
-            return listOf("not a readable SQLite database: ${error.message}")
+            return unreadable(error)
         }
-        try {
-            database.use {
-                val integrity = it.rawQuery("PRAGMA integrity_check", null).use { cursor ->
-                    when {
-                        cursor.moveToFirst() -> cursor.getString(0)
-                        else -> "no result"
-                    }
-                }
-                if (!integrity.equals("ok", ignoreCase = true)) problems += "integrity_check said: $integrity"
-                val present = tableNames(it)
-                CatalogTables.required.filterNot(present::contains).forEach { problems += "missing table $it" }
-            }
+        return try {
+            database.use { problemList(it) }
         } catch (error: Exception) {
-            return listOf("not a readable SQLite database: ${error.message}")
+            unreadable(error)
+        }
+    }
+
+    private fun unreadable(error: Exception): List<String> =
+        listOf("not a readable SQLite database: ${error.message}")
+
+    private fun problemList(database: SQLiteDatabase): List<String> {
+        val problems = mutableListOf<String>()
+        val integrity = database.rawQuery("PRAGMA integrity_check", null).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0) else "no result"
+        }
+        if (!integrity.equals("ok", ignoreCase = true)) problems += "integrity_check said: $integrity"
+        CatalogTables.required.filterNot(tableNames(database)::contains).forEach {
+            problems += "missing table $it"
         }
         return problems
     }
