@@ -1,0 +1,392 @@
+package com.odeeby.core.data.vehicle
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.Cursor
+import android.database.sqlite.SQLiteDatabase
+import java.io.Closeable
+import java.util.Locale
+import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * The complete offline vehicle catalog.
+ *
+ * The bundled data is copied to writable app storage on first use. Edits are
+ * made to that copy, so adding or changing records never modifies the asset
+ * and an app reinstall is required only if the user deliberately resets it.
+ */
+class VehicleCatalog(context: Context) : Closeable {
+    private val database by lazy { CatalogAssetInstaller.openWritable(context) }
+
+    fun stats(): CatalogStats = CatalogStats(
+        brands = count("brands"),
+        models = count("models"),
+        profiles = count("profiles"),
+        pids = count("pids"),
+        dtcCodes = count("dtcs"),
+    )
+
+    fun brands(filter: String = ""): List<Brand> = query(
+        "SELECT id, name FROM brands WHERE name LIKE ? ORDER BY name COLLATE NOCASE",
+        arrayOf(like(filter)),
+    ) { Brand(it.long("id"), it.string("name")) }
+
+    fun models(brandId: Long, filter: String = ""): List<VehicleModel> = query(
+        "SELECT id, brand_id, name FROM models " +
+            "WHERE brand_id = ? AND name LIKE ? ORDER BY name COLLATE NOCASE",
+        arrayOf(brandId.toString(), like(filter)),
+    ) { VehicleModel(it.long("id"), it.long("brand_id"), it.string("name")) }
+
+    fun profilesForModel(modelId: Long): List<ProfileSummary> = query(
+        "SELECT p.shard, p.doc_key, p.pi, p.pid_count, p.aliases_json " +
+            "FROM catalog c " +
+            "JOIN profile_aliases pa ON pa.alias = c.alias " +
+            "JOIN profiles p ON p.shard = pa.shard AND p.doc_key = pa.doc_key " +
+            "WHERE c.model_id = ? GROUP BY p.shard, p.doc_key ORDER BY p.shard, p.doc_key",
+        arrayOf(modelId.toString()),
+    ) { cursor ->
+        ProfileSummary(
+            shard = cursor.int("shard"),
+            docKey = cursor.string("doc_key"),
+            profileId = cursor.nullableLong("pi"),
+            pidCount = cursor.int("pid_count"),
+            aliases = stringArray(cursor.string("aliases_json")),
+        )
+    }
+
+    fun pids(shard: Int, docKey: String, filter: String = ""): List<PidRecord> {
+        val hasFilter = filter.isNotBlank()
+        val sql = "SELECT seq, pid_id, cmd, name, short_name, header, tp, unit, " +
+            "max, min, mul, div, ofs FROM pids WHERE shard = ? AND doc_key = ?" +
+            (if (hasFilter) " AND (name LIKE ? OR short_name LIKE ? OR cmd LIKE ?)" else "") +
+            " ORDER BY seq LIMIT 1000"
+        val args = if (hasFilter) {
+            arrayOf(shard.toString(), docKey, like(filter), like(filter), like(filter))
+        } else {
+            arrayOf(shard.toString(), docKey)
+        }
+        return query(sql, args) { cursor ->
+            PidRecord(
+                shard = shard,
+                docKey = docKey,
+                seq = cursor.int("seq"),
+                command = cursor.nullableString("cmd"),
+                name = cursor.nullableString("name"),
+                shortName = cursor.nullableString("short_name"),
+                header = cursor.nullableString("header"),
+                details = PidDetails(
+                    pidId = cursor.nullableLong("pid_id"),
+                    type = cursor.nullableInt("tp"),
+                    unit = cursor.nullableInt("unit"),
+                    maximum = cursor.nullableDouble("max"),
+                    minimum = cursor.nullableDouble("min"),
+                    multiplier = cursor.nullableDouble("mul"),
+                    divisor = cursor.nullableDouble("div"),
+                    offset = cursor.nullableDouble("ofs"),
+                ),
+            )
+        }
+    }
+
+    fun findDtc(code: String): List<DtcRecord> = query(
+        "SELECT source, seq, code, description FROM dtcs WHERE code = ? ORDER BY source, seq",
+        arrayOf(code.trim().uppercase(Locale.ROOT)),
+    ) { DtcRecord(it.string("source"), it.int("seq"), it.string("code"), it.string("description")) }
+
+    fun addBrand(name: String): Long {
+        val id = nextId("brands", "id")
+        val values = ContentValues().apply {
+            put("id", id)
+            put("name", required(name, "Brand name"))
+        }
+        database.insertOrThrow("brands", null, values)
+        return id
+    }
+
+    fun renameBrand(id: Long, name: String) {
+        val changed = database.update(
+            "brands",
+            ContentValues().apply { put("name", required(name, "Brand name")) },
+            "id = ?",
+            arrayOf(id.toString()),
+        )
+        check(changed == 1) { "That brand no longer exists." }
+    }
+
+    fun addModel(brandId: Long, name: String): Long {
+        require(exists("brands", "id", brandId)) { "Choose a brand first." }
+        val id = nextId("models", "id")
+        val values = ContentValues().apply {
+            put("id", id)
+            put("brand_id", brandId)
+            put("name", required(name, "Model name"))
+        }
+        database.insertOrThrow("models", null, values)
+        return id
+    }
+
+    fun renameModel(id: Long, name: String) {
+        val changed = database.update(
+            "models",
+            ContentValues().apply { put("name", required(name, "Model name")) },
+            "id = ?",
+            arrayOf(id.toString()),
+        )
+        check(changed == 1) { "That model no longer exists." }
+    }
+
+    /** Creates a custom profile and links it to [modelId] through one alias. */
+    fun createProfile(modelId: Long, requestedAlias: String): ProfileSummary {
+        require(exists("models", "id", modelId)) { "Choose a model first." }
+        val alias = requestedAlias.trim().ifEmpty { "custom:${UUID.randomUUID()}" }
+        require(!aliasExists(alias)) { "That alias is already in use." }
+        val docKey = nextCustomDocKey().toString()
+        val summary = ProfileSummary(CUSTOM_SHARD, docKey, null, 0, listOf(alias))
+        database.beginTransaction()
+        try {
+            database.insertOrThrow(
+                "profiles",
+                null,
+                ContentValues().apply {
+                    put("shard", CUSTOM_SHARD)
+                    put("doc_key", docKey)
+                    putNull("pi")
+                    put("pid_count", 0)
+                    put("aliases_json", JSONArray().put(alias).toString())
+                    put("metadata_json", JSONObject().put("custom", true).toString())
+                },
+            )
+            database.insertOrThrow(
+                "profile_aliases",
+                null,
+                ContentValues().apply {
+                    put("alias", alias)
+                    put("shard", CUSTOM_SHARD)
+                    put("doc_key", docKey)
+                },
+            )
+            database.insertOrThrow(
+                "catalog",
+                null,
+                ContentValues().apply {
+                    put("model_id", modelId)
+                    put("alias", alias)
+                },
+            )
+            database.setTransactionSuccessful()
+        } finally {
+            database.endTransaction()
+        }
+        return summary
+    }
+
+    /** Inserts a PID when seq is negative, otherwise updates that PID. */
+    fun savePid(record: PidRecord) {
+        require(record.command?.isNotBlank() == true) { "A command is required." }
+        require(record.name?.isNotBlank() == true) { "A PID name is required." }
+        val seq = if (record.seq < 0) nextPidSeq(record.shard, record.docKey) else record.seq
+        val existing = if (record.seq >= 0) readExistingPid(record) else null
+        val effective = record.copy(
+            seq = seq,
+            details = record.details.copy(
+                pidId = record.details.pidId ?: existing?.pidId,
+                type = record.details.type ?: existing?.type,
+            ),
+        )
+        val values = pidValues(effective, existing?.rawJson)
+        if (record.seq < 0) {
+            database.insertOrThrow("pids", null, values)
+        } else {
+            val changed = database.update(
+                "pids",
+                values,
+                "shard = ? AND doc_key = ? AND seq = ?",
+                arrayOf(record.shard.toString(), record.docKey, seq.toString()),
+            )
+            check(changed == 1) { "That PID no longer exists." }
+        }
+        updatePidCount(record.shard, record.docKey)
+    }
+
+    fun deletePid(record: PidRecord) {
+        database.delete(
+            "pids",
+            "shard = ? AND doc_key = ? AND seq = ?",
+            arrayOf(record.shard.toString(), record.docKey, record.seq.toString()),
+        )
+        updatePidCount(record.shard, record.docKey)
+    }
+
+    fun addDtc(source: String, code: String, description: String): DtcRecord {
+        val cleanSource = required(source, "Source").uppercase(Locale.ROOT)
+        val cleanCode = required(code, "DTC code").uppercase(Locale.ROOT)
+        val cleanDescription = required(description, "Description")
+        val seq = nextDtcSeq(cleanSource)
+        database.insertOrThrow(
+            "dtcs",
+            null,
+            ContentValues().apply {
+                put("source", cleanSource)
+                put("seq", seq)
+                put("type", 0)
+                put("code", cleanCode)
+                put("description", cleanDescription)
+            },
+        )
+        return DtcRecord(cleanSource, seq, cleanCode, cleanDescription)
+    }
+
+    override fun close() {
+        if (database.isInitialized()) database.close()
+    }
+
+    private fun pidValues(record: PidRecord, originalJson: String?): ContentValues {
+        val details = record.details
+        return ContentValues().apply {
+            put("shard", record.shard)
+            put("doc_key", record.docKey)
+            put("seq", record.seq)
+            putNullable("pid_id", details.pidId)
+            put("cmd", record.command.trim().uppercase(Locale.ROOT))
+            put("name", record.name.trim())
+            putNullable("short_name", record.shortName?.trim()?.ifEmpty { null })
+            putNullable("header", record.header?.trim()?.uppercase(Locale.ROOT)?.ifEmpty { null })
+            putNullable("tp", details.type)
+            putNullable("unit", details.unit)
+            putNullable("max", details.maximum)
+            putNullable("min", details.minimum)
+            putNullable("mul", details.multiplier)
+            putNullable("div", details.divisor)
+            putNullable("ofs", details.offset)
+            put("raw_json", pidJson(record, originalJson))
+        }
+    }
+
+    private fun pidJson(record: PidRecord, originalJson: String?): String {
+        val details = record.details
+        val json = if (originalJson.isNullOrBlank()) JSONObject() else JSONObject(originalJson)
+        return json.apply {
+            putOpt("Id", details.pidId)
+            putOpt("CMD", record.command.trim().uppercase(Locale.ROOT))
+            putOpt("NM", record.name.trim())
+            putOpt("SNM", record.shortName?.trim()?.ifEmpty { null })
+            putOpt("HDR", record.header?.trim()?.uppercase(Locale.ROOT)?.ifEmpty { null })
+            putOpt("TP", details.type)
+            putOpt("UN", details.unit)
+            putOpt("MAX", details.maximum)
+            putOpt("MIN", details.minimum)
+            putOpt("MUL", details.multiplier)
+            putOpt("DIV", details.divisor)
+            putOpt("OFS", details.offset)
+        }.toString()
+    }
+
+    private fun readExistingPid(record: PidRecord): ExistingPid? = database.rawQuery(
+        "SELECT pid_id, tp, raw_json FROM pids WHERE shard = ? AND doc_key = ? AND seq = ?",
+        arrayOf(record.shard.toString(), record.docKey, record.seq.toString()),
+    ).use { cursor ->
+        if (!cursor.moveToFirst()) return@use null
+        ExistingPid(
+            pidId = cursor.nullableLong("pid_id"),
+            type = cursor.nullableInt("tp"),
+            rawJson = cursor.string("raw_json"),
+        )
+    }
+
+    private data class ExistingPid(val pidId: Long?, val type: Int?, val rawJson: String)
+
+    private fun updatePidCount(shard: Int, docKey: String) {
+        database.execSQL(
+            "UPDATE profiles SET pid_count = " +
+                "(SELECT count(*) FROM pids WHERE shard = ? AND doc_key = ?) " +
+                "WHERE shard = ? AND doc_key = ?",
+            arrayOf(shard, docKey, shard, docKey),
+        )
+    }
+
+    private fun nextCustomDocKey(): Long = scalarLong(
+        "SELECT COALESCE(MAX(CAST(doc_key AS INTEGER)), -1) + 1 FROM profiles WHERE shard = ?",
+        arrayOf(CUSTOM_SHARD.toString()),
+    )
+
+    private fun nextPidSeq(shard: Int, docKey: String): Int = scalarLong(
+        "SELECT COALESCE(MAX(seq), -1) + 1 FROM pids WHERE shard = ? AND doc_key = ?",
+        arrayOf(shard.toString(), docKey),
+    ).toInt()
+
+    private fun nextDtcSeq(source: String): Int = scalarLong(
+        "SELECT COALESCE(MAX(seq), -1) + 1 FROM dtcs WHERE source = ?",
+        arrayOf(source),
+    ).toInt()
+
+    private fun nextId(table: String, column: String): Long = scalarLong(
+        "SELECT COALESCE(MAX($column), 0) + 1 FROM $table",
+        emptyArray(),
+    )
+
+    private fun count(table: String): Int = scalarLong("SELECT count(*) FROM $table", emptyArray()).toInt()
+
+    private fun exists(table: String, column: String, id: Long): Boolean = scalarLong(
+        "SELECT count(*) FROM $table WHERE $column = ?",
+        arrayOf(id.toString()),
+    ) > 0
+
+    private fun aliasExists(alias: String): Boolean = scalarLong(
+        "SELECT count(*) FROM profile_aliases WHERE alias = ?",
+        arrayOf(alias),
+    ) > 0
+
+    private fun scalarLong(sql: String, args: Array<String>): Long = database.rawQuery(sql, args).use {
+        it.moveToFirst()
+        it.getLong(0)
+    }
+
+    private fun <T> query(sql: String, args: Array<String>, mapper: (Cursor) -> T): List<T> =
+        database.rawQuery(sql, args).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(mapper(cursor))
+            }
+        }
+
+    private fun stringArray(json: String): List<String> = runCatching {
+        val array = JSONArray(json)
+        List(array.length()) { array.getString(it) }
+    }.getOrDefault(emptyList())
+
+    private fun required(value: String, label: String): String =
+        value.trim().also { require(it.isNotEmpty()) { "$label is required." } }
+
+    private fun like(filter: String): String = "%${filter.trim()}%"
+
+    private fun Cursor.index(column: String): Int = getColumnIndexOrThrow(column)
+    private fun Cursor.string(column: String): String = getString(index(column))
+    private fun Cursor.int(column: String): Int = getInt(index(column))
+    private fun Cursor.long(column: String): Long = getLong(index(column))
+    private fun Cursor.nullableString(column: String): String? = if (isNull(index(column))) null else string(column)
+    private fun Cursor.nullableInt(column: String): Int? = if (isNull(index(column))) null else int(column)
+    private fun Cursor.nullableLong(column: String): Long? = if (isNull(index(column))) null else long(column)
+    private fun Cursor.nullableDouble(column: String): Double? = if (isNull(index(column))) null else getDouble(index(column))
+
+    private fun ContentValues.putNullable(key: String, value: String?) {
+        if (value == null) putNull(key) else put(key, value)
+    }
+
+    private fun ContentValues.putNullable(key: String, value: Int?) {
+        if (value == null) putNull(key) else put(key, value)
+    }
+
+    private fun ContentValues.putNullable(key: String, value: Long?) {
+        if (value == null) putNull(key) else put(key, value)
+    }
+
+    private fun ContentValues.putNullable(key: String, value: Double?) {
+        if (value == null) putNull(key) else put(key, value)
+    }
+
+    companion object {
+        /** Custom profiles live in their own shard and never collide with the bundled records. */
+        const val CUSTOM_SHARD = 90
+    }
+}

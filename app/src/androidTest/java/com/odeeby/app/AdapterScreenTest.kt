@@ -43,6 +43,7 @@ class AdapterScreenTest {
                         onSelfTest = {},
                         onTerminal = {},
                         onVehicle = {},
+                        onDatabase = {},
                     ),
                 )
             }
@@ -60,7 +61,7 @@ class AdapterScreenTest {
                     state = AdapterState(link = LinkState.CONNECTED, voltage = 11.4),
                     list = AdapterList(emptyList(), false, null, true),
                     busy = false,
-                    actions = AdapterActions({}, {}, {}, {}, {}, {}, {}),
+                    actions = AdapterActions({}, {}, {}, {}, {}, {}, {}, {}),
                 )
             }
         }

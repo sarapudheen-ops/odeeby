@@ -39,6 +39,7 @@ data class AdapterActions(
     val onSelfTest: () -> Unit,
     val onTerminal: () -> Unit,
     val onVehicle: () -> Unit,
+    val onDatabase: () -> Unit,
 )
 
 /** One immutable snapshot of everything the adapter screen draws. */
@@ -184,6 +185,7 @@ private fun ConnectionCard(
                     OutlinedButton(onClick = actions.onScan, enabled = bluetoothReady && !busy) { Text("Scan for BLE") }
                 }
             }
+            TextButton(onClick = actions.onDatabase) { Text("Vehicle database") }
         }
     }
 }

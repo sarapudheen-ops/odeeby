@@ -3,6 +3,7 @@ package com.odeeby.app
 import android.app.Application
 import com.odeeby.app.adapter.AdapterConnectionManager
 import com.odeeby.app.diagnostics.DiagnosticsRepository
+import com.odeeby.core.data.vehicle.VehicleCatalog
 import com.odeeby.core.obd.ObdService
 
 /**
@@ -19,6 +20,9 @@ import com.odeeby.core.obd.ObdService
 class OdeebyApp : Application() {
 
     val connections: AdapterConnectionManager by lazy { AdapterConnectionManager(this) }
+
+    /** Shared writable catalog; the first open unpacks the bundled database. */
+    val vehicleCatalog: VehicleCatalog by lazy { VehicleCatalog(this) }
 
     /**
      * The last read of the car. It outlives a screen rotation so the values a

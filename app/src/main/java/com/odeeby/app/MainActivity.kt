@@ -37,6 +37,7 @@ import com.odeeby.app.ui.adapter.AdapterList
 import com.odeeby.app.ui.adapter.AdapterScreen
 import com.odeeby.app.ui.adapter.AdapterViewModel
 import com.odeeby.app.ui.adapter.SelfTestScreen
+import com.odeeby.app.ui.database.DatabaseScreen
 import com.odeeby.app.ui.diagnostics.VehicleActions
 import com.odeeby.app.ui.diagnostics.VehicleScreen
 import com.odeeby.app.ui.terminal.TerminalActions
@@ -58,7 +59,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Screen { ADAPTER, VEHICLE, SELF_TEST, TERMINAL }
+private enum class Screen { ADAPTER, VEHICLE, SELF_TEST, TERMINAL, DATABASE }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -91,6 +92,7 @@ private fun OdeebyApp(viewModel: AdapterViewModel = viewModel()) {
                             Screen.VEHICLE -> "Vehicle"
                             Screen.SELF_TEST -> "Self-test"
                             Screen.TERMINAL -> "Raw terminal"
+                            Screen.DATABASE -> "Vehicle database"
                         },
                     )
                 },
@@ -141,6 +143,7 @@ private fun ScreenBody(
                     onNavigate(Screen.VEHICLE)
                     viewModel.readVehicle()
                 },
+                onDatabase = { onNavigate(Screen.DATABASE) },
             ),
             modifier = modifier,
         )
@@ -182,6 +185,10 @@ private fun ScreenBody(
             running = ui.selfTestRunning,
             progress = ui.selfTestProgress,
             onRun = viewModel::runSelfTest,
+            onBack = { onNavigate(Screen.ADAPTER) },
+            modifier = modifier,
+        )
+        Screen.DATABASE -> DatabaseScreen(
             onBack = { onNavigate(Screen.ADAPTER) },
             modifier = modifier,
         )

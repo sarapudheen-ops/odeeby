@@ -1,0 +1,138 @@
+package com.odeeby.core.data.vehicle
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import java.io.File
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+
+/** Exercises editing against a small real SQLite database, not mocks. */
+@RunWith(RobolectricTestRunner::class)
+class VehicleCatalogTest {
+    private lateinit var context: Context
+    private lateinit var databaseFile: File
+
+    @Before
+    fun setUp() {
+        context = RuntimeEnvironment.getApplication()
+        databaseFile = context.getDatabasePath(DATABASE_NAME)
+        databaseFile.parentFile?.mkdirs()
+        databaseFile.delete()
+        SQLiteDatabase.openOrCreateDatabase(databaseFile, null).use { database ->
+            database.execSQL(SCHEMA)
+        }
+    }
+
+    @After
+    fun tearDown() {
+        databaseFile.delete()
+    }
+
+    @Test
+    fun custom_records_are_saved_and_can_be_read_again() {
+        val catalog = VehicleCatalog(context)
+        val brandId = catalog.addBrand("Test brand")
+        val modelId = catalog.addModel(brandId, "Test model")
+        val profile = catalog.createProfile(modelId, "test-alias")
+        catalog.savePid(
+            PidRecord(
+                shard = profile.shard,
+                docKey = profile.docKey,
+                seq = -1,
+                command = "010c",
+                name = "Engine speed",
+                shortName = "RPM",
+                header = "7E0",
+                details = PidDetails(multiplier = 0.25, unit = 12),
+            ),
+        )
+        catalog.addDtc("custom", "p1234", "Test trouble code")
+        catalog.close()
+
+        val reopened = VehicleCatalog(context)
+        assertEquals(1, reopened.brands().size)
+        assertEquals(1, reopened.models(brandId).size)
+        val profiles = reopened.profilesForModel(modelId)
+        assertEquals(1, profiles.size)
+        assertEquals(1, profiles[0].pidCount)
+        val pids = reopened.pids(profile.shard, profile.docKey)
+        assertEquals("010C", pids[0].command)
+        assertEquals(0.25, pids[0].details.multiplier!!, 0.0001)
+        assertEquals("Test trouble code", reopened.findDtc("P1234")[0].description)
+        assertTrue(reopened.stats().pids == 1)
+        reopened.close()
+    }
+
+    @Test
+    fun editing_a_pid_preserves_its_original_metadata() {
+        val catalog = VehicleCatalog(context)
+        val brandId = catalog.addBrand("Test brand")
+        val modelId = catalog.addModel(brandId, "Test model")
+        val profile = catalog.createProfile(modelId, "test-alias")
+        val original = PidRecord(
+            profile.shard, profile.docKey, -1, "010C", "Engine speed", "RPM", "7E0",
+            PidDetails(pidId = 77, type = 3, multiplier = 1.0),
+        )
+        catalog.savePid(original)
+        SQLiteDatabase.openDatabase(databaseFile.path, null, SQLiteDatabase.OPEN_READWRITE).use {
+            it.execSQL("UPDATE pids SET raw_json = '{\"CMD\":\"010C\",\"CUSTOM\":\"keep\"}'")
+        }
+        catalog.savePid(original.copy(seq = 0, details = PidDetails(multiplier = 2.0)))
+
+        val edited = catalog.pids(profile.shard, profile.docKey)[0]
+        assertEquals(77L, edited.details.pidId)
+        assertEquals(3, edited.details.type)
+        SQLiteDatabase.openDatabase(databaseFile.path, null, SQLiteDatabase.OPEN_READONLY).use {
+            val json = it.rawQuery("SELECT raw_json FROM pids", null).use { cursor ->
+                cursor.moveToFirst()
+                cursor.getString(0)
+            }
+            assertTrue(json.contains("CUSTOM"))
+            assertTrue(json.contains("keep"))
+        }
+        catalog.close()
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun duplicate_profile_alias_is_rejected() {
+        val catalog = VehicleCatalog(context)
+        val brandId = catalog.addBrand("Test brand")
+        val modelId = catalog.addModel(brandId, "Test model")
+        catalog.createProfile(modelId, "duplicate")
+        catalog.createProfile(modelId, "duplicate")
+        catalog.close()
+    }
+
+    companion object {
+        private const val DATABASE_NAME = "vehicle_catalog.db"
+        private const val SCHEMA = """
+            CREATE TABLE brands(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+            CREATE TABLE models(id INTEGER PRIMARY KEY, brand_id INTEGER NOT NULL, name TEXT NOT NULL);
+            CREATE TABLE catalog(model_id INTEGER NOT NULL, alias TEXT NOT NULL, PRIMARY KEY(model_id, alias));
+            CREATE TABLE profiles(
+                shard INTEGER NOT NULL, doc_key TEXT NOT NULL, pi INTEGER,
+                pid_count INTEGER NOT NULL, aliases_json TEXT NOT NULL,
+                metadata_json TEXT NOT NULL, PRIMARY KEY(shard, doc_key)
+            );
+            CREATE TABLE profile_aliases(
+                alias TEXT PRIMARY KEY, shard INTEGER NOT NULL, doc_key TEXT NOT NULL
+            );
+            CREATE TABLE pids(
+                shard INTEGER NOT NULL, doc_key TEXT NOT NULL, seq INTEGER NOT NULL,
+                pid_id INTEGER, cmd TEXT, name TEXT, short_name TEXT, header TEXT,
+                tp INTEGER, unit INTEGER, max REAL, min REAL, mul REAL, div REAL,
+                ofs REAL, raw_json TEXT NOT NULL, PRIMARY KEY(shard, doc_key, seq)
+            );
+            CREATE TABLE dtcs(
+                source TEXT NOT NULL, seq INTEGER NOT NULL, type INTEGER NOT NULL,
+                code TEXT NOT NULL, description TEXT NOT NULL, PRIMARY KEY(source, seq)
+            );
+        """
+    }
+}

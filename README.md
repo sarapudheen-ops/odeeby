@@ -26,7 +26,7 @@ Everything is built, tested and released by GitHub Actions. There is no local An
 | `:core:obd` | Pure-Kotlin protocol model, command queue, safety gate |
 | `:core:simulator` | Fake vLinker MC+ and stateful simulated ECUs for tests |
 | `:core:transport-bt` | Bluetooth Classic SPP (preferred) and BLE transports |
-| `:core:data` | Empty. The build file and manifest exist so the module wiring is in place; no user data is stored yet. |
+| `:core:data` | Room user data, DataStore settings, bundled editable vehicle catalog |
 
 Exceptions kept on purpose: `.editorconfig` (ktlint rules) and
 `config/detekt/detekt.yml` (detekt thresholds). `tools/ci_report_tests.py` is the only script
@@ -37,6 +37,25 @@ in `tools/`; it turns the Gradle XML results into the CI summary.
 Read-only by default. Every non-read request must pass `SafetyGate` with a one-shot,
 request-bound `WriteGrant`. Clearing codes, actuator tests and coding are separately gated.
 Identification DIDs are read-only except F198/F199. The raw terminal cannot obtain a grant.
+
+## Vehicle catalog
+
+The app includes the complete offline vehicle catalog as a roughly 31 MB compressed asset in
+`core/data/src/main/assets/vehicle_catalog.db.gz`. On first use it is unpacked to a writable,
+approximately 139 MB database in app-private storage. The bundled asset is never modified.
+
+Open **Vehicle database** on the adapter screen to:
+
+- Browse 189 brands, 2,863 models, 1,338 profiles and 128,915 PIDs.
+- Look up 51,294 DTC descriptions, with multiple sources shown separately.
+- Add or rename brands and models.
+- Create custom profiles and add, edit or delete their PIDs.
+- Add DTC descriptions when a code is missing.
+
+Custom profiles use shard 90 so they cannot collide with bundled profiles. Changes are committed
+to the writable copy and survive restarts and app updates. `VehicleCatalogTest` exercises editing
+and persistence against a real SQLite database. The raw extraction artifacts under
+`carscanner_raw_db/` are reference data only and are not loaded by the app.
 
 ## What works today
 
