@@ -16,8 +16,8 @@ class DtcRepository internal constructor(private val database: () -> SQLiteDatab
     /** Every source, with the count the source table records. */
     fun sources(): List<DtcSourceOption> = CatalogSql.query(
         database(),
-        "SELECT id, name FROM dtc_sources ORDER BY name COLLATE NOCASE",
-    ) { DtcSourceOption(it.string("id"), it.string("name")) }
+        "SELECT id, name, count FROM dtc_sources ORDER BY name COLLATE NOCASE",
+    ) { DtcSourceOption(it.string("id"), it.string("name"), it.int("count")) }
 
     /** The languages that already have translations, for the filter chips. */
     fun languages(): List<DtcLanguage> = CatalogSql.query(

@@ -245,8 +245,8 @@ data class CatalogStats(
 /** Identifies one profile without loading it. */
 data class ProfileRef(val shard: Int, val docKey: String)
 
-/** A source that can be picked for a new DTC description. */
-data class DtcSourceOption(val id: String, val name: String)
+/** A source that can be picked for a new DTC description, with its stored row count. */
+data class DtcSourceOption(val id: String, val name: String, val count: Int)
 
 /** A language that already has translations, plus the count of them. */
 data class DtcLanguage(val lang: String, val count: Int)
