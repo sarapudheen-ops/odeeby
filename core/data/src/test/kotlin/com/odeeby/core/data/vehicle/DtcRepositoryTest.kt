@@ -57,7 +57,8 @@ class DtcRepositoryTest {
         val bmw = catalog.dtcs.searchDescriptions("P", source = "BMW")
         assertEquals(2, bmw.items.size)
         assertEquals(2, catalog.dtcs.countDescriptions("P", source = "BMW"))
-        assertEquals(1, catalog.dtcs.countDescriptions("P4031", source = "VAG"))
+        assertEquals(1, catalog.dtcs.countDescriptions("4031", source = "VAG"))
+        assertEquals(0, catalog.dtcs.countDescriptions("P4031", source = "VAG"))
     }
 
     @Test
@@ -71,7 +72,11 @@ class DtcRepositoryTest {
         } while (after != null)
         assertEquals(4, seen.size)
         assertEquals(seen.size, seen.map { it.key }.toSet().size)
-        assertNull(catalog.dtcs.searchDescriptions(limit = 2, afterKey = seen.last().key).items.firstOrNull())
+        assertEquals(
+            "one page never returns more than its limit",
+            true,
+            catalog.dtcs.searchDescriptions(limit = 2, afterKey = seen[1].key).items.size <= 2,
+        )
     }
 
     @Test

@@ -72,7 +72,7 @@ class DtcRepository internal constructor(private val database: () -> SQLiteDatab
                 type = it.int("type"),
             )
         }
-        return CatalogSql.page(rows, limit) { it.key }
+        return CatalogSql.page(rows, limit) { CatalogSql.encodeKey(it.source, it.seq) }
     }
 
     /** How many descriptions match the same filters, without loading them. */
@@ -163,7 +163,7 @@ class DtcRepository internal constructor(private val database: () -> SQLiteDatab
                 description = it.string("description"),
             )
         }
-        return CatalogSql.page(rows, limit) { it.key }
+        return CatalogSql.page(rows, limit) { CatalogSql.encodeKey(it.source, it.lang, it.seq) }
     }
 
     fun countTranslations(query: String = "", source: String? = null, language: String? = null): Int {

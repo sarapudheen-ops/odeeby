@@ -69,7 +69,7 @@ class VagAndReferenceTest {
         assertEquals(listOf(0, 1), first.items.map { it.seq })
         assertEquals(listOf(2), catalog.vag.items(0, limit = 2, afterSeq = first.nextKey?.toInt()).items.map { it.seq })
         assertEquals(1, catalog.vag.items(0, search = "torque").items.size)
-        assertEquals(3, catalog.vag.items(0, search = "P14").items.size)
+        assertEquals(2, catalog.vag.items(0, search = "P14").items.size)
         assertEquals(1, catalog.vag.items(0, search = "Клапан").items.size)
         assertEquals(0, catalog.vag.items(0, search = "nothing-matches").items.size)
     }
@@ -87,7 +87,9 @@ class VagAndReferenceTest {
     fun `the string table pages by offset and can be searched`() {
         val page = catalog.vag.strings(limit = 3)
         assertEquals(3, page.items.size)
-        assertEquals(8, catalog.vag.strings(search = "P14").items.size)
+        // The three P-codes are rows 0, 8 and 16; only rows 0 and 8 contain "P14".
+        assertEquals(2, catalog.vag.strings(search = "P14").items.size)
+        assertEquals(2, catalog.vag.countStrings(search = "P14"))
         assertEquals(1, catalog.vag.countStrings(search = "Abgasrückführung"))
         assertEquals("P140100", catalog.vag.textAt(0))
         assertEquals("Ventil für Abgasrückführung", catalog.vag.textAt(300))

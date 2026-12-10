@@ -184,7 +184,7 @@ class VehicleCatalog(context: Context) : Closeable {
         require(
             CatalogSql.scalarLong(
                 database,
-                "SELECT count(*) FROM models WHERE brand_id = ? AND name = ?",
+                "SELECT count(*) FROM models WHERE brand_id = ? AND name = ? COLLATE NOCASE",
                 arrayOf(brandId.toString(), clean),
             ) == 0L,
         ) { "That brand already has a model called \"$clean\"." }
@@ -207,7 +207,7 @@ class VehicleCatalog(context: Context) : Closeable {
         require(
             CatalogSql.scalarLong(
                 database,
-                "SELECT count(*) FROM models WHERE brand_id = ? AND name = ? AND id <> ?",
+                "SELECT count(*) FROM models WHERE brand_id = ? AND name = ? COLLATE NOCASE AND id <> ?",
                 arrayOf(existing.brandId.toString(), clean, id.toString()),
             ) == 0L,
         ) { "That brand already has a model called \"$clean\"." }
@@ -605,7 +605,7 @@ class VehicleCatalog(context: Context) : Closeable {
 
     private fun nameExists(table: String, name: String, exceptId: Long? = null): Boolean {
         val args = mutableListOf(name)
-        val where = StringBuilder("WHERE name = ?")
+        val where = StringBuilder("WHERE name = ? COLLATE NOCASE")
         exceptId?.let {
             where.append(" AND id <> ?")
             args += it.toString()

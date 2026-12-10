@@ -116,13 +116,16 @@ class CatalogBackupTest {
         catalog.resetToBundled()
         val reopened = VehicleCatalog(context)
         try {
-            assertEquals(3, reopened.stats().brands)
+            // A reset really does unpack the bundled asset again, so the counts are the
+            // asset's own baseline (189 brands) and every fixture edit is gone.
+            assertEquals(189, reopened.stats().brands)
             assertNull(reopened.brands().firstOrNull { it.name == "Workshop brand" })
-            assertTrue(
-                "the reset sets the edited copy aside",
-                File(context.getDatabasePath(CatalogAssetInstaller.DATABASE_NAME).parentFile, "vehicle_catalog.db.before-reset")
-                    .let { !it.exists() || it.length() > 0 },
+            assertTrue("the fixture's extra DTC is gone", reopened.findDtc("P0420").isEmpty())
+            val setAside = File(
+                context.getDatabasePath(CatalogAssetInstaller.DATABASE_NAME).parentFile,
+                "vehicle_catalog.db.before-reset",
             )
+            assertTrue("the reset sets the edited copy aside", setAside.exists() && setAside.length() > 0)
         } finally {
             reopened.close()
         }
@@ -157,7 +160,7 @@ class CatalogBackupTest {
 
         val reopened = VehicleCatalog(context)
         try {
-            assertNotNull("the user's brand survives", reopened.brand(brandId))
+            assertEquals("the user's brand is unchanged", "Workshop brand", reopened.brand(brandId)?.name)
             assertEquals("the user's rename survives", "Acura (renamed)", reopened.brand(1)?.name)
             assertEquals("the new bundled brand is added", "Volvo", reopened.brands().first { it.id == 4L }.name)
             val storedProfile = reopened.profile(profile.shard, profile.docKey)
@@ -169,7 +172,8 @@ class CatalogBackupTest {
                 "Catalyst efficiency below threshold",
                 reopened.dtcs.descriptionsForCode("P0420").single().description,
             )
-            assertTrue(reopened.dtcs.sources().any { it.id == "NewSource" })
+            assertTrue("the new bundled source is added", reopened.dtcs.sources().any { it.id == "NewSource" })
+            assertEquals("three fixture brands plus the user's own plus the new one", 5, reopened.stats().brands)
         } finally {
             reopened.close()
         }
@@ -201,7 +205,6 @@ class CatalogBackupTest {
     fun `after a merge no alias or catalog row is orphaned`() {
         catalog.createProfile(3, "orphan-check")
         val asset = file.copyTo(File(scratch, "asset.db"), overwrite = true)
-        File(scratch, "newer.db").copyTo(file, overwrite = true)
         val merged = SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE)
         try {
             CatalogMerge.merge(merged, asset)

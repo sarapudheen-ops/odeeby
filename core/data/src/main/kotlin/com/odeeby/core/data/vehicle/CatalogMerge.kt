@@ -64,36 +64,40 @@ internal object CatalogMerge {
 
     // ------------------------------------------------- brands and models ---
 
+    /**
+     * Reconciles `brands` without emptying the table.
+     *
+     * The asset's rows are written first and the user's rows over them, so an
+     * existing brand keeps the user's name. `INSERT OR REPLACE` is used rather
+     * than a delete-and-rewrite: the table has child rows, and rewriting it
+     * would either trip the foreign key or briefly orphan every model.
+     */
     private fun mergeBrands(writable: SQLiteDatabase, asset: SQLiteDatabase) {
-        val assetRows = CatalogSql.query(asset, "SELECT id, name FROM brands") { cursor ->
-            cursor.long("id") to cursor.string("name")
+        val select = "SELECT id, name FROM brands"
+        for (row in CatalogSql.query(asset, select) { it.long("id") to it.string("name") }) {
+            upsertBrand(writable, row.first, row.second)
         }
-        val userRows = CatalogSql.query(writable, "SELECT id, name FROM brands") { cursor ->
-            cursor.long("id") to cursor.string("name")
+        for (row in CatalogSql.query(writable, select) { it.long("id") to it.string("name") }) {
+            upsertBrand(writable, row.first, row.second)
         }
-        val merged = linkedMapOf<Long, String>()
-        for ((id, name) in assetRows) merged[id] = name
-        // The user's copy wins for rows that exist in both, and adds its own.
-        for ((id, name) in userRows) merged[id] = name
-        writable.execSQL("DELETE FROM brands")
-        for ((id, name) in merged) {
-            writable.execSQL("INSERT INTO brands (id, name) VALUES (?, ?)", arrayOf(id, name))
-        }
+    }
+
+    private fun upsertBrand(writable: SQLiteDatabase, id: Long, name: String) {
+        writable.execSQL("INSERT OR REPLACE INTO brands (id, name) VALUES (?, ?)", arrayOf(id, name))
     }
 
     private data class ModelRow(val id: Long, val brandId: Long, val name: String)
 
+    /** Reconciles `models` the same way as [mergeBrands], keeping the user's names. */
     private fun mergeModels(writable: SQLiteDatabase, asset: SQLiteDatabase) {
         val select = "SELECT id, brand_id, name FROM models"
-        val merged = linkedMapOf<Long, ModelRow>()
-        for (row in CatalogSql.query(asset, select) { readModel(it) }) merged[row.id] = row
-        for (row in CatalogSql.query(writable, select) { readModel(it) }) merged[row.id] = row
         val brandIds = CatalogSql.query(writable, "SELECT id FROM brands") { it.getLong(0) }.toSet()
-        writable.execSQL("DELETE FROM models")
-        for (row in merged.values) {
+        val assetRows = CatalogSql.query(asset, select) { readModel(it) }
+        val userRows = CatalogSql.query(writable, select) { readModel(it) }
+        for (row in assetRows + userRows) {
             if (row.brandId !in brandIds) continue
             writable.execSQL(
-                "INSERT INTO models (id, brand_id, name) VALUES (?, ?, ?)",
+                "INSERT OR REPLACE INTO models (id, brand_id, name) VALUES (?, ?, ?)",
                 arrayOf(row.id, row.brandId, row.name),
             )
         }
@@ -192,6 +196,13 @@ internal object CatalogMerge {
 
     // ---------------------------------------------------- bundled tables ---
 
+    /**
+     * Replaces a reference table from the asset.
+     *
+     * None of the reference tables declares a foreign key, so the rows can be
+     * dropped and rewritten wholesale; this is the one place where the old
+     * rows really are discarded rather than reconciled.
+     */
     private fun replaceTable(writable: SQLiteDatabase, asset: SQLiteDatabase, table: String) {
         if (table !in CatalogAssetInstaller.tableNames(writable)) return
         writable.execSQL("DELETE FROM \"$table\"")
