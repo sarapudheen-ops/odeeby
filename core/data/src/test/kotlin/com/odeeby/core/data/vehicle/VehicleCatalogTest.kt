@@ -2,7 +2,6 @@ package com.odeeby.core.data.vehicle
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
-import java.io.File
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -11,6 +10,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import java.io.File
 
 /** Exercises editing against a small real SQLite database, not mocks. */
 @RunWith(RobolectricTestRunner::class)

@@ -3,11 +3,11 @@ package com.odeeby.core.data.vehicle
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.Closeable
 import java.util.Locale
 import java.util.UUID
-import org.json.JSONArray
-import org.json.JSONObject
 
 /**
  * The complete offline vehicle catalog.
