@@ -5,6 +5,7 @@ import com.odeeby.core.obd.ObdService
 import com.odeeby.core.simulator.Codes
 import com.odeeby.core.simulator.FakeAdapter
 import com.odeeby.core.simulator.ObdEcu
+import com.odeeby.core.simulator.SimulatedEcu
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
@@ -29,6 +30,36 @@ class DiagnosticsRepositoryTest {
         val session = AdapterSession(fake, CoroutineScope(Dispatchers.Unconfined))
         session.initialize()
         return DiagnosticsRepository { ObdService(session) } to session
+    }
+
+    @Test
+    fun `live ECU is the one that actually answered not the preferred one`() = runTest {
+        val fake = FakeAdapter(
+            ecuFactory = { selection ->
+                val id = "elm-${selection.atSp.lowercase()}"
+                listOf(
+                    object : SimulatedEcu {
+                        override val protocolId = id
+                        override val name = "Engine"
+                        override fun accepts(header: String?): Boolean = true
+                        override fun responseHeader(requestHeader: String?): String = "7E8"
+                        override fun handle(request: ByteArray, header: String?): ByteArray? = null
+                    },
+                    ObdEcu(protocolId = id, name = "Transmission", canResponseId = "7E9", rpm = 900),
+                )
+            },
+        )
+        val (repository, session) = repositoryFor(fake)
+        try {
+            repository.readIdentityAndCodes()
+            repository.readLiveValues(listOf(0x0C))
+            val snapshot = repository.snapshot.value
+            assertEquals("7E9", snapshot.liveEcuId)
+            assertEquals("7E9", snapshot.readinessEcuId)
+            assertEquals(900.0, snapshot.values[0x0C]?.value!!, 0.001)
+        } finally {
+            session.close()
+        }
     }
 
     @Test
@@ -96,6 +127,93 @@ class DiagnosticsRepositoryTest {
             assertEquals(listOf("CAL-001"), snapshot.calibrationIds)
             assertEquals(listOf("12345678"), snapshot.calibrationVerificationNumbers)
             assertEquals("ECM", snapshot.ecuName)
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun `freeze frame is not requested when there are no stored codes`() = runTest {
+        val requests = mutableListOf<Int>()
+        val fake = FakeAdapter(
+            ecuFactory = { selection ->
+                val id = "elm-${selection.atSp.lowercase()}"
+                val real = ObdEcu(protocolId = id, dtc = emptyList())
+                listOf(object : SimulatedEcu {
+                    override val protocolId = id
+                    override val name = real.name
+                    override fun accepts(header: String?): Boolean = real.accepts(header)
+                    override fun responseHeader(requestHeader: String?): String = real.responseHeader(requestHeader)
+                    override fun handle(request: ByteArray, header: String?): ByteArray? {
+                        val mode = request.getOrNull(0)?.toInt()?.and(0xFF) ?: -1
+                        if (mode == 0x02) requests += mode
+                        return real.handle(request, header)
+                    }
+                })
+            },
+        )
+        val (repository, session) = repositoryFor(fake)
+        try {
+            repository.readIdentityAndCodes()
+            assertTrue("no stored codes means no freeze-frame request, got $requests", requests.isEmpty())
+            assertNull(repository.snapshot.value.freezeFrame)
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun `mode 06 probe is capped and stops after two consecutive misses`() = runTest {
+        val requestedMids = mutableListOf<Int>()
+        val fake = FakeAdapter(
+            ecuFactory = { selection ->
+                val id = "elm-${selection.atSp.lowercase()}"
+                listOf(object : SimulatedEcu {
+                    override val protocolId = id
+                    override val name = "Engine"
+                    override fun accepts(header: String?): Boolean = true
+                    override fun responseHeader(requestHeader: String?): String = "7E8"
+                    override fun handle(request: ByteArray, header: String?): ByteArray? {
+                        val mode = request.getOrNull(0)?.toInt()?.and(0xFF) ?: return null
+                        return when (mode) {
+                            0x01 -> when (request.getOrNull(1)?.toInt()?.and(0xFF)) {
+                                0x00 -> byteArrayOf(0x41, 0x00, 0x00, 0x18, 0x00, 0x00)
+                                0x01 -> byteArrayOf(0x41, 0x01, 0x00, 0x07, 0xE7.toByte(), 0x04)
+                                0x20 -> byteArrayOf(0x41, 0x20, 0x00, 0x00, 0x00, 0x00)
+                                else -> null
+                            }
+                            0x03, 0x07, 0x0A -> byteArrayOf((mode + 0x40).toByte(), 0x00)
+                            0x09 -> when (request.getOrNull(1)?.toInt()?.and(0xFF)) {
+                                0x00 -> byteArrayOf(0x49, 0x00, 0x00, 0x00, 0x00, 0x00)
+                                else -> null
+                            }
+                            0x06 -> {
+                                val mid = request.getOrNull(1)?.toInt()?.and(0xFF) ?: return null
+                                if (mid == 0x00) {
+                                    // Advertise MIDs 1-10.
+                                    return byteArrayOf(0x46, 0x00, 0xFF.toByte(), 0xC0.toByte(), 0x00, 0x00)
+                                }
+                                requestedMids += mid
+                                // Answer MID 1 only; MIDs 2,3 are silent (two misses) -> probe should stop.
+                                if (mid == 0x01) {
+                                    byteArrayOf(0x46, 0x01, 0x01, 0x09, 0x00, 0x64, 0x00, 0x50, 0x00, 0xC8.toByte())
+                                } else {
+                                    null
+                                }
+                            }
+                            else -> null
+                        }
+                    }
+                })
+            },
+        )
+        val (repository, session) = repositoryFor(fake)
+        try {
+            repository.readIdentityAndCodes()
+            val snapshot = repository.snapshot.value
+            assertEquals(listOf(0x01), snapshot.mode06.map { it.obdMid })
+            // MID 1 answered, MID 2 miss, MID 3 miss => stop. MID 4+ must not be requested.
+            assertEquals(listOf(1, 2, 3), requestedMids)
         } finally {
             session.close()
         }

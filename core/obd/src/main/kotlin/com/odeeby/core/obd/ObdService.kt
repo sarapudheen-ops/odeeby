@@ -87,6 +87,11 @@ class ObdService(
     var lastProblem: Problem? = null
         private set
 
+    /** The ECU that actually answered the last live (mode 01) PID read, or null. */
+    @Volatile
+    var lastLiveEcuId: String? = null
+        private set
+
     private val bus: BusFamily get() = session.activeBus
 
     private val canBus: Boolean get() = bus.framing == BusFraming.CAN
@@ -165,21 +170,21 @@ class ObdService(
 
     private suspend fun readDtcMode(mode: Int): List<Dtc> {
         // 0x03 answers 0x43, 0x07 answers 0x47 and 0x0A answers 0x4A.
-        val request = "%02X".format(mode)
+        val command = "%02X".format(mode)
         val service = mode + 0x40
-        val answers = request(request).answersWithService(service)
+        val answers = request(command).answersWithService(service)
         val codes = mutableListOf<Dtc>()
         var problem: Problem? = null
         for (answer in answers) {
             val decoded = ObdDecode.dtcs(answer.payload, answer.ecuId, canBus, service)
             decoded.malformed?.let {
-                problem = Problem(request, "$it (ECU ${answer.ecuId ?: "?"})")
+                problem = Problem(command, "$it (ECU ${answer.ecuId ?: "?"})")
             }
             codes.addAll(decoded.codes.map { Dtc(it.code, it.ecuId) })
         }
         // A clean answer to this same request clears its old complaint. A
         // problem found by one mode is not wiped by reading a different mode.
-        lastProblem = problem ?: lastProblem?.takeUnless { it.request == request }
+        lastProblem = problem ?: lastProblem?.takeUnless { it.request == command }
         return codes.distinctBy { it.code to it.ecuId }
     }
 
@@ -216,6 +221,8 @@ class ObdService(
      * The OBD MIDs this car advertises for mode 06, read from the `0600`
      * bitmap. Mode 06 uses the same 32-bit supported-PID layout as mode 01,
      * but the bits name MIDs rather than PIDs.
+     *
+     * Only the first bitmap page (0600) is read.
      */
     suspend fun supportedMode06Mids(): Set<Int> {
         // The answer is "46 <32-bit MID bitmap>": one echo byte, then the mask.
@@ -349,6 +356,7 @@ class ObdService(
     private suspend fun readPidPayload(mode: Int, pid: Int): ByteArray? {
         val answers = request("%02X%02X".format(mode, pid and 0xFF)).answersWithService(mode + 0x40)
         val chosen = answers.firstOrNull { it.ecuId == preferredEcu } ?: answers.firstOrNull() ?: return null
+        lastLiveEcuId = chosen.ecuId
         return ObdDecode.stripEcho(chosen.payload, 2)
     }
 

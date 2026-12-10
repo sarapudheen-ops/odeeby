@@ -109,6 +109,12 @@ class AdapterService : Service() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val disconnect = PendingIntent.getService(
+            this,
+            1,
+            disconnectIntent(this),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setContentTitle("Odeeby adapter")
@@ -116,6 +122,7 @@ class AdapterService : Service() {
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(open)
+            .addAction(0, "Disconnect", disconnect)
             .build()
     }
 
