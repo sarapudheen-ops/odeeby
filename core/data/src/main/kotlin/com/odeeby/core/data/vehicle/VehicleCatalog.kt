@@ -7,7 +7,6 @@ import org.json.JSONObject
 import java.io.Closeable
 import java.io.File
 import java.util.Locale
-import java.util.UUID
 
 /**
  * The complete offline vehicle catalog.
@@ -392,10 +391,15 @@ class VehicleCatalog(context: Context) : Closeable {
     /** Checks a PID before it is written and returns its normalised command. */
     private fun validatePid(record: PidRecord): String {
         val command = record.command?.trim()?.uppercase(Locale.ROOT).orEmpty()
-        if (command.isEmpty()) throw CatalogValidationException("A command is required.")
-        validateCommand(command)
-        if (record.name?.isBlank() != false) throw CatalogValidationException("A PID name is required.")
-        if (profile(record.shard, record.docKey) == null) throw CatalogException("That profile no longer exists.")
+        val problem = when {
+            command.isEmpty() -> "A command is required."
+            commandProblem(command) -> "A command is a hex request such as 010C or 220105."
+            record.name?.isBlank() != false -> "A PID name is required."
+            profile(record.shard, record.docKey) == null -> "That profile no longer exists."
+            else -> null
+        }
+        if (problem == "That profile no longer exists.") throw CatalogException(problem)
+        if (problem != null) throw CatalogValidationException(problem)
         return command
     }
 
@@ -420,13 +424,9 @@ class VehicleCatalog(context: Context) : Closeable {
      * than reaching the read path, where the blocklist would refuse it anyway
      * but with a message about the terminal.
      */
-    private fun validateCommand(command: String) {
+    private fun commandProblem(command: String): Boolean {
         val compact = command.replace(" ", "")
-        val looksLikeHex = compact.length >= 2 && compact.length % 2 == 0 &&
-            compact.all { it in '0'..'9' || it in 'A'..'F' }
-        if (!looksLikeHex) {
-            throw CatalogValidationException("A command is a hex request such as 010C or 220105.")
-        }
+        return !(compact.length >= 2 && compact.length % 2 == 0 && compact.all { it in '0'..'9' || it in 'A'..'F' })
     }
 
     private fun readPid(cursor: android.database.Cursor, shard: Int, docKey: String): PidRecord = PidRecord(

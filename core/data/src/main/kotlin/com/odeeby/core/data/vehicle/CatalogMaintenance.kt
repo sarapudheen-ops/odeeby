@@ -65,9 +65,7 @@ internal class CatalogMaintenance(
         database().close()
         recovery.delete()
         try {
-            if (target.exists() && !target.renameTo(recovery)) {
-                throw CatalogException("Could not keep a recovery copy of the current catalog.")
-            }
+            keepRecovery(target, recovery)
             sourceFile.copyTo(target, overwrite = true)
             if (!isUsable(target)) {
                 target.delete()
@@ -135,6 +133,14 @@ internal class CatalogMaintenance(
         } finally {
             staged.delete()
             merged.delete()
+        }
+    }
+
+    /** Moves the current catalog aside so it can be restored if anything fails. */
+    private fun keepRecovery(target: File, recovery: File) {
+        if (!target.exists()) return
+        if (!target.renameTo(recovery)) {
+            throw CatalogException("Could not keep a recovery copy of the current catalog.")
         }
     }
 

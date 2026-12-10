@@ -240,13 +240,23 @@ internal object CatalogMerge {
         val selection = where?.let { " WHERE $it" }.orEmpty()
         val placeholders = shared.joinToString(", ") { "?" }
         val insert = to.compileStatement("INSERT INTO \"$table\" ($columnList) VALUES ($placeholders)")
-        insert.use { statement ->
-            from.rawQuery("SELECT $columnList FROM \"$table\"$selection", args).use { cursor ->
-                while (cursor.moveToNext()) {
-                    statement.clearBindings()
-                    for (index in shared.indices) bind(statement, index + 1, cursor, index)
-                    statement.executeInsert()
-                }
+        insert.use { statement -> copyRows(from, table, columnList, selection, args, shared, statement) }
+    }
+
+    private fun copyRows(
+        from: SQLiteDatabase,
+        table: String,
+        columnList: String,
+        selection: String,
+        args: Array<String>,
+        shared: List<String>,
+        insert: android.database.sqlite.SQLiteStatement,
+    ) {
+        from.rawQuery("SELECT $columnList FROM \"$table\"$selection", args).use { cursor ->
+            while (cursor.moveToNext()) {
+                insert.clearBindings()
+                for (index in shared.indices) bind(insert, index + 1, cursor, index)
+                insert.executeInsert()
             }
         }
     }
