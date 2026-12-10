@@ -42,6 +42,13 @@ class CatalogEditingTest {
         file.delete()
     }
 
+    /** Runs [block] and asserts it failed with [T], returning the error. */
+    private inline fun <reified T : Throwable> assertFailsWith(block: () -> Unit): T {
+        val error = runCatching(block).exceptionOrNull()
+        assertTrue("expected ${T::class.simpleName}, got $error", error is T)
+        return error as T
+    }
+
     private fun reopen(): VehicleCatalog {
         catalog.close()
         catalog = VehicleCatalog(context)
@@ -55,14 +62,14 @@ class CatalogEditingTest {
     @Test
     fun `a new brand is refused when the name is already taken`() {
         assertEquals(3, catalog.brands().size)
-        runCatching { catalog.addBrand("audi") }.let { assertTrue(it.exceptionOrNull() is IllegalArgumentException) }
+        assertFailsWith<IllegalArgumentException> { catalog.addBrand("audi") }
         assertEquals(3, catalog.brands().size)
     }
 
     @Test
     fun `renaming a brand rejects a duplicate name and keeps the old one`() {
         val a4 = catalog.brands().first { it.name == "Audi" }
-        runCatching { catalog.renameBrand(a4.id, "BMW") }.let { assertTrue(it.exceptionOrNull() is IllegalArgumentException) }
+        assertFailsWith<IllegalArgumentException> { catalog.renameBrand(a4.id, "BMW") }
         assertEquals("Audi", catalog.brand(a4.id)?.name)
         catalog.renameBrand(a4.id, "Audi AG")
         assertEquals("Audi AG", reopen().brand(a4.id)?.name)
@@ -100,8 +107,8 @@ class CatalogEditingTest {
 
     @Test
     fun `a model needs its brand and a unique name within it`() {
-        runCatching { catalog.addModel(999, "Ghost") }.let { assertTrue(it.exceptionOrNull() is CatalogValidationException) }
-        runCatching { catalog.addModel(2, "A4") }.let { assertTrue(it.exceptionOrNull() is IllegalArgumentException) }
+        assertFailsWith<CatalogValidationException> { catalog.addModel(999, "Ghost") }
+        assertFailsWith<IllegalArgumentException> { catalog.addModel(2, "A4") }
         val id = catalog.addModel(2, "Q5")
         assertEquals("Q5", reopen().model(id)?.name)
     }
@@ -153,8 +160,9 @@ class CatalogEditingTest {
         assertEquals(listOf("custom-2-alias", "second-alias"), reopen().profile(profile.shard, profile.docKey)?.aliases)
         catalog.removeAlias(profile.shard, profile.docKey, "second-alias")
         assertEquals(listOf("custom-2-alias"), catalog.profile(profile.shard, profile.docKey)?.aliases)
-        runCatching { catalog.removeAlias(profile.shard, profile.docKey, "custom-2-alias") }
-            .let { assertTrue(it.exceptionOrNull() is CatalogValidationException) }
+        assertFailsWith<CatalogValidationException> {
+            catalog.removeAlias(profile.shard, profile.docKey, "custom-2-alias")
+        }
     }
 
     @Test
@@ -224,10 +232,8 @@ class CatalogEditingTest {
     @Test
     fun `an invalid command or a missing name is refused before it is stored`() {
         val profile = customProfile()
-        runCatching { catalog.savePid(pid(profile, "ZZZ", "Bad")) }
-            .let { assertTrue(it.exceptionOrNull() is CatalogValidationException) }
-        runCatching { catalog.savePid(pid(profile, "010C", " ")) }
-            .let { assertTrue(it.exceptionOrNull() is CatalogValidationException) }
+        assertFailsWith<CatalogValidationException> { catalog.savePid(pid(profile, "ZZZ", "Bad")) }
+        assertFailsWith<CatalogValidationException> { catalog.savePid(pid(profile, "010C", " ")) }
         assertEquals(0, catalog.countPids(profile.shard, profile.docKey))
     }
 
@@ -293,7 +299,7 @@ class CatalogEditingTest {
         val profile = customProfile()
         val record = pid(profile, "010C", "RPM")
         catalog.deleteProfile(profile.shard, profile.docKey)
-        runCatching { catalog.savePid(record) }.let { assertTrue(it.exceptionOrNull() is CatalogException) }
+        assertFailsWith<CatalogException> { catalog.savePid(record) }
         assertFalse(file.length() == 0L)
     }
 
