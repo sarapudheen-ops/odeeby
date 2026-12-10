@@ -2,6 +2,7 @@ package com.odeeby.core.simulator
 
 import com.odeeby.core.obd.AdapterSession
 import com.odeeby.core.obd.ObdService
+import com.odeeby.core.obd.Protocols
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
@@ -175,6 +176,127 @@ class ObdServiceTest {
         }
         assertTrue("only read services may reach the bus, saw $offenders", offenders.isEmpty())
         session.close()
+    }
+
+    // Phase 1 defect 1: pending (07) and permanent (0A) answers used to be
+    // rejected because every codes payload was required to start with 0x43.
+    @Test
+    fun `pending and permanent codes decode on CAN with their ECU ids`() = runTest {
+        val fake = FakeAdapter(
+            ecuFactory = { selection ->
+                val id = "elm-${selection.atSp.lowercase()}"
+                listOf(
+                    ObdEcu(protocolId = id, canResponseId = "7E8", codes = Codes(pending = listOf("P0101", "P0200"))),
+                    ObdEcu(
+                        protocolId = id,
+                        canResponseId = "7E9",
+                        codes = Codes(pending = listOf("P0700"), permanent = listOf("P0113")),
+                    ),
+                )
+            },
+        )
+        service(fake) { obd, _ ->
+            assertEquals(
+                listOf("P0101" to "7E8", "P0200" to "7E8", "P0700" to "7E9"),
+                obd.pendingDtcs().map { it.code to it.ecuId },
+            )
+            assertEquals(listOf("P0113" to "7E9"), obd.permanentDtcs().map { it.code to it.ecuId })
+            assertNull("a clean read is not a problem", obd.lastProblem)
+        }
+    }
+
+    // Same defect on a legacy bus, where the answer carries no count byte.
+    @Test
+    fun `pending and permanent codes decode on a legacy bus with their ECU ids`() = runTest {
+        val fake = FakeAdapter(
+            ecuFactory = { selection ->
+                val id = "elm-${selection.atSp.lowercase()}"
+                listOf(
+                    ObdEcu(protocolId = id, codes = Codes(pending = listOf("P0300"), permanent = listOf("P0301"))),
+                    ObdEcu(protocolId = id, canResponseId = "7E9", codes = Codes(pending = listOf("C0035"))),
+                )
+            },
+        )
+        fake.connect()
+        val session = AdapterSession(fake, CoroutineScope(Dispatchers.Unconfined))
+        session.initialize()
+        session.selectProtocol(Protocols.all.first { it.id == "elm-3" })
+        try {
+            val obd = ObdService(session)
+            assertEquals(
+                listOf("P0300" to "10", "C0035" to "18"),
+                obd.pendingDtcs().map { it.code to it.ecuId },
+            )
+            assertEquals(listOf("P0301" to "10"), obd.permanentDtcs().map { it.code to it.ecuId })
+            assertNull("a clean read is not a problem", obd.lastProblem)
+        } finally {
+            session.close()
+        }
+    }
+
+    // Phase 1 defect 2: lastProblem was set and never read, so a decode the
+    // read path refused to trust was invisible. A refused answer is reported,
+    // survives an unrelated read, and only a clean answer to that same request
+    // clears it.
+    @Test
+    fun `a refused codes answer is reported and a clean read clears it`() = runTest {
+        // One shared ECU: the fake rebuilds its bus on every protocol change,
+        // so the factory must hand back the same object the test flips.
+        val ecu = FlickeringCodesEcu()
+        val fake = FakeAdapter(ecuFactory = { listOf(ecu) })
+        service(fake) { obd, _ ->
+            assertTrue("the malformed answer yields no codes", obd.storedDtcs().isEmpty())
+            val problem = obd.lastProblem
+            assertNotNull("the refusal must be visible", problem)
+            assertEquals("03", problem!!.request)
+            assertTrue("the reason is stated, got ${problem.reason}", problem.reason.contains("count byte"))
+
+            // Reading another mode must not erase a problem it did not find.
+            obd.pendingDtcs()
+            obd.permanentDtcs()
+            assertEquals("an unrelated clean read keeps the problem", problem, obd.lastProblem)
+
+            // The car answering the same request properly is what clears it.
+            ecu.malformed = false
+            assertEquals(listOf("P0301"), obd.storedDtcs().map { it.code })
+            assertNull("a clean read of the same request clears the problem", obd.lastProblem)
+        }
+    }
+
+    /**
+     * An engine ECU whose stored-codes answer is malformed while [malformed] is
+     * set: an even byte count on CAN means the count byte is missing, so the
+     * read path refuses to decode it rather than guessing.
+     */
+    private class FlickeringCodesEcu(
+        override val protocolId: String = "elm-0",
+    ) : SimulatedEcu {
+        var malformed: Boolean = true
+        private val real = ObdEcu(protocolId = protocolId)
+
+        override val name: String get() = real.name
+
+        override fun accepts(header: String?): Boolean = real.accepts(header)
+
+        override fun responseHeader(requestHeader: String?): String = real.responseHeader(requestHeader)
+
+        override fun handle(request: ByteArray, header: String?): ByteArray? =
+            if (malformed && request.firstOrNull()?.toInt()?.and(0xFF) == 0x03) {
+                com.odeeby.core.obd.Hex.decode("430102")
+            } else {
+                real.handle(request, header)
+            }
+    }
+
+    // Phase 3: the screen asks only for the mode 06 MIDs the car advertises.
+    @Test
+    fun `mode 06 advertised mids come from the 0600 bitmap`() = runTest {
+        val fake = car()
+        service(fake) { obd, _ ->
+            // The fixture advertises MID 0x01 only, so that is the only MID the
+            // screen will ask about.
+            assertEquals(setOf(0x01), obd.supportedMode06Mids())
+        }
     }
 
     /** Two ECUs on the same bus, each with its own answer. */

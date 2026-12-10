@@ -62,6 +62,98 @@ class VehicleScreenTest {
     }
 
     @Test
+    fun shows_the_last_read_problem() {
+        compose.setContent {
+            OdeebyTheme {
+                VehicleScreen(
+                    snapshot = DiagnosticsRepository.Snapshot(
+                        lastReadProblem = "03: CAN codes answer has no count byte (ECU 7E8)",
+                    ),
+                    connected = true,
+                    actions = noActions,
+                )
+            }
+        }
+        compose.onNodeWithText(
+            "Last read problem: 03: CAN codes answer has no count byte (ECU 7E8)",
+        ).assertIsDisplayed()
+    }
+
+    @Test
+    fun shows_the_ecu_beside_each_code() {
+        compose.setContent {
+            OdeebyTheme {
+                VehicleScreen(
+                    snapshot = DiagnosticsRepository.Snapshot(
+                        storedCodes = listOf(DiagnosticsRepository.CodeEntry("P0301", "7E8")),
+                        pendingCodes = listOf(DiagnosticsRepository.CodeEntry("P0715", "7E9")),
+                        permanentCodes = listOf(DiagnosticsRepository.CodeEntry("P0716", "7E9")),
+                    ),
+                    connected = true,
+                    actions = noActions,
+                )
+            }
+        }
+        compose.onNodeWithText("P0301 · ECU 7E8").assertIsDisplayed()
+        compose.onNodeWithText("P0715 · ECU 7E9").assertIsDisplayed()
+        compose.onNodeWithText("P0716 · ECU 7E9").assertIsDisplayed()
+    }
+
+    @Test
+    fun shows_the_freeze_frame() {
+        compose.setContent {
+            OdeebyTheme {
+                VehicleScreen(
+                    snapshot = DiagnosticsRepository.Snapshot(
+                        freezeFrame = DiagnosticsRepository.FreezeFrameState(
+                            code = "P0301",
+                            values = emptyList(),
+                        ),
+                    ),
+                    connected = true,
+                    actions = noActions,
+                )
+            }
+        }
+        compose.onNodeWithText("Freeze frame").assertIsDisplayed()
+        compose.onNodeWithText("Captured when P0301 was stored").assertIsDisplayed()
+    }
+
+    @Test
+    fun shows_mode_06_results_and_the_module_identity() {
+        compose.setContent {
+            OdeebyTheme {
+                VehicleScreen(
+                    snapshot = DiagnosticsRepository.Snapshot(
+                        mode06 = listOf(
+                            DiagnosticsRepository.Mode06State(
+                                obdMid = 0x01,
+                                tid = 0x01,
+                                unitAndScaleId = 0x09,
+                                testValue = 100,
+                                minLimit = 80,
+                                maxLimit = 200,
+                                ecuId = "7E8",
+                            ),
+                        ),
+                        calibrationIds = listOf("CAL-001"),
+                        calibrationVerificationNumbers = listOf("12345678"),
+                        ecuName = "ECM",
+                    ),
+                    connected = true,
+                    actions = noActions,
+                )
+            }
+        }
+        compose.onNodeWithText("On-board monitor tests (mode 06)").assertIsDisplayed()
+        compose.onNodeWithText("MID 01 · TID 01 · 100 (limits 80..200) · ECU 7E8").assertIsDisplayed()
+        compose.onNodeWithText("Module identity").assertIsDisplayed()
+        compose.onNodeWithText("ECU name: ECM").assertIsDisplayed()
+        compose.onNodeWithText("Calibration IDs: CAL-001").assertIsDisplayed()
+        compose.onNodeWithText("CVNs: 12345678").assertIsDisplayed()
+    }
+
+    @Test
     fun names_the_ecu_live_values_come_from() {
         compose.setContent {
             OdeebyTheme {
@@ -73,7 +165,7 @@ class VehicleScreenTest {
             }
         }
         compose.onNodeWithText(
-            "Live values are read from ECU 7E8; codes and readiness are merged from every ECU.",
+            "Live values and readiness are read from ECU 7E8; codes are merged from every ECU.",
         ).assertIsDisplayed()
     }
 }

@@ -1,9 +1,11 @@
 package com.odeeby.app.adapter
 
 import android.content.Context
+import com.odeeby.app.service.AdapterService
 import com.odeeby.core.obd.AdapterIdentity
 import com.odeeby.core.obd.AdapterLink
 import com.odeeby.core.obd.AdapterManager
+import com.odeeby.core.obd.LinkState
 import com.odeeby.core.obd.SelfTestEntry
 import com.odeeby.core.obd.SelfTestReport
 import com.odeeby.core.obd.Transport
@@ -76,7 +78,13 @@ class AdapterConnectionManager(private val context: Context) {
                 }
                 val identity = AdapterIdentity(transport = transport, name = name, address = address)
                 val ok = adapter.connect(link, identity)
-                if (!ok) {
+                if (ok) {
+                    // Keep the link alive when the screen goes off. The service
+                    // only observes this manager; it never opens a link.
+                    runCatching {
+                        context.startForegroundService(AdapterService.startIntent(context))
+                    }
+                } else {
                     runCatching { link.close() }
                     activeLink = null
                 }
@@ -97,9 +105,15 @@ class AdapterConnectionManager(private val context: Context) {
     suspend fun disconnect() = connectMutex.withLock { disconnectLocked() }
 
     private suspend fun disconnectLocked() {
+        val wasOpen = activeLink != null || adapter.state.value.link != LinkState.DISCONNECTED
         adapter.disconnect()
         runCatching { activeLink?.close() }
         activeLink = null
+        if (wasOpen) {
+            // The service stops itself once it sees the disconnect; telling it
+            // explicitly also covers a service that was never started.
+            runCatching { context.stopService(AdapterService.startIntent(context)) }
+        }
     }
 
     suspend fun runSelfTest(onProgress: (Int, Int, SelfTestEntry) -> Unit): SelfTestReport? =
