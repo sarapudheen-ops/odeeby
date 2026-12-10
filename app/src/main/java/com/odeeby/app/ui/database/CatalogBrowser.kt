@@ -202,6 +202,7 @@ private fun CatalogListFrame(
             )
         }
         LazyColumn(
+            modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             content = content,
