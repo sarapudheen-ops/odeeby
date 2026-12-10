@@ -65,8 +65,12 @@ internal object CatalogMerge {
     // ------------------------------------------------- brands and models ---
 
     private fun mergeBrands(writable: SQLiteDatabase, asset: SQLiteDatabase) {
-        val assetRows = CatalogSql.query(asset, "SELECT id, name FROM brands") { it.long("id") to it.string("name") }
-        val userRows = CatalogSql.query(writable, "SELECT id, name FROM brands") { it.long("id") to it.string("name") }
+        val assetRows = CatalogSql.query(asset, "SELECT id, name FROM brands") { cursor ->
+            cursor.long("id") to cursor.string("name")
+        }
+        val userRows = CatalogSql.query(writable, "SELECT id, name FROM brands") { cursor ->
+            cursor.long("id") to cursor.string("name")
+        }
         val merged = linkedMapOf<Long, String>()
         for ((id, name) in assetRows) merged[id] = name
         // The user's copy wins for rows that exist in both, and adds its own.

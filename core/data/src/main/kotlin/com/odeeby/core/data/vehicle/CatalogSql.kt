@@ -63,14 +63,17 @@ internal object CatalogSql {
         val head = rows.take(limit)
         return Page(head, keyOf(head.last()))
     }
-
-    fun Cursor.index(column: String): Int = getColumnIndexOrThrow(column)
-    fun Cursor.string(column: String): String = getString(index(column))
-    fun Cursor.int(column: String): Int = getInt(index(column))
-    fun Cursor.long(column: String): Long = getLong(index(column))
-    fun Cursor.double(column: String): Double = getDouble(index(column))
-    fun Cursor.nullableString(column: String): String? = if (isNull(index(column))) null else string(column)
-    fun Cursor.nullableInt(column: String): Int? = if (isNull(index(column))) null else int(column)
-    fun Cursor.nullableLong(column: String): Long? = if (isNull(index(column))) null else long(column)
-    fun Cursor.nullableDouble(column: String): Double? = if (isNull(index(column))) null else double(column)
 }
+
+// Column accessors, kept top-level so every repository in the package can use
+// them inside its mapping lambdas without repeating null handling.
+
+internal fun Cursor.index(column: String): Int = getColumnIndexOrThrow(column)
+internal fun Cursor.string(column: String): String = getString(index(column))
+internal fun Cursor.int(column: String): Int = getInt(index(column))
+internal fun Cursor.long(column: String): Long = getLong(index(column))
+internal fun Cursor.double(column: String): Double = getDouble(index(column))
+internal fun Cursor.nullableString(column: String): String? = if (isNull(index(column))) null else string(column)
+internal fun Cursor.nullableInt(column: String): Int? = if (isNull(index(column))) null else int(column)
+internal fun Cursor.nullableLong(column: String): Long? = if (isNull(index(column))) null else long(column)
+internal fun Cursor.nullableDouble(column: String): Double? = if (isNull(index(column))) null else double(column)
