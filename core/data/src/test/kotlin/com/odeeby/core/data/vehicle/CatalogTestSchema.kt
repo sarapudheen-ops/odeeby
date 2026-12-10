@@ -108,118 +108,139 @@ object CatalogTestSchema {
         SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use { database ->
             database.setForeignKeyConstraintsEnabled(true)
             database.beginTransaction()
-            database.execSQL("INSERT INTO catalog_meta (key, value) VALUES ('catalog_asset_version', '7')")
-            database.execSQL("INSERT INTO brands (id, name) VALUES (1, 'Acura'), (2, 'Audi'), (3, 'BMW')")
-            database.execSQL(
-                "INSERT INTO models (id, brand_id, name) VALUES " +
-                    "(1, 1, 'OBD-II / EOBD'), (2, 2, 'A4'), (3, 2, 'A6'), (4, 3, '3 Series')",
-            )
-            database.execSQL(
-                "INSERT INTO profiles (shard, doc_key, pi, pid_count, aliases_json, metadata_json) VALUES " +
-                    "(0, '0', 16335000, 2, '[\"alias-a\"]', '{}'), " +
-                    "(0, '1', 15450000, 1, '[\"alias-b\",\"alias-c\"]', '{}'), " +
-                    "(2, '8', 15795000, 1, '[\"alias-d\"]', '{}')",
-            )
-            database.execSQL(
-                "INSERT INTO profile_aliases (alias, shard, doc_key) VALUES " +
-                    "('alias-a', 0, '0'), ('alias-b', 0, '1'), ('alias-c', 0, '1'), ('alias-d', 2, '8')",
-            )
-            database.execSQL(
-                "INSERT INTO catalog (model_id, alias) VALUES (1, 'alias-a'), (2, 'alias-b'), (3, 'alias-c'), (4, 'alias-d')",
-            )
-            database.execSQL(
-                "INSERT INTO pids (shard, doc_key, seq, pid_id, cmd, name, short_name, header, tp, unit, " +
-                    "max, min, mul, div, ofs, dl, bit, sbi, fr, rl, sig, rbs, abrprole, tvv, skip_cycles, bcm, acm, raw_json) VALUES " +
-                    "(0, '0', 0, 16335000, '220105', '[ECM] Engine oil level', NULL, '7E0', 1, 36, NULL, NULL, " +
-                    "0.007629, NULL, NULL, 2, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, " +
-                    "'{\"CMD\":\"220105\",\"DL\":2,\"MUL\":0.007629,\"TP\":1,\"UN\":36,\"NM\":\"[ECM] Engine oil level\",\"~\":\"3A\"}'), " +
-                    "(0, '0', 1, 16335001, '220156', '[ECM] Engine oil temperature', NULL, '7E0', 1, 15, NULL, NULL, " +
-                    "0.023437, NULL, -273.0, 2, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, " +
-                    "'{\"CMD\":\"220156\",\"OFS\":-273.0,\"UN\":15,\"NM\":\"[ECM] Engine oil temperature\",\"~\":\"1A\"}'), " +
-                    "(0, '1', 0, 15450004, '22E002', '[ECM] Injector pulse width 1', 'IPW1', '7E0', 1, 44, 0.0, NULL, " +
-                    "0.8192, NULL, NULL, 2, 1, 22, NULL, NULL, NULL, 1, NULL, NULL, NULL, NULL, NULL, " +
-                    "'{\"CMD\":\"22E002\",\"SBI\":22,\"MUL\":0.8192,\"BIT\":1,\"RBS\":1,\"NM\":\"[ECM] Injector pulse width 1\",\"~\":\"2A\"}'), " +
-                    "(2, '8', 0, 15795002, '22031E', '[VCU] Battery SoC', NULL, '7E0', 1, 14, NULL, NULL, 1000.0, 10000.0, " +
-                    "NULL, 2, NULL, NULL, NULL, NULL, NULL, NULL, 15, NULL, NULL, NULL, NULL, " +
-                    "'{\"CMD\":\"22031E\",\"MUL\":1000.0,\"DIV\":10000.0,\"ABRPRole\":15,\"NM\":\"[VCU] Battery SoC\"}')",
-            )
-            database.execSQL(
-                "INSERT INTO dtc_sources (id, name, count) VALUES ('BMW', 'BMW', 2), ('Generic', 'Generic', 1), " +
-                    "('VAG', 'VAG', 1)",
-            )
-            database.execSQL(
-                "INSERT INTO dtcs (source, seq, type, code, description) VALUES " +
-                    "('BMW', 0, 2, 'P1121', 'Pedal position sensor 1'), " +
-                    "('BMW', 1, 2, 'P0301', 'Cylinder 1 misfire'), " +
-                    "('Generic', 0, 2, 'P0301', 'Cylinder 1 misfire detected'), " +
-                    "('VAG', 0, 2, 'P1501', 'Battery voltage too low')",
-            )
-            database.execSQL(
-                "INSERT INTO dtc_translations (source, lang, seq, type, code, description) VALUES " +
-                    "('BMW', 'ru', 0, 2, 'P1121', 'Датчик положения педали 1'), " +
-                    "('BMW', 'de', 1, 2, 'P0301', 'Zylinder 1 Fehlzuendung'), " +
-                    "('VAG', 'ru', 0, 2, 'P1501', 'Напряжение аккумулятора слишком низкое')",
-            )
-            database.execSQL(
-                "INSERT INTO vag_micro_containers (id, flag, f_count, g_count, item_count) VALUES " +
-                    "(0, 1, 2, 2, 3), (1, 1, 1, 0, 1)",
-            )
-            database.execSQL(
-                "INSERT INTO vag_strings (offset, seq, text) VALUES " +
-                    "(0, 0, 'P140100'), (8, 1, 'P140000'), (16, 2, 'P133600'), " +
-                    "(100, 3, 'EGR vacuum regulator, short circuit to ground'), " +
-                    "(200, 4, 'Клапан рециркуляции ОГ'), " +
-                    "(300, 5, 'Ventil für Abgasrückführung'), " +
-                    "(400, 6, 'EGR vacuum regulator'), " +
-                    "(500, 7, 'Engine torque monitoring')",
-            )
-            database.execSQL(
-                "INSERT INTO vag_micro_items (container, seq, code_ref_raw, en_long_off, ru_off, de_off, " +
-                    "en_short_off, code_off) VALUES " +
-                    "(0, 0, 2620, 100, 200, 300, 400, 0), " +
-                    "(0, 1, 2621, 500, 200, 300, 400, 8), " +
-                    "(0, 2, 2622, 500, 200, 300, 400, 16), " +
-                    "(1, 0, 9999, 100, 200, 300, 400, 500)",
-            )
-            database.execSQL(
-                "INSERT INTO vag_micro_f (container, seq, offset, text) VALUES (0, 0, 7019427, 'AU21X'), " +
-                    "(0, 1, 7019433, 'AU27X'), (1, 0, 7019439, 'AU35X')",
-            )
-            database.execSQL(
-                "INSERT INTO vag_micro_g (container, seq, offset, text) VALUES " +
-                    "(0, 0, 7022846, 'BV_EnginContrModul1UDS'), (0, 1, 7022869, 'EV_ECM00BTD03004L907445A')",
-            )
-            database.execSQL(
-                "INSERT INTO vag_model_codes (id, name, start_year, end_year, model_codes_json, raw_json) VALUES " +
-                    "(1, 'AU21X', 2011, 2018, '[\"8X\", \"8U\"]', " +
-                    "'{\"Name\":\"AU21X\",\"StartYear\":2011,\"EndYear\":2018,\"ModelCodes\":[\"8X\",\"8U\"]}'), " +
-                    "(2, 'AU27X', 2019, 9999, '[\"GB\"]', " +
-                    "'{\"Name\":\"AU27X\",\"StartYear\":2019,\"EndYear\":9999,\"ModelCodes\":[\"GB\"]}')",
-            )
-            database.execSQL(
-                "INSERT INTO renault_ecus (filename, request_header, response_header, atst, start_command, " +
-                    "reboot_command, ident_count, idents_json, raw_json) VALUES " +
-                    "('ABSESC_X_ALL_1003.db', '740', '760', '64', '10C0', '', 2, " +
-                    "'[{\"RequestHeader\":\"740\",\"diagversion\":4,\"supplier\":\"BOSCH\",\"version\":\"V1\",\"soft\":\"81298\",\"IsEmpty\":false}," +
-                    "{\"RequestHeader\":\"740\",\"diagversion\":8,\"supplier\":\"303337\",\"version\":\"021500\",\"soft\":\"6744\",\"IsEmpty\":false}]', " +
-                    "'{\"Filename\":\"ABSESC_X_ALL_1003.db\",\"RequestHeader\":\"740\",\"ResponseHeader\":\"760\"}')",
-            )
-            database.execSQL(
-                "INSERT INTO embedded_dbs (db, kind, source_size, entry_count) VALUES " +
-                    "('Renault.ABSESC_X_ALL_1003.db', 'bson', 8725, 2), ('mqbadaptations.db', 'json', 1200, 1)",
-            )
-            database.execSQL(
-                "INSERT INTO embedded_db_entries (db, seq, uid, name, description, group_id, address, rqh, rsh, raw_json) VALUES " +
-                    "('Renault.ABSESC_X_ALL_1003.db', 0, 10000, 'TPMS activation step 1', 'Only for ABS+ESP', 19, " +
-                    "'224BF0', '740', '760', '{\"UID\":10000,\"NM\":\"TPMS activation step 1\"}'), " +
-                    "('Renault.ABSESC_X_ALL_1003.db', 1, 10002, 'Hill start assist', 'Only for ABS+ESP', 2, " +
-                    "'224B31', '740', '760', '{\"UID\":10002,\"NM\":\"Hill start assist\"}'), " +
-                    "('mqbadaptations.db', 0, 500, 'Start/Stop disable', NULL, 3, '0600', '710', '718', " +
-                    "'{\"UID\":500,\"NM\":\"Start/Stop disable\"}')",
-            )
+            seedCatalog(database)
+            seedDtos(database)
+            seedVag(database)
+            seedReference(database)
             database.setTransactionSuccessful()
             database.endTransaction()
         }
+    }
+
+    private fun seedCatalog(database: SQLiteDatabase) {
+        database.execSQL("INSERT INTO catalog_meta (key, value) VALUES ('catalog_asset_version', '7')")
+        database.execSQL("INSERT INTO brands (id, name) VALUES (1, 'Acura'), (2, 'Audi'), (3, 'BMW')")
+        database.execSQL(
+            "INSERT INTO models (id, brand_id, name) VALUES " +
+                "(1, 1, 'OBD-II / EOBD'), (2, 2, 'A4'), (3, 2, 'A6'), (4, 3, '3 Series')",
+        )
+        database.execSQL(
+            "INSERT INTO profiles (shard, doc_key, pi, pid_count, aliases_json, metadata_json) VALUES " +
+                "(0, '0', 16335000, 2, '[\"alias-a\"]', '{}'), " +
+                "(0, '1', 15450000, 1, '[\"alias-b\",\"alias-c\"]', '{}'), " +
+                "(2, '8', 15795000, 1, '[\"alias-d\"]', '{}')",
+        )
+        database.execSQL(
+            "INSERT INTO profile_aliases (alias, shard, doc_key) VALUES " +
+                "('alias-a', 0, '0'), ('alias-b', 0, '1'), ('alias-c', 0, '1'), ('alias-d', 2, '8')",
+        )
+        database.execSQL(
+            "INSERT INTO catalog (model_id, alias) VALUES (1, 'alias-a'), (2, 'alias-b'), (3, 'alias-c'), (4, 'alias-d')",
+        )
+        database.execSQL(
+            "INSERT INTO pids (shard, doc_key, seq, pid_id, cmd, name, short_name, header, tp, unit, " +
+                "max, min, mul, div, ofs, dl, bit, sbi, fr, rl, sig, rbs, abrprole, tvv, skip_cycles, bcm, acm, raw_json) VALUES " +
+                "(0, '0', 0, 16335000, '220105', '[ECM] Engine oil level', NULL, '7E0', 1, 36, NULL, NULL, " +
+                "0.007629, NULL, NULL, 2, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, " +
+                "'{\\"CMD\\":\\"220105\\",\\"DL\\":2,\\"MUL\\":0.007629,\\"TP\\":1,\\"UN\\":36," +
+                "\\"NM\\":\\"[ECM] Engine oil level\\",\\"~\\":\\"3A\\"}'), " +
+                "(0, '0', 1, 16335001, '220156', '[ECM] Engine oil temperature', NULL, '7E0', 1, 15, NULL, NULL, " +
+                "0.023437, NULL, -273.0, 2, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, " +
+                "'{\\"CMD\\":\\"220156\\",\\"OFS\\":-273.0,\\"UN\\":15," +
+                "\\"NM\\":\\"[ECM] Engine oil temperature\\",\\"~\\":\\"1A\\"}'), " +
+                "0.8192, NULL, NULL, 2, 1, 22, NULL, NULL, NULL, 1, NULL, NULL, NULL, NULL, NULL, " +
+                "0.8192, NULL, NULL, 2, 1, 22, NULL, NULL, NULL, 1, NULL, NULL, NULL, NULL, NULL, " +
+                "'{\\"CMD\\":\\"22E002\\",\\"SBI\\":22,\\"MUL\\":0.8192,\\"BIT\\":1,\\"RBS\\":1," +
+                "\\"NM\\":\\"[ECM] Injector pulse width 1\\",\\"~\\":\\"2A\\"}'), " +
+                "(2, '8', 0, 15795002, '22031E', '[VCU] Battery SoC', NULL, '7E0', 1, 14, NULL, NULL, 1000.0, 10000.0, " +
+                "NULL, 2, NULL, NULL, NULL, NULL, NULL, NULL, 15, NULL, NULL, NULL, NULL, " +
+                "'{\"CMD\":\"22031E\",\"MUL\":1000.0,\"DIV\":10000.0,\"ABRPRole\":15,\"NM\":\"[VCU] Battery SoC\"}')",
+        )
+    }
+
+    private fun seedDtos(database: SQLiteDatabase) {
+        database.execSQL(
+            "INSERT INTO dtc_sources (id, name, count) VALUES ('BMW', 'BMW', 2), ('Generic', 'Generic', 1), " +
+                "('VAG', 'VAG', 1)",
+        )
+        database.execSQL(
+            "INSERT INTO dtcs (source, seq, type, code, description) VALUES " +
+                "('BMW', 0, 2, 'P1121', 'Pedal position sensor 1'), " +
+                "('BMW', 1, 2, 'P0301', 'Cylinder 1 misfire'), " +
+                "('Generic', 0, 2, 'P0301', 'Cylinder 1 misfire detected'), " +
+                "('VAG', 0, 2, 'P1501', 'Battery voltage too low')",
+        )
+        database.execSQL(
+            "INSERT INTO dtc_translations (source, lang, seq, type, code, description) VALUES " +
+                "('BMW', 'ru', 0, 2, 'P1121', 'Датчик положения педали 1'), " +
+                "('BMW', 'de', 1, 2, 'P0301', 'Zylinder 1 Fehlzuendung'), " +
+                "('VAG', 'ru', 0, 2, 'P1501', 'Напряжение аккумулятора слишком низкое')",
+        )
+    }
+
+    private fun seedVag(database: SQLiteDatabase) {
+        database.execSQL(
+            "INSERT INTO vag_micro_containers (id, flag, f_count, g_count, item_count) VALUES " +
+                "(0, 1, 2, 2, 3), (1, 1, 1, 0, 1)",
+        )
+        database.execSQL(
+            "INSERT INTO vag_strings (offset, seq, text) VALUES " +
+                "(0, 0, 'P140100'), (8, 1, 'P140000'), (16, 2, 'P133600'), " +
+                "(100, 3, 'EGR vacuum regulator, short circuit to ground'), " +
+                "(200, 4, 'Клапан рециркуляции ОГ'), " +
+                "(300, 5, 'Ventil für Abgasrückführung'), " +
+                "(400, 6, 'EGR vacuum regulator'), " +
+                "(500, 7, 'Engine torque monitoring')",
+        )
+        database.execSQL(
+            "INSERT INTO vag_micro_items (container, seq, code_ref_raw, en_long_off, ru_off, de_off, " +
+                "en_short_off, code_off) VALUES " +
+                "(0, 0, 2620, 100, 200, 300, 400, 0), " +
+                "(0, 1, 2621, 500, 200, 300, 400, 8), " +
+                "(0, 2, 2622, 500, 200, 300, 400, 16), " +
+                "(1, 0, 9999, 100, 200, 300, 400, 500)",
+        )
+        database.execSQL(
+            "INSERT INTO vag_micro_f (container, seq, offset, text) VALUES (0, 0, 7019427, 'AU21X'), " +
+                "(0, 1, 7019433, 'AU27X'), (1, 0, 7019439, 'AU35X')",
+        )
+        database.execSQL(
+            "INSERT INTO vag_micro_g (container, seq, offset, text) VALUES " +
+                "(0, 0, 7022846, 'BV_EnginContrModul1UDS'), (0, 1, 7022869, 'EV_ECM00BTD03004L907445A')",
+        )
+        database.execSQL(
+            "INSERT INTO vag_model_codes (id, name, start_year, end_year, model_codes_json, raw_json) VALUES " +
+                "(1, 'AU21X', 2011, 2018, '[\"8X\", \"8U\"]', " +
+                "'{\"Name\":\"AU21X\",\"StartYear\":2011,\"EndYear\":2018,\"ModelCodes\":[\"8X\",\"8U\"]}'), " +
+                "(2, 'AU27X', 2019, 9999, '[\"GB\"]', " +
+                "'{\"Name\":\"AU27X\",\"StartYear\":2019,\"EndYear\":9999,\"ModelCodes\":[\"GB\"]}')",
+        )
+    }
+
+    private fun seedReference(database: SQLiteDatabase) {
+        database.execSQL(
+            "INSERT INTO renault_ecus (filename, request_header, response_header, atst, start_command, " +
+                "reboot_command, ident_count, idents_json, raw_json) VALUES " +
+                "('ABSESC_X_ALL_1003.db', '740', '760', '64', '10C0', '', 2, " +
+                "'[{\\"RequestHeader\\":\\"740\\",\\"diagversion\\":4,\\"supplier\\":\\"BOSCH\\"," +
+                "\\"version\\":\\"V1\\",\\"soft\\":\\"81298\\",\\"IsEmpty\\":false}," +
+                "{\\"RequestHeader\\":\\"740\\",\\"diagversion\\":8,\\"supplier\\":\\"303337\\"," +
+                "\\"version\\":\\"021500\\",\\"soft\\":\\"6744\\",\\"IsEmpty\\":false}]', " +
+                "'{\"Filename\":\"ABSESC_X_ALL_1003.db\",\"RequestHeader\":\"740\",\"ResponseHeader\":\"760\"}')",
+        )
+        database.execSQL(
+            "INSERT INTO embedded_dbs (db, kind, source_size, entry_count) VALUES " +
+                "('Renault.ABSESC_X_ALL_1003.db', 'bson', 8725, 2), ('mqbadaptations.db', 'json', 1200, 1)",
+        )
+        database.execSQL(
+            "INSERT INTO embedded_db_entries (db, seq, uid, name, description, group_id, address, rqh, rsh, raw_json) VALUES " +
+                "('Renault.ABSESC_X_ALL_1003.db', 0, 10000, 'TPMS activation step 1', 'Only for ABS+ESP', 19, " +
+                "'224BF0', '740', '760', '{\"UID\":10000,\"NM\":\"TPMS activation step 1\"}'), " +
+                "('Renault.ABSESC_X_ALL_1003.db', 1, 10002, 'Hill start assist', 'Only for ABS+ESP', 2, " +
+                "'224B31', '740', '760', '{\"UID\":10002,\"NM\":\"Hill start assist\"}'), " +
+                "('mqbadaptations.db', 0, 500, 'Start/Stop disable', NULL, 3, '0600', '710', '718', " +
+                "'{\"UID\":500,\"NM\":\"Start/Stop disable\"}')",
+        )
     }
 
     /** Creates and seeds the fixture. */

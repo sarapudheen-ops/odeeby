@@ -278,7 +278,8 @@ class VagRepository internal constructor(private val database: () -> SQLiteDatab
     }.getOrDefault(emptyList())
 
     private companion object {
-        val ITEM_SELECT = "SELECT i.container AS container, i.seq AS seq, i.code_ref_raw AS code_ref_raw, " +
+        @Suppress("MayBeConst")
+        val ITEM_SELECT: String = "SELECT i.container AS container, i.seq AS seq, i.code_ref_raw AS code_ref_raw, " +
             "i.en_long_off AS en_long_off, i.ru_off AS ru_off, i.de_off AS de_off, " +
             "i.en_short_off AS en_short_off, i.code_off AS code_off, " +
             "s_en.text AS en_long, s_ru.text AS ru, s_de.text AS de, " +

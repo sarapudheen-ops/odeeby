@@ -137,34 +137,41 @@ internal object CatalogAssetInstaller {
 
     private fun upgrade(context: Context, target: File) {
         val staged = stageAsset(context)
-        val backup = backupFile(context)
+        val stagingCopy = File(target.parentFile, "$DATABASE_NAME.merged")
         try {
             verify(staged)
-            val stagingCopy = File(target.parentFile, "$DATABASE_NAME.merged")
-            stagingCopy.delete()
-            target.copyTo(stagingCopy, overwrite = true)
-            val merged = SQLiteDatabase.openDatabase(stagingCopy.path, null, SQLiteDatabase.OPEN_READWRITE)
-            try {
-                CatalogMerge.merge(merged, staged)
-                val integrity = merged.rawQuery("PRAGMA integrity_check", null).use { cursor ->
-                    if (cursor.moveToFirst()) cursor.getString(0) else "no result"
-                }
-                check(integrity.equals("ok", ignoreCase = true)) { "The merged catalog failed its integrity check." }
-            } finally {
-                merged.close()
-            }
-            backup.delete()
-            check(target.renameTo(backup)) { "Could not keep a backup of the previous catalog." }
-            if (!stagingCopy.renameTo(target)) {
-                backup.renameTo(target)
-                error("Could not move the merged catalog into place; the previous file was restored.")
-            }
+            mergeIntoCopy(target, stagingCopy, staged)
+            swapIn(target, stagingCopy)
         } catch (error: Throwable) {
             throw CatalogException("The catalog could not be upgraded; your data is unchanged.", error)
         } finally {
             staged.delete()
-            File(target.parentFile, "$DATABASE_NAME.merged").delete()
+            stagingCopy.delete()
         }
+    }
+
+    /** Copies the writable catalog, merges the new asset into the copy and verifies it. */
+    fun mergeIntoCopy(target: File, stagingCopy: File, assetFile: File) {
+        stagingCopy.delete()
+        target.copyTo(stagingCopy, overwrite = true)
+        val merged = SQLiteDatabase.openDatabase(stagingCopy.path, null, SQLiteDatabase.OPEN_READWRITE)
+        try {
+            CatalogMerge.merge(merged, assetFile)
+        } finally {
+            merged.close()
+        }
+        val problems = verify(stagingCopy)
+        if (problems.isNotEmpty()) throw CatalogException("The merged catalog is unusable: ${problems.first()}")
+    }
+
+    /** Puts [replacement] in place of [target], keeping the previous file as the backup. */
+    fun swapIn(target: File, replacement: File) {
+        val backup = File(target.parentFile, target.name + BACKUP_SUFFIX)
+        backup.delete()
+        if (!target.renameTo(backup)) throw CatalogException("Could not keep a backup of the previous catalog.")
+        if (replacement.renameTo(target)) return
+        backup.renameTo(target)
+        throw CatalogException("Could not move the merged catalog into place; the previous file was restored.")
     }
 
     /** Decompresses the asset to a private, temporary database file. */

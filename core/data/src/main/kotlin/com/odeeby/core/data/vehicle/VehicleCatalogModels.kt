@@ -242,6 +242,9 @@ data class CatalogStats(
     val profileAliases: Int = 0,
 )
 
+/** Identifies one profile without loading it. */
+data class ProfileRef(val shard: Int, val docKey: String)
+
 /** A source that can be picked for a new DTC description. */
 data class DtcSourceOption(val id: String, val name: String)
 

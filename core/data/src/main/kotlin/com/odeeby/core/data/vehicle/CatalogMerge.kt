@@ -239,8 +239,9 @@ internal object CatalogMerge {
         val columnList = shared.joinToString(", ") { "\"$it\"" }
         val selection = where?.let { " WHERE $it" }.orEmpty()
         val placeholders = shared.joinToString(", ") { "?" }
-        from.rawQuery("SELECT $columnList FROM \"$table\"$selection", args).use { cursor ->
-            to.compileStatement("INSERT INTO \"$table\" ($columnList) VALUES ($placeholders)").use { statement ->
+        val insert = to.compileStatement("INSERT INTO \"$table\" ($columnList) VALUES ($placeholders)")
+        insert.use { statement ->
+            from.rawQuery("SELECT $columnList FROM \"$table\"$selection", args).use { cursor ->
                 while (cursor.moveToNext()) {
                     statement.clearBindings()
                     for (index in shared.indices) bind(statement, index + 1, cursor, index)

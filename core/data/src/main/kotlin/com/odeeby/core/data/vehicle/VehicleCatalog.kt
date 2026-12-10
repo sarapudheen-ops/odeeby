@@ -3,7 +3,6 @@ package com.odeeby.core.data.vehicle
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.Closeable
 import java.io.File
@@ -27,12 +26,20 @@ class VehicleCatalog(context: Context) : Closeable {
 
     private val appContext = context.applicationContext
 
-    /** Opened on first use, so constructing the object never touches disk. */
-    private val database by lazy { CatalogAssetInstaller.openWritable(appContext) }
+    private var openDatabase: SQLiteDatabase? = null
+
+    /**
+     * The writable database, opened on first use and reopened after an import,
+     * reset or merge replaces the file underneath it.
+     */
+    private val database: SQLiteDatabase
+        get() = openDatabase?.takeIf { it.isOpen }
+            ?: CatalogAssetInstaller.openWritable(appContext).also { openDatabase = it }
 
     private val connection: () -> SQLiteDatabase get() = { database }
 
     val dtcs: DtcRepository by lazy { DtcRepository(connection) }
+    val profiles: ProfileRepository by lazy { ProfileRepository(connection) }
     val vag: VagRepository by lazy { VagRepository(connection) }
     val reference: ReferenceRepository by lazy { ReferenceRepository(connection) }
 
@@ -243,265 +250,52 @@ class VehicleCatalog(context: Context) : Closeable {
         }
     }
 
-    /** Removes a model's catalog links and any profile left without a link. */
+    /**
+     * Removes a model's catalog links and any profile that nothing links to
+     * any more, so no alias, profile or PID is left orphaned.
+     */
     private fun deleteModelLinks(modelId: Long) {
-        val aliases = CatalogSql.query(database, "SELECT alias FROM catalog WHERE model_id = ?", arrayOf(modelId.toString())) {
-            it.getString(0)
-        }
+        val aliases = CatalogSql.query(
+            database,
+            "SELECT alias FROM catalog WHERE model_id = ?",
+            arrayOf(modelId.toString()),
+        ) { it.getString(0) }
         database.delete("catalog", "model_id = ?", arrayOf(modelId.toString()))
         for (alias in aliases) {
-            val stillLinked = CatalogSql.scalarLong(
-                database,
-                "SELECT count(*) FROM catalog WHERE alias = ?",
-                arrayOf(alias),
-            ) > 0
-            if (stillLinked) continue
-            val owner = CatalogSql.first(
-                database,
-                "SELECT shard, doc_key FROM profile_aliases WHERE alias = ?",
-                arrayOf(alias),
-            ) { it.getInt(0) to it.getString(1) } ?: continue
-            val otherAliases = CatalogSql.scalarLong(
-                database,
-                "SELECT count(*) FROM profile_aliases WHERE shard = ? AND doc_key = ?",
-                arrayOf(owner.first.toString(), owner.second),
-            )
-            val linked = otherAliases > 0 && CatalogSql.scalarLong(
+            val owner = profiles.ownerOf(alias) ?: continue
+            val linked = CatalogSql.scalarLong(
                 database,
                 "SELECT count(*) FROM catalog WHERE alias IN " +
                     "(SELECT alias FROM profile_aliases WHERE shard = ? AND doc_key = ?)",
-                arrayOf(owner.first.toString(), owner.second),
+                arrayOf(owner.shard.toString(), owner.docKey),
             ) > 0
-            if (!linked) deleteProfileRecord(owner.first, owner.second)
+            if (!linked) profiles.delete(owner.shard, owner.docKey)
         }
     }
 
     // ---------------------------------------------------------- profiles ---
 
-    fun profilesForModel(modelId: Long): List<ProfileSummary> = CatalogSql.query(
-        database,
-        "SELECT p.shard, p.doc_key, p.pi, p.pid_count, p.aliases_json " +
-            "FROM catalog c " +
-            "JOIN profile_aliases pa ON pa.alias = c.alias " +
-            "JOIN profiles p ON p.shard = pa.shard AND p.doc_key = pa.doc_key " +
-            "WHERE c.model_id = ? GROUP BY p.shard, p.doc_key ORDER BY p.shard, p.doc_key",
-        arrayOf(modelId.toString()),
-    ) { readProfile(it) }
+    fun profilesForModel(modelId: Long): List<ProfileSummary> = profiles.profilesForModel(modelId)
 
-    fun profile(shard: Int, docKey: String): ProfileSummary? = CatalogSql.first(
-        database,
-        "SELECT shard, doc_key, pi, pid_count, aliases_json FROM profiles WHERE shard = ? AND doc_key = ?",
-        arrayOf(shard.toString(), docKey),
-    ) { readProfile(it) }
+    fun profile(shard: Int, docKey: String): ProfileSummary? = profiles.profile(shard, docKey)
 
-    fun profileAliases(shard: Int, docKey: String): List<String> = CatalogSql.query(
-        database,
-        "SELECT alias FROM profile_aliases WHERE shard = ? AND doc_key = ? ORDER BY alias",
-        arrayOf(shard.toString(), docKey),
-    ) { it.getString(0) }
+    fun profileAliases(shard: Int, docKey: String): List<String> = profiles.aliases(shard, docKey)
 
-    /** Creates a custom profile and links it to [modelId] through one alias. */
-    fun createProfile(modelId: Long, requestedAlias: String): ProfileSummary {
-        if (!exists("models", "id", modelId)) throw CatalogValidationException("Choose a model first.")
-        val alias = requestedAlias.trim().ifEmpty { "custom:${UUID.randomUUID()}" }
-        require(!aliasExists(alias)) { "That alias is already in use." }
-        val docKey = nextCustomDocKey().toString()
-        val summary = ProfileSummary(CUSTOM_SHARD, docKey, null, 0, listOf(alias))
-        database.beginTransaction()
-        try {
-            database.insertOrThrow(
-                "profiles",
-                null,
-                ContentValues().apply {
-                    put("shard", CUSTOM_SHARD)
-                    put("doc_key", docKey)
-                    putNull("pi")
-                    put("pid_count", 0)
-                    put("aliases_json", JSONArray().put(alias).toString())
-                    put("metadata_json", JSONObject().put("custom", true).toString())
-                },
-            )
-            database.insertOrThrow(
-                "profile_aliases",
-                null,
-                ContentValues().apply {
-                    put("alias", alias)
-                    put("shard", CUSTOM_SHARD)
-                    put("doc_key", docKey)
-                },
-            )
-            database.insertOrThrow(
-                "catalog",
-                null,
-                ContentValues().apply {
-                    put("model_id", modelId)
-                    put("alias", alias)
-                },
-            )
-            database.setTransactionSuccessful()
-        } finally {
-            database.endTransaction()
-        }
-        return summary
-    }
+    fun createProfile(modelId: Long, requestedAlias: String): ProfileSummary = profiles.create(modelId, requestedAlias)
 
-    /** Adds an alias to an existing profile and refreshes its alias JSON. */
-    fun addAlias(shard: Int, docKey: String, alias: String) {
-        val clean = requireName(alias, "Alias")
-        if (profile(shard, docKey) == null) throw CatalogException("That profile no longer exists.")
-        require(!aliasExists(clean)) { "That alias is already in use." }
-        database.beginTransaction()
-        try {
-            database.insertOrThrow(
-                "profile_aliases",
-                null,
-                ContentValues().apply {
-                    put("alias", clean)
-                    put("shard", shard)
-                    put("doc_key", docKey)
-                },
-            )
-            refreshAliasJson(shard, docKey)
-            database.setTransactionSuccessful()
-        } finally {
-            database.endTransaction()
-        }
-    }
+    fun addAlias(shard: Int, docKey: String, alias: String) = profiles.addAlias(shard, docKey, alias)
 
-    /**
-     * Removes an alias. The last alias of a profile cannot be removed, because
-     * a profile with no alias can never be reached from a model again.
-     */
-    fun removeAlias(shard: Int, docKey: String, alias: String) {
-        val count = CatalogSql.scalarLong(
-            database,
-            "SELECT count(*) FROM profile_aliases WHERE shard = ? AND doc_key = ?",
-            arrayOf(shard.toString(), docKey),
-        )
-        if (count <= 1) throw CatalogValidationException("A profile needs at least one alias.")
-        database.beginTransaction()
-        try {
-            database.delete("catalog", "alias = ?", arrayOf(alias))
-            val removed = database.delete("profile_aliases", "alias = ?", arrayOf(alias))
-            if (removed != 1) throw CatalogException("That alias no longer exists.")
-            refreshAliasJson(shard, docKey)
-            database.setTransactionSuccessful()
-        } finally {
-            database.endTransaction()
-        }
-    }
+    fun removeAlias(shard: Int, docKey: String, alias: String) = profiles.removeAlias(shard, docKey, alias)
 
-    /** Links an existing profile to another model through a new alias. */
-    fun linkProfileToModel(modelId: Long, shard: Int, docKey: String, alias: String) {
-        if (!exists("models", "id", modelId)) throw CatalogValidationException("Choose a model first.")
-        val clean = requireName(alias, "Alias")
-        if (profile(shard, docKey) == null) throw CatalogException("That profile no longer exists.")
-        require(!aliasExists(clean)) { "That alias is already in use." }
-        database.beginTransaction()
-        try {
-            database.insertOrThrow(
-                "profile_aliases",
-                null,
-                ContentValues().apply {
-                    put("alias", clean)
-                    put("shard", shard)
-                    put("doc_key", docKey)
-                },
-            )
-            database.insertOrThrow(
-                "catalog",
-                null,
-                ContentValues().apply {
-                    put("model_id", modelId)
-                    put("alias", clean)
-                },
-            )
-            refreshAliasJson(shard, docKey)
-            database.setTransactionSuccessful()
-        } finally {
-            database.endTransaction()
-        }
-    }
+    fun linkProfileToModel(modelId: Long, shard: Int, docKey: String, alias: String) =
+        profiles.linkToModel(modelId, shard, docKey, alias)
 
-    /**
-     * Removes one model → profile link.
-     *
-     * The profile, its aliases and its PIDs are kept: another model may use it
-     * and the user may want to link it again. Only when nothing links to it any
-     * more is the whole profile removed, so no alias is left orphaned.
-     */
-    fun unlinkProfileFromModel(modelId: Long, shard: Int, docKey: String) {
-        database.beginTransaction()
-        try {
-            if (profile(shard, docKey) == null) throw CatalogException("That profile no longer exists.")
-            val aliases = profileAliases(shard, docKey)
-            for (alias in aliases) {
-                database.delete("catalog", "model_id = ? AND alias = ?", arrayOf(modelId.toString(), alias))
-            }
-            val remaining = CatalogSql.scalarLong(
-                database,
-                "SELECT count(*) FROM catalog WHERE alias IN " +
-                    "(SELECT alias FROM profile_aliases WHERE shard = ? AND doc_key = ?)",
-                arrayOf(shard.toString(), docKey),
-            )
-            if (remaining == 0L) deleteProfileRecord(shard, docKey)
-            database.setTransactionSuccessful()
-        } finally {
-            database.endTransaction()
-        }
-    }
+    fun unlinkProfileFromModel(modelId: Long, shard: Int, docKey: String) =
+        profiles.unlinkFromModel(modelId, shard, docKey)
 
-    fun profileDependencies(shard: Int, docKey: String): ProfileDependencies {
-        val pids = CatalogSql.scalarLong(
-            database,
-            "SELECT count(*) FROM pids WHERE shard = ? AND doc_key = ?",
-            arrayOf(shard.toString(), docKey),
-        ).toInt()
-        val links = CatalogSql.scalarLong(
-            database,
-            "SELECT count(*) FROM catalog WHERE alias IN " +
-                "(SELECT alias FROM profile_aliases WHERE shard = ? AND doc_key = ?)",
-            arrayOf(shard.toString(), docKey),
-        ).toInt()
-        val aliases = CatalogSql.scalarLong(
-            database,
-            "SELECT count(*) FROM profile_aliases WHERE shard = ? AND doc_key = ?",
-            arrayOf(shard.toString(), docKey),
-        ).toInt()
-        return ProfileDependencies(shard, docKey, pids, links, aliases)
-    }
+    fun profileDependencies(shard: Int, docKey: String): ProfileDependencies = profiles.dependencies(shard, docKey)
 
-    /** Deletes a profile, its aliases, its catalog links and its PIDs. */
-    fun deleteProfile(shard: Int, docKey: String) {
-        database.beginTransaction()
-        try {
-            deleteProfileRecord(shard, docKey)
-            database.setTransactionSuccessful()
-        } finally {
-            database.endTransaction()
-        }
-    }
-
-    private fun deleteProfileRecord(shard: Int, docKey: String) {
-        database.delete(
-            "catalog",
-            "alias IN (SELECT alias FROM profile_aliases WHERE shard = ? AND doc_key = ?)",
-            arrayOf(shard.toString(), docKey),
-        )
-        database.delete("pids", "shard = ? AND doc_key = ?", arrayOf(shard.toString(), docKey))
-        database.delete("profile_aliases", "shard = ? AND doc_key = ?", arrayOf(shard.toString(), docKey))
-        database.delete("profiles", "shard = ? AND doc_key = ?", arrayOf(shard.toString(), docKey))
-    }
-
-    private fun refreshAliasJson(shard: Int, docKey: String) {
-        val aliases = profileAliases(shard, docKey)
-        database.update(
-            "profiles",
-            ContentValues().apply { put("aliases_json", JSONArray(aliases).toString()) },
-            "shard = ? AND doc_key = ?",
-            arrayOf(shard.toString(), docKey),
-        )
-    }
+    fun deleteProfile(shard: Int, docKey: String) = profiles.delete(shard, docKey)
 
     // -------------------------------------------------------------- PIDs ---
 
@@ -563,11 +357,7 @@ class VehicleCatalog(context: Context) : Closeable {
 
     /** Inserts a PID when seq is negative, otherwise updates that PID. */
     fun savePid(record: PidRecord) {
-        val command = record.command?.trim()?.uppercase(Locale.ROOT).orEmpty()
-        if (command.isEmpty()) throw CatalogValidationException("A command is required.")
-        validateCommand(command)
-        if (record.name?.isBlank() != false) throw CatalogValidationException("A PID name is required.")
-        if (profile(record.shard, record.docKey) == null) throw CatalogException("That profile no longer exists.")
+        val command = validatePid(record)
         val seq = if (record.seq < 0) nextPidSeq(record.shard, record.docKey) else record.seq
         val existing = if (record.seq >= 0) readExistingPid(record) else null
         val effective = record.copy(
@@ -599,6 +389,16 @@ class VehicleCatalog(context: Context) : Closeable {
         }
     }
 
+    /** Checks a PID before it is written and returns its normalised command. */
+    private fun validatePid(record: PidRecord): String {
+        val command = record.command?.trim()?.uppercase(Locale.ROOT).orEmpty()
+        if (command.isEmpty()) throw CatalogValidationException("A command is required.")
+        validateCommand(command)
+        if (record.name?.isBlank() != false) throw CatalogValidationException("A PID name is required.")
+        if (profile(record.shard, record.docKey) == null) throw CatalogException("That profile no longer exists.")
+        return command
+    }
+
     fun deletePid(record: PidRecord) {
         database.beginTransaction()
         try {
@@ -622,7 +422,9 @@ class VehicleCatalog(context: Context) : Closeable {
      */
     private fun validateCommand(command: String) {
         val compact = command.replace(" ", "")
-        if (compact.length < 2 || compact.length % 2 != 0 || !compact.all { it in '0'..'9' || it in 'A'..'F' }) {
+        val looksLikeHex = compact.length >= 2 && compact.length % 2 == 0 &&
+            compact.all { it in '0'..'9' || it in 'A'..'F' }
+        if (!looksLikeHex) {
             throw CatalogValidationException("A command is a hex request such as 010C or 220105.")
         }
     }
@@ -669,128 +471,23 @@ class VehicleCatalog(context: Context) : Closeable {
 
     // ------------------------------------------------- maintenance/backup ---
 
-    /**
-     * Copies the writable database to [destination] for a backup.
-     *
-     * SQLite's own backup-safe path is used: a VACUUM INTO snapshot, which
-     * writes a consistent file even while the app is running and never copies
-     * a hot journal.
-     */
-    fun exportTo(destination: File) {
-        destination.parentFile?.mkdirs()
-        val temporary = File(destination.parentFile, destination.name + ".exporting")
-        temporary.delete()
-        try {
-            // VACUUM INTO takes a literal filename, so the path is quoted here
-            // rather than bound; it is app-private and never contains a quote.
-            val path = temporary.absolutePath.replace("'", "''")
-            database.execSQL("VACUUM INTO '$path'")
-            runCatching { database.execSQL("PRAGMA wal_checkpoint(FULL)") }
-            CatalogAssetInstaller.verify(temporary).firstOrNull()?.let {
-                throw CatalogException("The exported copy is not usable: $it")
-            }
-            if (!temporary.renameTo(destination)) {
-                temporary.copyTo(destination, overwrite = true)
-                temporary.delete()
-            }
-        } finally {
-            temporary.delete()
-        }
-    }
+    private val maintenance by lazy { CatalogMaintenance(appContext) { database } }
 
-    /**
-     * Replaces the writable database with [sourceFile] after validating it.
-     *
-     * The current file is copied to a recovery backup first, so a failure at
-     * any point leaves a usable database behind. Only a file that passes the
-     * integrity check and carries every required table is accepted.
-     */
-    fun importFrom(sourceFile: File): CatalogMaintenanceResult {
-        val problems = CatalogAssetInstaller.verify(sourceFile)
-        if (problems.isNotEmpty()) {
-            throw CatalogValidationException("That file is not a usable vehicle catalog: ${problems.first()}")
-        }
-        val target = CatalogAssetInstaller.databaseFile(appContext)
-        val recovery = CatalogAssetInstaller.backupFile(appContext)
-        database.close()
-        recovery.delete()
-        try {
-            if (target.exists() && !target.renameTo(recovery)) {
-                throw CatalogException("Could not keep a recovery copy of the current catalog.")
-            }
-            sourceFile.copyTo(target, overwrite = true)
-            val problemsAfter = CatalogAssetInstaller.verify(target)
-            if (problemsAfter.isNotEmpty()) {
-                target.delete()
-                recovery.renameTo(target)
-                throw CatalogValidationException("The imported catalog failed verification; the previous one was restored.")
-            }
-        } catch (error: Throwable) {
-            if (!target.exists() && recovery.exists()) recovery.renameTo(target)
-            throw error
-        }
-        val reopened = CatalogAssetInstaller.openWritable(appContext)
-        val edited = CatalogAssetInstaller.hasUserChanges(reopened)
-        reopened.close()
-        return CatalogMaintenanceResult("Imported the catalog; the previous copy is kept as a backup.", edited)
-    }
+    /** Copies the writable database to [destination] as a verified backup. */
+    fun exportTo(destination: File) = maintenance.exportTo(destination)
 
-    /**
-     * Restores the bundled data, discarding every user edit.
-     *
-     * The edited copy is first saved as `vehicle_catalog.db.before-reset` so a
-     * mistaken reset is recoverable on the device.
-     */
-    fun resetToBundled(): CatalogMaintenanceResult {
-        val target = CatalogAssetInstaller.databaseFile(appContext)
-        val safety = File(target.parentFile, CatalogAssetInstaller.DATABASE_NAME + ".before-reset")
-        database.close()
-        safety.delete()
-        if (target.exists() && !target.renameTo(safety)) {
-            throw CatalogException("Could not set the current catalog aside before resetting.")
-        }
-        return try {
-            val status = CatalogAssetInstaller.ensureInstalled(appContext)
-            val reopened = CatalogAssetInstaller.openWritable(appContext)
-            reopened.close()
-            CatalogMaintenanceResult("Reset to the bundled data ($status).", false)
-        } catch (error: Throwable) {
-            safety.renameTo(target)
-            throw CatalogException("The reset failed; the previous catalog was restored.", error)
-        }
-    }
+    /** Replaces the writable database with a validated backup. */
+    fun importFrom(sourceFile: File): CatalogMaintenanceResult = maintenance.importFrom(sourceFile)
 
-    /** Merges the bundled asset into the writable copy without losing user rows. */
-    fun mergeBundledAsset(): CatalogMaintenanceResult {
-        val staged = CatalogAssetInstaller.stageAsset(appContext)
-        val target = CatalogAssetInstaller.databaseFile(appContext)
-        val recovery = CatalogAssetInstaller.backupFile(appContext)
-        try {
-            val problems = CatalogAssetInstaller.verify(staged)
-            if (problems.isNotEmpty()) throw CatalogException("The bundled catalog is unusable: ${problems.first()}")
-            database.close()
-            recovery.delete()
-            if (!target.renameTo(recovery)) {
-                throw CatalogException("Could not keep a recovery copy of the current catalog.")
-            }
-            recovery.copyTo(target, overwrite = true)
-            val merged = SQLiteDatabase.openDatabase(target.path, null, SQLiteDatabase.OPEN_READWRITE)
-            try {
-                CatalogMerge.merge(merged, staged)
-            } finally {
-                merged.close()
-            }
-            val reopened = CatalogAssetInstaller.openWritable(appContext)
-            val edited = CatalogAssetInstaller.hasUserChanges(reopened)
-            reopened.close()
-            return CatalogMaintenanceResult("Merged the bundled data; your records were kept.", edited)
-        } finally {
-            staged.delete()
-        }
-    }
+    /** Restores the bundled rows, setting the edited copy aside. */
+    fun resetToBundled(): CatalogMaintenanceResult = maintenance.resetToBundled()
+
+    /** Merges the bundled asset into the writable copy, keeping user rows. */
+    fun mergeBundledAsset(): CatalogMaintenanceResult = maintenance.mergeBundledAsset()
 
     override fun close() {
-        if (database.isOpen) database.close()
+        openDatabase?.takeIf { it.isOpen }?.close()
+        openDatabase = null
     }
 
     // ------------------------------------------------------------ helpers ---
@@ -887,12 +584,6 @@ class VehicleCatalog(context: Context) : Closeable {
         )
     }
 
-    private fun nextCustomDocKey(): Long = CatalogSql.scalarLong(
-        database,
-        "SELECT COALESCE(MAX(CAST(doc_key AS INTEGER)), -1) + 1 FROM profiles WHERE shard = ?",
-        arrayOf(CUSTOM_SHARD.toString()),
-    )
-
     private fun nextPidSeq(shard: Int, docKey: String): Int = CatalogSql.scalarLong(
         database,
         "SELECT COALESCE(MAX(seq), -1) + 1 FROM pids WHERE shard = ? AND doc_key = ?",
@@ -912,12 +603,6 @@ class VehicleCatalog(context: Context) : Closeable {
         arrayOf(id.toString()),
     ) > 0
 
-    private fun aliasExists(alias: String): Boolean = CatalogSql.scalarLong(
-        database,
-        "SELECT count(*) FROM profile_aliases WHERE alias = ?",
-        arrayOf(alias),
-    ) > 0
-
     private fun nameExists(table: String, name: String, exceptId: Long? = null): Boolean {
         val args = mutableListOf(name)
         val where = StringBuilder("WHERE name = ?")
@@ -927,19 +612,6 @@ class VehicleCatalog(context: Context) : Closeable {
         }
         return CatalogSql.scalarLong(database, "SELECT count(*) FROM $table $where", args.toTypedArray()) > 0
     }
-
-    private fun readProfile(cursor: android.database.Cursor): ProfileSummary = ProfileSummary(
-        shard = cursor.int("shard"),
-        docKey = cursor.string("doc_key"),
-        profileId = cursor.nullableLong("pi"),
-        pidCount = cursor.int("pid_count"),
-        aliases = stringArray(cursor.string("aliases_json")),
-    )
-
-    private fun stringArray(json: String): List<String> = runCatching {
-        val array = JSONArray(json)
-        List(array.length()) { array.getString(it) }
-    }.getOrDefault(emptyList())
 
     private fun requireName(value: String, label: String): String =
         value.trim().also {
