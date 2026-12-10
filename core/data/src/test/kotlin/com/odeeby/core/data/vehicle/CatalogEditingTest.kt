@@ -55,7 +55,7 @@ class CatalogEditingTest {
         return catalog
     }
 
-    private fun customProfile(modelId: Long = 2): ProfileSummary = catalog.createProfile(modelId, "custom-${modelId}-alias")
+    private fun customProfile(modelId: Long = 2): ProfileSummary = catalog.createProfile(modelId, "custom-$modelId-alias")
 
     // ---------------------------------------------------------- brands ---
 
