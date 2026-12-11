@@ -73,13 +73,41 @@ class BluetoothDiscovery(private val context: Context) {
         ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
     }
 
+    /** Android 12+ gates adapter state behind BLUETOOTH_CONNECT. */
+    private fun canReadAdapterState(): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        ContextCompat.checkSelfPermission(
+            context,
+            android.Manifest.permission.BLUETOOTH_CONNECT,
+        ) == PackageManager.PERMISSION_GRANTED
+    } else {
+        true
+    }
+
+    /**
+     * BLE scanning is not gated by BLUETOOTH_SCAN before Android 12; those
+     * releases need location permission instead. Checking the modern constant
+     * on an older phone made every scan fail before it started.
+     */
+    private fun canStartBleScan(): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        ContextCompat.checkSelfPermission(
+            context,
+            android.Manifest.permission.BLUETOOTH_SCAN,
+        ) == PackageManager.PERMISSION_GRANTED
+    } else {
+        ContextCompat.checkSelfPermission(
+            context,
+            android.Manifest.permission.ACCESS_FINE_LOCATION,
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
     /** True when Bluetooth exists and is switched on. */
-    fun bluetoothReady(): Boolean = adapter?.isEnabled == true
+    fun bluetoothReady(): Boolean = canReadAdapterState() && adapter?.isEnabled == true
 
     fun bluetoothUnavailableReason(): String? = when {
         adapter == null -> "This phone reports no Bluetooth adapter."
-        adapter?.isEnabled != true -> "Bluetooth is switched off. Turn it on to find the adapter."
         !hasPermissions() -> "Bluetooth permission is needed to list adapters."
+        !canReadAdapterState() -> "Bluetooth permission is needed to list adapters."
+        adapter?.isEnabled != true -> "Bluetooth is switched off. Turn it on to find the adapter."
         else -> null
     }
 
@@ -117,17 +145,12 @@ class BluetoothDiscovery(private val context: Context) {
     @SuppressLint("MissingPermission")
     fun startBleScan() {
         val bt = adapter
-        if (bt == null || !bt.isEnabled || !hasPermissions()) {
-            _problem.value = bluetoothUnavailableReason()
+        if (bt == null || !bluetoothReady() || !canStartBleScan()) {
+            _problem.value = bluetoothUnavailableReason() ?:
+                "Bluetooth scan permission is required to find a BLE adapter."
             return
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return
-        if (ContextCompat.checkSelfPermission(context, android.Manifest.permission.BLUETOOTH_SCAN) ==
-            PackageManager.PERMISSION_DENIED
-        ) {
-            _problem.value = "Bluetooth scan permission is required to find a BLE adapter."
-            return
-        }
         stopBleScan()
         val bleScanner = bt.bluetoothLeScanner
         if (bleScanner == null) {
