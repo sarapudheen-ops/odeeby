@@ -65,11 +65,11 @@ class ReferenceRepository internal constructor(private val database: () -> SQLit
         List(array.length()) { index ->
             val item = array.optJSONObject(index) ?: return@List null
             RenaultIdent(
-                requestHeader = item.optString("RequestHeader", null),
+                requestHeader = item.textOrNull("RequestHeader"),
                 diagVersion = if (item.has("diagversion")) item.optInt("diagversion") else null,
-                supplier = item.optString("supplier", null),
-                version = item.optString("version", null),
-                software = item.optString("soft", null),
+                supplier = item.textOrNull("supplier"),
+                version = item.textOrNull("version"),
+                software = item.textOrNull("soft"),
                 isEmpty = item.optBoolean("IsEmpty", false),
             )
         }.filterNotNull()
@@ -204,6 +204,10 @@ class ReferenceRepository internal constructor(private val database: () -> SQLit
         responseHeader = cursor.nullableString("rsh"),
         rawJson = cursor.string("raw_json"),
     )
+
+    /** A string member, or null when it is absent, JSON null or blank. */
+    private fun JSONObject.textOrNull(key: String): String? =
+        if (isNull(key)) null else optString(key).takeIf { it.isNotEmpty() }
 
     companion object {
         /** Pretty-prints stored JSON for a detail view; returns the input when it is not JSON. */

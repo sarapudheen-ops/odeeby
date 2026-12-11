@@ -373,7 +373,7 @@ class BrowserViewModel(private val catalog: () -> VehicleCatalog) : ViewModel() 
     fun loadMoreEntries() {
         val state = _embedded.value
         val database = state.openDatabase ?: return
-        val key = state.entries.nextKey?.substringAfter('/')?.toIntOrNull() ?: return
+        val key = state.entries.nextKey ?: return
         load(setProblem = { _embedded.value = _embedded.value.copy(problem = it) }) {
             val page = catalog().reference.embeddedEntries(
                 databaseName = database.name,
