@@ -9,6 +9,7 @@ import androidx.compose.ui.test.performScrollToNode
 import com.odeeby.app.diagnostics.DiagnosticsRepository
 import com.odeeby.app.ui.diagnostics.VehicleActions
 import com.odeeby.app.ui.diagnostics.VehicleScreen
+import com.odeeby.app.ui.theme.OdeebyTheme
 import org.junit.Rule
 import org.junit.Test
 

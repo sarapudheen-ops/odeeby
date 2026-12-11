@@ -10,6 +10,7 @@ import androidx.compose.ui.test.performScrollToNode
 import com.odeeby.app.ui.adapter.AdapterActions
 import com.odeeby.app.ui.adapter.AdapterList
 import com.odeeby.app.ui.adapter.AdapterScreen
+import com.odeeby.app.ui.theme.OdeebyTheme
 import com.odeeby.core.obd.AdapterState
 import com.odeeby.core.obd.LinkState
 import org.junit.Rule
