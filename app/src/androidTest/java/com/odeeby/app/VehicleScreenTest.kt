@@ -3,9 +3,14 @@ package com.odeeby.app
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import com.odeeby.app.diagnostics.DiagnosticsRepository
 import com.odeeby.app.ui.diagnostics.VehicleActions
 import com.odeeby.app.ui.diagnostics.VehicleScreen
+import com.odeeby.core.data.vehicle.DtcRecord
+import com.odeeby.core.data.vehicle.PidDetails
+import com.odeeby.core.data.vehicle.PidRecord
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -167,5 +172,97 @@ class VehicleScreenTest {
         compose.onNodeWithText(
             "Live values and readiness are read from ECU 7E8; codes are merged from every ECU.",
         ).assertIsDisplayed()
+    }
+
+    @Test
+    fun shows_every_bundled_description_beside_a_code() {
+        val descriptions = listOf(
+            DtcRecord("Generic", 0, "P0301", "Cylinder 1 misfire detected"),
+            DtcRecord("BMW", 1, "P0301", "Cylinder 1 misfire"),
+        )
+        compose.setContent {
+            OdeebyTheme {
+                VehicleScreen(
+                    snapshot = DiagnosticsRepository.Snapshot(
+                        storedCodes = listOf(
+                            DiagnosticsRepository.CodeEntry("P0301", "7E8", descriptions),
+                        ),
+                    ),
+                    connected = true,
+                    actions = noActions,
+                )
+            }
+        }
+        compose.onNodeWithText("Generic: Cylinder 1 misfire detected").assertIsDisplayed()
+        compose.onNodeWithText("BMW: Cylinder 1 misfire").assertIsDisplayed()
+    }
+
+    @Test
+    fun says_when_a_code_has_no_bundled_description() {
+        compose.setContent {
+            OdeebyTheme {
+                VehicleScreen(
+                    snapshot = DiagnosticsRepository.Snapshot(
+                        storedCodes = listOf(DiagnosticsRepository.CodeEntry("P0999", "7E8")),
+                    ),
+                    connected = true,
+                    actions = noActions,
+                )
+            }
+        }
+        compose.onNodeWithText(
+            "No bundled description. Open Vehicle database to add one.",
+        ).assertIsDisplayed()
+    }
+
+    @Test
+    fun shows_selected_catalog_values_and_never_turns_a_problem_into_a_zero() {
+        val good = PidRecord(
+            shard = 0,
+            docKey = "0",
+            seq = 0,
+            command = "220105",
+            name = "Engine oil level",
+            shortName = null,
+            header = null,
+            details = PidDetails(dataLength = 2),
+        )
+        val missing = good.copy(seq = 1, command = "220106", name = "Oil temperature")
+        compose.setContent {
+            OdeebyTheme {
+                VehicleScreen(
+                    snapshot = DiagnosticsRepository.Snapshot(
+                        catalogProfile = "Fixture profile",
+                        catalogRecords = listOf(good, missing),
+                        catalogValues = mapOf(
+                            good.key to DiagnosticsRepository.CatalogValue("3.5", null),
+                            missing.key to DiagnosticsRepository.CatalogValue(null, "No answer"),
+                        ),
+                    ),
+                    connected = true,
+                    actions = noActions,
+                )
+            }
+        }
+        compose.onNodeWithText("Catalog live values · Fixture profile").assertIsDisplayed()
+        compose.onNodeWithText("Engine oil level").assertIsDisplayed()
+        compose.onNodeWithText("3.5").assertIsDisplayed()
+        compose.onNodeWithText("No answer").assertIsDisplayed()
+    }
+
+    @Test
+    fun opens_the_database_from_the_vehicle_screen() {
+        var opened = false
+        compose.setContent {
+            OdeebyTheme {
+                VehicleScreen(
+                    snapshot = DiagnosticsRepository.Snapshot(),
+                    connected = false,
+                    actions = VehicleActions(onRefresh = {}, onBack = {}, onDatabase = { opened = true }),
+                )
+            }
+        }
+        compose.onNodeWithText("Database").performClick()
+        assertTrue(opened)
     }
 }

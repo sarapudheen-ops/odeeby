@@ -30,37 +30,7 @@ fun DatabaseScreen(
 ) {
     val state by viewModel.ui.collectAsStateWithLifecycle()
     Column(modifier = modifier.fillMaxSize().padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = onBack) { Text("Back") }
-            Text("Vehicle database", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            if (state.loading) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-        }
-        state.stats?.let {
-            Text(
-                "${it.brands} brands · ${it.models} models · ${it.profiles} profiles · ${it.pids} PIDs",
-                style = MaterialTheme.typography.bodySmall,
-            )
-            Text(
-                "${it.dtcCodes} DTCs · ${it.dtcTranslations} translations · ${it.vagItems} VAG items",
-                style = MaterialTheme.typography.bodySmall,
-            )
-        }
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            DatabaseTab.entries.forEach { tab ->
-                TextButton(onClick = { viewModel.openTab(tab) }) {
-                    Text(if (state.tab == tab) "• ${tab.label()} •" else tab.label())
-                }
-            }
-        }
-        state.message?.let {
-            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-        }
-        state.maintenanceMessage?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall)
-        }
+        DatabaseHeader(state = state, onBack = onBack, onOpenTab = viewModel::openTab)
         Box(modifier = Modifier.weight(1f)) {
             when (state.tab) {
                 DatabaseTab.CATALOG -> CatalogBrowser(state = state, viewModel = viewModel)
@@ -71,6 +41,46 @@ fun DatabaseScreen(
                 DatabaseTab.BACKUP -> BackupPanel(state = state, viewModel = viewModel)
             }
         }
+    }
+}
+
+/** The screen chrome: title, coverage summary, tab strip and status messages. */
+@Composable
+internal fun DatabaseHeader(
+    state: DatabaseUiState,
+    onBack: () -> Unit,
+    onOpenTab: (DatabaseTab) -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        TextButton(onClick = onBack) { Text("Back") }
+        Text("Vehicle database", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+        if (state.loading) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+    }
+    state.stats?.let {
+        Text(
+            "${it.brands} brands · ${it.models} models · ${it.profiles} profiles · ${it.pids} PIDs",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+            "${it.dtcCodes} DTCs · ${it.dtcTranslations} translations · ${it.vagItems} VAG items",
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+    Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        DatabaseTab.entries.forEach { tab ->
+            TextButton(onClick = { onOpenTab(tab) }) {
+                Text(if (state.tab == tab) "• ${tab.label()} •" else tab.label())
+            }
+        }
+    }
+    state.message?.let {
+        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+    }
+    state.maintenanceMessage?.let {
+        Text(it, style = MaterialTheme.typography.bodySmall)
     }
 }
 
