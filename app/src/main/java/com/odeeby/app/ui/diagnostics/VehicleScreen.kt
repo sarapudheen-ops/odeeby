@@ -56,12 +56,6 @@ import com.odeeby.core.obd.PidValue
  * clear them, and nothing is inferred from a missing answer.
  */
 
-/** Everything the vehicle screen can ask the app to do. */
-data class VehicleActions(
-    val onRefresh: () -> Unit,
-    val onBack: () -> Unit,
-)
-
 /**
  * Live dashboard for the connected car.
  *

@@ -67,7 +67,6 @@ fun SelfTestScreen(
     running: Boolean,
     progress: Pair<Int, Int>,
     onRun: () -> Unit,
-    onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val clipboard = LocalClipboardManager.current
@@ -126,74 +125,112 @@ private fun SummaryCard(
     onCopyText: () -> Unit,
     onCopyJson: () -> Unit,
 ) {
-    val accepted = report?.entries?.count { it.selected } ?: 0
-    val total = report?.entries?.size ?: 0
-    val answered = report?.entries?.count { it.probe.answered && it.probe.response.isNotEmpty() } ?: 0
-    val tone = when {
-        report == null -> Tone.Neutral
-        answered == total && total > 0 -> Tone.Ok
-        answered > 0 -> Tone.Warn
-        else -> Tone.Danger
-    }
-    OdeebyCard(tone = if (report == null) null else tone) {
+    val verdict = SelfTestVerdict.of(report)
+    OdeebyCard(tone = verdict.tone) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    text = when {
-                        report == null -> "No self-test yet"
-                        total == 0 -> "Self-test finished empty"
-                        else -> "$answered of $total protocols answered"
-                    },
+                    text = verdict.headline,
                     style = OdeebyType.hero,
                     color = Odeeby.colors.text,
                 )
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    text = when {
-                        report == null -> "A read-only sweep of every protocol this adapter knows."
-                        total == 0 -> "The adapter did not accept any preset."
-                        else -> "$accepted of $total presets were accepted."
-                    },
+                    text = verdict.detail,
                     style = OdeebyType.caption,
                     color = Odeeby.colors.dim,
                 )
             }
             if (report != null) {
                 StatusChip(
-                    label = if (answered == total) "all answered" else "$answered / $total",
-                    tone = tone,
-                    icon = if (answered == total) OdeebyIcon.Check else null,
+                    label = verdict.chip,
+                    tone = verdict.tone,
+                    icon = if (verdict.allAnswered) OdeebyIcon.Check else null,
                 )
             }
         }
-
-        if (report != null && total > 0) {
-            Spacer(Modifier.height(Space.card))
-            MeterBar(fraction = answered.toFloat() / total.toFloat(), tone = tone, height = 6.dp)
-            Spacer(Modifier.height(Space.card))
-            MonoText(
-                text = "${report.adapter ?: "unknown adapter"} · firmware ${report.firmware ?: "unknown"} · " +
-                    "battery ${report.batteryVoltage ?: "unknown"}",
-                style = OdeebyType.monoSmall,
-                color = Odeeby.colors.faint,
-            )
+        if (report != null && verdict.total > 0) {
+            SummaryAdapterLine(report = report, verdict = verdict)
         }
-
         Spacer(Modifier.height(Space.card))
-        Row(horizontalArrangement = Arrangement.spacedBy(Space.snug)) {
-            PrimaryButton(
-                label = if (report == null) "Start self-test" else "Run again",
-                onClick = onRun,
-                icon = OdeebyIcon.Checklist,
-                modifier = Modifier.weight(1f),
-            )
-        }
+        PrimaryButton(
+            label = if (report == null) "Start self-test" else "Run again",
+            onClick = onRun,
+            icon = OdeebyIcon.Checklist,
+            modifier = Modifier.fillMaxWidth(),
+        )
         if (report != null) {
             Spacer(Modifier.height(Space.snug))
-            Row(horizontalArrangement = Arrangement.spacedBy(Space.snug)) {
-                GhostButton(label = "Copy report", onClick = onCopyText, modifier = Modifier.weight(1f))
-                GhostButton(label = "Copy JSON", onClick = onCopyJson, modifier = Modifier.weight(1f))
+            CopyRow(onCopyText = onCopyText, onCopyJson = onCopyJson)
+        }
+    }
+}
+
+/** Adapter identity plus the progress meter, under the summary headline. */
+@Composable
+private fun SummaryAdapterLine(report: SelfTestReport, verdict: SelfTestVerdict) {
+    Spacer(Modifier.height(Space.card))
+    MeterBar(fraction = verdict.fraction, tone = verdict.tone, height = 6.dp)
+    Spacer(Modifier.height(Space.card))
+    MonoText(
+        text = "${report.adapter ?: "unknown adapter"} · firmware ${report.firmware ?: "unknown"} · " +
+            "battery ${report.batteryVoltage ?: "unknown"}",
+        style = OdeebyType.monoSmall,
+        color = Odeeby.colors.faint,
+    )
+}
+
+@Composable
+private fun CopyRow(onCopyText: () -> Unit, onCopyJson: () -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(Space.snug)) {
+        GhostButton(label = "Copy report", onClick = onCopyText, modifier = Modifier.weight(1f))
+        GhostButton(label = "Copy JSON", onClick = onCopyJson, modifier = Modifier.weight(1f))
+    }
+}
+
+/**
+ * Everything the summary says, decided once.
+ *
+ * Keeping the wording and the colour here means the headline, the chip and the
+ * meter can never disagree about whether the run went well.
+ */
+private data class SelfTestVerdict(
+    val total: Int,
+    val answered: Int,
+    val accepted: Int,
+    val tone: Tone,
+) {
+    val allAnswered: Boolean get() = total > 0 && answered == total
+    val fraction: Float get() = if (total == 0) 0f else answered.toFloat() / total.toFloat()
+    val chip: String get() = if (allAnswered) "all answered" else "$answered / $total"
+
+    val headline: String
+        get() = when {
+            total == 0 -> "No self-test yet"
+            answered == 0 -> "No protocol answered"
+            else -> "$answered of $total protocols answered"
+        }
+
+    val detail: String
+        get() = when {
+            total == 0 -> "A read-only sweep of every protocol this adapter knows."
+            answered == 0 -> "The adapter took the presets but the car never answered."
+            else -> "$accepted of $total presets were accepted."
+        }
+
+    companion object {
+        fun of(report: SelfTestReport?): SelfTestVerdict {
+            val entries = report?.entries.orEmpty()
+            val total = entries.size
+            val answered = entries.count { it.probe.answered && it.probe.response.isNotEmpty() }
+            val accepted = entries.count { it.selected }
+            val tone = when {
+                total == 0 -> Tone.Neutral
+                answered == total -> Tone.Ok
+                answered > 0 -> Tone.Warn
+                else -> Tone.Danger
             }
+            return SelfTestVerdict(total = total, answered = answered, accepted = accepted, tone = tone)
         }
     }
 }

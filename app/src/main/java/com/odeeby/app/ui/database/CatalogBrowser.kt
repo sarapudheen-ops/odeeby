@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -116,13 +117,10 @@ private fun BrandList(
     var query by remember { mutableStateOf("") }
     LaunchedEffect(query) { viewModel.filterBrands(query) }
     CatalogListFrame(
-        level = "brands",
-        title = "Brands",
-        onBack = null,
-        addLabel = "Add brand",
-        onAdd = onAdd,
+        spec = CatalogFrameSpec("brands", "Brands", null, "Add brand"),
+        listState = rememberLazyListState(),
         query = query,
-        onQueryChange = { query = it },
+        actions = CatalogFrameActions(onAdd = onAdd, onQueryChange = { query = it }),
     ) {
         items(state.brands, key = { it.id }) { brand ->
             CatalogRow(brand.name, "Brand ${brand.id}", { viewModel.selectBrand(brand) }) {
@@ -143,13 +141,10 @@ private fun ModelList(
     var query by remember { mutableStateOf("") }
     LaunchedEffect(query) { viewModel.filterModels(query) }
     CatalogListFrame(
-        level = brand.id,
-        title = brand.name,
-        onBack = viewModel::backToBrands,
-        addLabel = "Add model",
-        onAdd = onAdd,
+        spec = CatalogFrameSpec(brand.id, brand.name, viewModel::backToBrands, "Add model"),
+        listState = rememberLazyListState(),
         query = query,
-        onQueryChange = { query = it },
+        actions = CatalogFrameActions(onAdd = onAdd, onQueryChange = { query = it }),
     ) {
         items(state.models, key = { it.id }) { model ->
             CatalogRow(model.name, "Model ${model.id}", { viewModel.selectModel(model) }) {
@@ -167,13 +162,10 @@ private fun ProfileList(
     onAdd: () -> Unit,
 ) {
     CatalogListFrame(
-        level = model.id,
-        title = model.name,
-        onBack = viewModel::backToModels,
-        addLabel = "Add profile",
-        onAdd = onAdd,
+        spec = CatalogFrameSpec(model.id, model.name, viewModel::backToModels, "Add profile"),
+        listState = rememberLazyListState(),
         query = "",
-        onQueryChange = null,
+        actions = CatalogFrameActions(onAdd = onAdd, onQueryChange = null),
     ) {
         items(state.profiles, key = { "${it.shard}/${it.docKey}" }) { profile ->
             CatalogRow(
@@ -206,13 +198,10 @@ private fun PidList(
     var query by remember { mutableStateOf("") }
     LaunchedEffect(query) { viewModel.filterPids(query) }
     CatalogListFrame(
-        level = profile.docKey,
-        title = profile.title,
-        onBack = viewModel::backToProfiles,
-        addLabel = "Add PID",
-        onAdd = onAdd,
+        spec = CatalogFrameSpec(profile.docKey, profile.title, viewModel::backToProfiles, "Add PID"),
+        listState = rememberLazyListState(),
         query = query,
-        onQueryChange = { query = it },
+        actions = CatalogFrameActions(onAdd = onAdd, onQueryChange = { query = it }),
     ) {
         items(state.pids, key = { it.seq }) { pid ->
             OdeebyCard {
@@ -233,69 +222,35 @@ private fun PidList(
     }
 }
 
+/** Everything the list frame needs that is not per-level. */
+private data class CatalogFrameSpec(
+    val level: Any,
+    val title: String,
+    val onBack: (() -> Unit)?,
+    val addLabel: String,
+)
+
+/** The two things the frame can ask for. */
+private data class CatalogFrameActions(
+    val onAdd: () -> Unit,
+    val onQueryChange: ((String) -> Unit)?,
+)
+
 @Composable
 private fun CatalogListFrame(
-    level: Any,
-    title: String,
-    onBack: (() -> Unit)?,
-    addLabel: String,
-    onAdd: () -> Unit,
+    spec: CatalogFrameSpec,
+    listState: LazyListState,
     query: String,
-    onQueryChange: ((String) -> Unit)?,
+    actions: CatalogFrameActions,
     content: LazyListScope.() -> Unit,
 ) {
     // One scroll state per level: drilling into a model must not leave the
-    // brand list scrolled halfway down when you come back to it. The key is
-    // whatever identifies this level (brand id, model id, profile key).
-    val listState = rememberLazyListState()
-    LaunchedEffect(level) { listState.scrollToItem(0) }
+    // brand list scrolled halfway down when you come back to it.
+    LaunchedEffect(spec.level) { listState.scrollToItem(0) }
     Column(Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = Space.gutter, vertical = Space.snug),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Space.snug),
-        ) {
-            onBack?.let {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(Corners.pill))
-                        .clickable(onClick = it)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    OdeebyIconView(OdeebyIcon.Back, Odeeby.colors.primary, size = 14.dp, strokeWidth = 2.2.dp)
-                    Spacer(Modifier.width(2.dp))
-                    Text("Back", style = OdeebyType.micro, color = Odeeby.colors.primary)
-                }
-            }
-            SectionLabel(title, modifier = Modifier.weight(1f))
-            PrimaryButton(label = addLabel, onClick = onAdd, icon = OdeebyIcon.Plus, compact = true)
-        }
-        if (onQueryChange != null) {
-            BasicTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                singleLine = true,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Space.gutter)
-                    .padding(bottom = Space.card)
-                    .clip(RoundedCornerShape(Corners.pill))
-                    .background(Odeeby.colors.surfaceRaised)
-                    .padding(horizontal = Space.body, vertical = 11.dp),
-                textStyle = OdeebyType.body.copy(color = Odeeby.colors.text),
-                cursorBrush = SolidColor(Odeeby.colors.primary),
-                decorationBox = { inner ->
-                    Box(contentAlignment = Alignment.CenterStart) {
-                        if (query.isEmpty()) {
-                            Text("Filter", style = OdeebyType.body, color = Odeeby.colors.faint)
-                        }
-                        inner()
-                    }
-                },
-            )
+        CatalogFrameHeader(spec = spec, actions = actions)
+        if (actions.onQueryChange != null) {
+            CatalogFilterField(query = query, onQueryChange = actions.onQueryChange)
         }
         LazyColumn(
             modifier = Modifier.weight(1f),
@@ -309,6 +264,59 @@ private fun CatalogListFrame(
             content = content,
         )
     }
+}
+
+@Composable
+private fun CatalogFrameHeader(spec: CatalogFrameSpec, actions: CatalogFrameActions) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Space.gutter, vertical = Space.snug),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.snug),
+    ) {
+        spec.onBack?.let { back ->
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(Corners.pill))
+                    .clickable(onClick = back)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OdeebyIconView(OdeebyIcon.Back, Odeeby.colors.primary, size = 14.dp, strokeWidth = 2.2.dp)
+                Spacer(Modifier.width(2.dp))
+                Text("Back", style = OdeebyType.micro, color = Odeeby.colors.primary)
+            }
+        }
+        SectionLabel(spec.title, modifier = Modifier.weight(1f))
+        PrimaryButton(label = spec.addLabel, onClick = actions.onAdd, icon = OdeebyIcon.Plus, compact = true)
+    }
+}
+
+@Composable
+private fun CatalogFilterField(query: String, onQueryChange: (String) -> Unit) {
+    BasicTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        singleLine = true,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Space.gutter)
+            .padding(bottom = Space.card)
+            .clip(RoundedCornerShape(Corners.pill))
+            .background(Odeeby.colors.surfaceRaised)
+            .padding(horizontal = Space.body, vertical = 11.dp),
+        textStyle = OdeebyType.body.copy(color = Odeeby.colors.text),
+        cursorBrush = SolidColor(Odeeby.colors.primary),
+        decorationBox = { inner ->
+            Box(contentAlignment = Alignment.CenterStart) {
+                if (query.isEmpty()) {
+                    Text("Filter", style = OdeebyType.body, color = Odeeby.colors.faint)
+                }
+                inner()
+            }
+        },
+    )
 }
 
 @Composable

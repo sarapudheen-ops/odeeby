@@ -267,7 +267,6 @@ private fun TabContent(
             running = ui.selfTestRunning,
             progress = ui.selfTestProgress,
             onRun = viewModel::runSelfTest,
-            onBack = { onNavigate(AppTab.Adapter) },
         )
         AppTab.Database -> DatabaseScreen(onBack = { onNavigate(AppTab.Adapter) })
     }

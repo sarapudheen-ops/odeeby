@@ -101,7 +101,7 @@ fun AdapterScreen(
 
         item { ConnectionActions(connected = connected, busy = busy, list = list, actions = actions) }
 
-        item { AdapterListHeader(count = list.candidates.size, scanning = list.scanning) }
+        item { AdapterListHeader(count = list.candidates.size) }
 
         if (list.candidates.isEmpty()) {
             item { NoCandidates(scanning = list.scanning) }
@@ -130,12 +130,7 @@ private fun ConnectionHero(
     actions: AdapterActions,
 ) {
     val working = busy || state.initialising || state.link == LinkState.CONNECTING
-    val tone = when {
-        working -> Tone.Accent
-        connected -> Tone.Ok
-        state.link == LinkState.FAILED || state.lastError != null -> Tone.Danger
-        else -> Tone.Neutral
-    }
+    val tone = heroTone(working = working, connected = connected, state = state)
     val colors = toneColors(tone)
     OdeebyCard(tone = if (working || connected || tone == Tone.Danger) tone else null) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -174,12 +169,7 @@ private fun ConnectionHero(
                     color = Odeeby.colors.text,
                 )
                 Text(
-                    text = when {
-                        working -> "Talking to the adapter. Keep the phone close."
-                        connected -> state.identity?.let { "${it.name} · ${transportLabel(it.transport)}" }
-                            ?: "Link is live."
-                        else -> "Pair the adapter in Android settings, then connect."
-                    },
+                    text = heroDetail(working = working, connected = connected, state = state),
                     style = OdeebyType.caption,
                     color = Odeeby.colors.dim,
                 )
@@ -228,6 +218,21 @@ private fun ConnectionHero(
  * The label is the sentence the old screen used, unchanged, because it is the
  * exact wording a mechanic has been told to look for.
  */
+/** One decision in one place: what colour the connection card takes. */
+private fun heroTone(working: Boolean, connected: Boolean, state: AdapterState): Tone = when {
+    working -> Tone.Accent
+    connected -> Tone.Ok
+    state.link == LinkState.FAILED || state.lastError != null -> Tone.Danger
+    else -> Tone.Neutral
+}
+
+/** The one-line explanation under the connection headline. */
+private fun heroDetail(working: Boolean, connected: Boolean, state: AdapterState): String = when {
+    working -> "Talking to the adapter. Keep the phone close."
+    connected -> state.identity?.let { "${it.name} · ${transportLabel(it.transport)}" } ?: "Link is live."
+    else -> "Pair the adapter in Android settings, then connect."
+}
+
 @Composable
 private fun BatteryBlock(volts: Double, low: Boolean) {
     val tone = when {
@@ -304,7 +309,7 @@ private fun ConnectionActions(
 }
 
 @Composable
-private fun AdapterListHeader(count: Int, scanning: Boolean) {
+private fun AdapterListHeader(count: Int) {
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             SectionLabel("Adapters near you", modifier = Modifier.weight(1f))
