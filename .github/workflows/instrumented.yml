@@ -132,10 +132,21 @@ jobs:
       - name: Name the failing tests
         if: always()
         run: |
-          python3 tools/ci_failing_tests.py /tmp/gradle.log \
-            | sed 's/%/%25/g; s/\r/%0D/g' \
-            | awk 'NF { print "::error title=failing-test::" substr($0, 1, 900) }' \
-            || true
+          # exit_code 0 for a passing emulator run, 1 for a red one. The script
+          # needs it so a green run is reported as "all N tests passed" instead
+          # of the old, always-printed "failed before any test reported".
+          status=1
+          if [ "${{ steps.emulator.outcome }}" = "success" ]; then status=0; fi
+          python3 tools/ci_failing_tests.py /tmp/gradle.log "$status" \
+            > /tmp/failing-tests.txt 2>&1 || true
+          # A green run says so as a notice; only real failures are errors.
+          grep -q 'passed$' /tmp/failing-tests.txt \
+            && sed 's/%/%25/g; s/\r/%0D/g' /tmp/failing-tests.txt \
+               | awk 'NF { print "::notice title=instrumented-tests::" substr($0, 1, 900) }'
+          grep -q 'passed$' /tmp/failing-tests.txt \
+            || sed 's/%/%25/g; s/\r/%0D/g' /tmp/failing-tests.txt \
+               | awk 'NF { print "::error title=failing-test::" substr($0, 1, 900) }'
+          exit 0
 
       - name: Upload instrumented test reports
         if: always()
