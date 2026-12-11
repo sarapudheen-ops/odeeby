@@ -42,6 +42,8 @@ fun Gauge(
     tone: Tone = Tone.Accent,
 ) {
     val colors = toneColors(tone)
+    // Token reads are @Composable, so they cannot happen inside DrawScope.
+    val track = Odeeby.colors.surfaceRaised
     val animated by animateFloatAsState(
         targetValue = fraction.coerceIn(0f, 1f),
         animationSpec = tween(durationMillis = 420),
@@ -54,7 +56,7 @@ fun Gauge(
             val arcSize = Size(size.width - inset * 2, size.height - inset * 2)
             val topLeft = Offset(inset, inset)
             drawArc(
-                color = Odeeby.colors.surfaceRaised,
+                color = track,
                 startAngle = START,
                 sweepAngle = SWEEP,
                 useCenter = false,

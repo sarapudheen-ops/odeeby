@@ -48,6 +48,14 @@ import com.odeeby.app.ui.theme.Space
 import com.odeeby.core.obd.ObdPids
 import com.odeeby.core.obd.PidValue
 
+/**
+ * The first real diagnostic screen: what the car is, what it reports, and the
+ * live values a mechanic looks at first.
+ *
+ * Read-only. Codes are shown exactly as the ECU reports them; nothing here can
+ * clear them, and nothing is inferred from a missing answer.
+ */
+
 /** Everything the vehicle screen can ask the app to do. */
 data class VehicleActions(
     val onRefresh: () -> Unit,
@@ -165,7 +173,7 @@ private fun LinkStrip(
             .padding(top = Space.card),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RefreshAction(connected = connected, reading = snapshot.reading, onRefresh = onRefresh)
+        RefreshAction(connected = connected, reading = reading, onRefresh = onRefresh)
     }
 }
 
