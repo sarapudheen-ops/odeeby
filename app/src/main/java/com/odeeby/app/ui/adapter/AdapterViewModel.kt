@@ -3,18 +3,18 @@ package com.odeeby.app.ui.adapter
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.odeeby.app.OdeebyApp
 import com.odeeby.app.adapter.AdapterCandidate
 import com.odeeby.app.adapter.AdapterConnectionManager
 import com.odeeby.app.adapter.BluetoothDiscovery
 import com.odeeby.app.diagnostics.DiagnosticsRepository
+import com.odeeby.app.OdeebyApp
 import com.odeeby.app.ui.terminal.TerminalLine
 import com.odeeby.core.obd.AdapterState
 import com.odeeby.core.obd.SelfTestReport
 import com.odeeby.core.obd.Terminal
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /** Screen state for the adapter and self-test screens. */

@@ -13,9 +13,9 @@ import androidx.core.content.ContextCompat
 import com.odeeby.core.obd.AdapterIdentity
 import com.odeeby.core.obd.Transport
 import com.odeeby.core.transportbt.VgateNames
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 
 /** A Bluetooth device the user can try to connect to. */
 data class AdapterCandidate(

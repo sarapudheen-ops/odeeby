@@ -11,16 +11,16 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import com.odeeby.app.adapter.AdapterConnectionManager
 import com.odeeby.app.MainActivity
 import com.odeeby.app.OdeebyApp
-import com.odeeby.app.adapter.AdapterConnectionManager
 import com.odeeby.core.obd.LinkState
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.SupervisorJob
 
 /**
  * Keeps the adapter link alive while the mechanic walks around the car.

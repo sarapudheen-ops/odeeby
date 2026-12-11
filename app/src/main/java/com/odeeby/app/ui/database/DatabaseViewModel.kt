@@ -10,9 +10,9 @@ import com.odeeby.core.data.vehicle.ProfileSummary
 import com.odeeby.core.data.vehicle.VehicleCatalog
 import com.odeeby.core.data.vehicle.VehicleModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 /** Loads and edits the offline vehicle catalog on a worker thread. */
