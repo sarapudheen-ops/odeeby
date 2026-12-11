@@ -151,14 +151,14 @@ class ObdService(
             "Catalog commands must use a read-only diagnostic service."
         }
         val customHeader = header?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
-        if (customHeader != null) {
-            require(customHeader.length % 2 == 0 && customHeader.all { it in '0'..'9' || it in 'A'..'F' }) {
-                "A catalog header must be hexadecimal."
-            }
-            val result = session.setHeader(customHeader)
-            if (result.unsupported || result.timedOut) return null
-        }
         try {
+            if (customHeader != null) {
+                require(customHeader.length % 2 == 0 && customHeader.all { it in '0'..'9' || it in 'A'..'F' }) {
+                    "A catalog header must be hexadecimal."
+                }
+                val result = session.setHeader(customHeader)
+                if (result.unsupported || result.timedOut) return null
+            }
             val answerService = (requestService + 0x40) and 0xFF
             val answers = request(compact).answersWithService(answerService)
             val chosen = answers.firstOrNull { it.ecuId == preferredEcu } ?: answers.firstOrNull() ?: return null
