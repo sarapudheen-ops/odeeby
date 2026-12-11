@@ -97,11 +97,7 @@ class ObdService(
     suspend fun supportedPids(): Set<Int> = supportedBitmapPages(mode = 0x01)
 
     /**
-     * Walks the supported-PID bitmaps of a mode.
-     *
-     * Mode 02 is deliberately not offered here: PID 00 in mode 02 is the
-     * freeze-frame DTC, not a supported-PID bitmap, so asking for it would
-     * corrupt the answer.
+     * Walks the supported-PID bitmaps of mode 01.
      */
     private suspend fun supportedBitmapPages(mode: Int): Set<Int> {
         require(mode == 0x01) { "only mode 01 advertises a supported-PID bitmap" }
@@ -187,30 +183,55 @@ class ObdService(
      * Mode 02: the freeze frame behind a code. [frame] 0 gives the frame that
      * captured the stored code; 1..255 ask for a specific frame.
      *
-     * Mode 02 is addressed as "02 <frame> <pid>", so the echo to strip is
-     * three bytes, not the two used by the live-data modes.
+     * J1979 addresses the request as `02 <pid> <frame>`. PID 00 is the
+     * supported-PID bitmap, PID 02 is the DTC that caused the frame.
      */
     suspend fun freezeFrame(frame: Int = 0): FreezeFrame? {
-        val header = readMode02Payload(frame, 0x00) ?: return null
-        val dtc = decodeDtcPair(header)
-        val values = FREEZE_FRAME_PIDS.mapNotNull { pid ->
-            val payload = readMode02Payload(frame, pid) ?: return@mapNotNull null
-            val definition = ObdPids.mode01[pid]
-            when {
-                definition == null -> PidValue(
-                    pid = pid,
-                    name = "PID 0x%02X".format(pid),
-                    value = null,
-                    unit = "raw",
-                    raw = payload.copyOf(),
-                    formatted = Hex.encode(payload),
-                )
-                payload.size < definition.bytes -> null
-                else -> ObdPids.decode(pid, payload)
+        val supported = supportedFreezeFramePids(frame)
+        val requestedPids = supported.ifEmpty { FREEZE_FRAME_PIDS }
+        // PID 02 is always meaningful for a stored freeze frame; some ECUs
+        // omit it from the bitmap even when the frame is present.
+        val dtc = readMode02Payload(frame, 0x02)?.let { decodeDtcPair(it) }
+        val values = requestedPids
+            .filterNot { it == 0x00 || it == 0x02 }
+            .mapNotNull { pid ->
+                val payload = readMode02Payload(frame, pid) ?: return@mapNotNull null
+                val definition = ObdPids.mode01[pid]
+                when {
+                    definition == null -> PidValue(
+                        pid = pid,
+                        name = "PID 0x%02X".format(pid),
+                        value = null,
+                        unit = "raw",
+                        raw = payload.copyOf(),
+                        formatted = Hex.encode(payload),
+                    )
+                    payload.size < definition.bytes -> null
+                    else -> ObdPids.decode(pid, payload)
+                }
             }
-        }
         return FreezeFrame(dtc, values)
     }
+
+    /**
+     * The PIDs the selected freeze frame advertises. Mode 02 uses the same
+     * 32-bit bitmap layout as mode 01, starting at PID 00.
+     */
+    suspend fun supportedFreezeFramePids(frame: Int = 0): Set<Int> {
+        val supported = sortedSetOf<Int>()
+        var base = 0x00
+        var mask = readMode02Bitmap(frame, base)
+        while (mask != null && mask and 1 != 0) {
+            supported.addAll(ObdPids.supportedPids(base, mask))
+            base += 0x20
+            mask = readMode02Bitmap(frame, base)
+        }
+        if (mask != null) supported.addAll(ObdPids.supportedPids(base, mask))
+        return supported
+    }
+
+    private suspend fun readMode02Bitmap(frame: Int, base: Int): Int? =
+        readMode02Payload(frame, base)?.takeIf { it.size >= 4 }?.let { readInt(it, 0) }
 
     /**
      * The OBD MIDs this car advertises for mode 06, read from the `0600`
@@ -218,9 +239,10 @@ class ObdService(
      * but the bits name MIDs rather than PIDs.
      */
     suspend fun supportedMode06Mids(): Set<Int> {
-        // The answer is "46 <32-bit MID bitmap>": one echo byte, then the mask.
+        // The answer is "46 <OBDMID> <32-bit MID bitmap>": both the service
+        // and the MID are echoed, so the mask starts at payload[2].
         val mask = request("0600").answersWithService(0x46).firstOrNull()?.let { answer ->
-            answer.payload.copyOfRange(1, answer.payload.size).takeIf { it.size >= 4 }?.let { readInt(it, 0) }
+            answer.payload.copyOfRange(2, answer.payload.size).takeIf { it.size >= 4 }?.let { readInt(it, 0) }
         } ?: return emptySet()
         return ObdPids.supportedPids(0x00, mask).toSet()
     }
@@ -363,9 +385,9 @@ class ObdService(
         return ObdDecode.stripEcho(chosen.payload, 2)
     }
 
-    /** Sends "02 <frame> <pid>" and returns the data bytes after the echo. */
+    /** Sends "02 <pid> <frame>" and returns the data bytes after the echo. */
     private suspend fun readMode02Payload(frame: Int, pid: Int): ByteArray? {
-        val answers = request("02%02X%02X".format(frame and 0xFF, pid and 0xFF)).answersWithService(0x42)
+        val answers = request("02%02X%02X".format(pid and 0xFF, frame and 0xFF)).answersWithService(0x42)
         val chosen = answers.firstOrNull { it.ecuId == preferredEcu } ?: answers.firstOrNull() ?: return null
         return ObdDecode.stripEcho(chosen.payload, 3)
     }

@@ -101,7 +101,7 @@ class ObdEcu(
             // 0600 advertises MID 0x01 (bit 31 of the first page); any other
             // MID is answered with one test record for MID 0x01.
             0x06 -> if (request.getOrNull(1)?.toInt()?.and(0xFF) == 0x00) {
-                byteArrayOf(0x46, 0x80.toByte(), 0x00, 0x00, 0x00)
+                byteArrayOf(0x46, 0x00, 0x80.toByte(), 0x00, 0x00, 0x00)
             } else {
                 byteArrayOf(0x46, 0x01, 0x01, 0x09, 0x00, 0x64, 0x00, 0x50, 0x00, 0xC8.toByte())
             }
@@ -134,24 +134,23 @@ class ObdEcu(
     }
 
     /**
-     * Mode 02 is "02 <frame> <PID>". Frame 0 echoes the stored code as two
-     * bytes; the data PIDs reuse the mode 01 values.
+     * Mode 02 is "02 <PID> <frame>". PID 00 is the supported-PID bitmap,
+     * PID 02 is the stored DTC, and the value PIDs reuse the mode 01 data.
      */
     private fun handleMode02(request: ByteArray): ByteArray? {
-        val frame = request.getOrNull(1)?.toInt()?.and(0xFF) ?: return null
-        val pid = request.getOrNull(2)?.toInt()?.and(0xFF) ?: return null
+        val pid = request.getOrNull(1)?.toInt()?.and(0xFF) ?: return null
+        val frame = request.getOrNull(2)?.toInt()?.and(0xFF) ?: return null
         if (frame != 0) return null
         val data = when (pid) {
-            0x00 -> byteArrayOf(0x03, 0x01)
-            // A freeze frame stores the live PIDs, so rpm is PID 0C here too.
-            0x02, 0x0C -> {
+            0x00 -> byteArrayOf(0x40.toByte(), 0x10, 0x00, 0x00)
+            0x02 -> codes.stored.firstOrNull()?.let { encodeDtc(it) } ?: ByteArray(2)
+            0x0C -> {
                 val raw = rpm * 4
                 byteArrayOf(((raw ushr 8) and 0xFF).toByte(), (raw and 0xFF).toByte())
             }
             else -> return null
         }
-        // "42 <frame> <pid> <data>": the frame byte is part of the echo.
-        return byteArrayOf(0x42, 0x00, pid.toByte()) + data
+        return byteArrayOf(0x42, pid.toByte(), frame.toByte()) + data
     }
 
     private fun handleMode09(request: ByteArray): ByteArray? {

@@ -234,6 +234,32 @@ class ResponseAssemblerTest {
     }
 
     @Test
+    fun `J1850 VPW uses CRC and not the K-line byte sum`() {
+        val response = ResponseAssembler.assemble(
+            listOf("48 6B 10 41 0C 1A F8 B2"),
+            BusFamily.J1850_VPW,
+        )
+        assertEquals(1, response.answers.size)
+        assertEquals("410C1AF8", hex(response.answers.single()))
+    }
+
+    @Test
+    fun `unknown bus keeps the legacy shape heuristic`() {
+        val iso = ResponseAssembler.assemble(
+            listOf("48 6B 10 41 0C 5F 40 AF"),
+            BusFamily.UNKNOWN,
+        )
+        val pwm = ResponseAssembler.assemble(
+            listOf("41 6B 10 41 0C 00 00 DC"),
+            BusFamily.UNKNOWN,
+        )
+        assertEquals(1, iso.answers.size)
+        assertEquals("410C5F40", hex(iso.answers.single()))
+        assertEquals(1, pwm.answers.size)
+        assertEquals("410C0000", hex(pwm.answers.single()))
+    }
+
+    @Test
     fun `bus family is mapped from the ATDPN answer`() {
         assertEquals(BusFamily.J1850_PWM, busFamilyOfDpn("A1"))
         assertEquals(BusFamily.J1850_VPW, busFamilyOfDpn("A2"))

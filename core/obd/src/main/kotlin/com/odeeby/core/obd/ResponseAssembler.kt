@@ -364,10 +364,10 @@ object ResponseAssembler {
         }
         return when (bus.framing) {
             BusFraming.CAN -> canLine(trimmed)
-            BusFraming.LEGACY -> legacyLine(trimmed) ?: canLine(trimmed)
+            BusFraming.LEGACY -> legacyLine(trimmed, bus) ?: canLine(trimmed)
             // Without a known bus, a legacy frame is recognisable by its
             // header (48 6B / 41 6B / 0x8n); anything else is CAN-shaped.
-            BusFraming.UNSPECIFIED -> legacyLine(trimmed) ?: canLine(trimmed)
+            BusFraming.UNSPECIFIED -> legacyLine(trimmed, bus) ?: canLine(trimmed)
         }
     }
 
@@ -422,7 +422,7 @@ object ResponseAssembler {
      * Legacy frame: three header bytes, data, check byte. Also handles a bare
      * headerless legacy payload, which arrives as plain bytes.
      */
-    private fun legacyLine(line: String): ParsedLine? {
+    private fun legacyLine(line: String, bus: BusFamily): ParsedLine? {
         val compact = compactOf(line) ?: return null
         if (compact.length < 8 || compact.length % 2 != 0) return null
         val bytes = Hex.decode(compact)
@@ -430,7 +430,7 @@ object ResponseAssembler {
         val body = bytes.copyOfRange(3, bytes.size - 1)
         if (!plausibleLegacyHeader(header)) return null
         val check = bytes.last().toInt() and 0xFF
-        val expected = expectedCheckByte(header, body)
+        val expected = expectedCheckByte(header, body, bus)
         val ok = expected == check
         return ParsedLine(
             raw = line,
@@ -451,16 +451,27 @@ object ResponseAssembler {
 
     /**
      * K-line (ISO 9141-2, KWP2000) uses the byte sum; J1850 uses a CRC-8 with
-     * polynomial 0x1D, initial 0xFF, final xor 0xFF. The header decides which:
+     * polynomial 0x1D, initial 0xFF, final xor 0xFF. The bus decides which:
      * KWP2000's first byte is 0x80 | data length, and ISO 9141-2/J1850 start
-     * with 0x48 0x6B (K-line) or 0x41 0x6B (PWM, CRC).
+     * with 0x48 0x6B (K-line or VPW) or 0x41 0x6B (PWM, CRC). A `48 6B`
+     * header is therefore not enough on its own; the selected bus is required.
      */
-    internal fun expectedCheckByte(header: ByteArray, body: ByteArray): Int {
+    internal fun expectedCheckByte(header: ByteArray, body: ByteArray, bus: BusFamily): Int {
         val all = header + body
-        val first = header[0].toInt() and 0xFF
-        val second = header[1].toInt() and 0xFF
-        val kLineSum = (first and 0x80 != 0) || (first == 0x48 && second == 0x6B)
-        return if (kLineSum) all.fold(0) { acc, b -> (acc + (b.toInt() and 0xFF)) and 0xFF } else crc8J1850(all)
+        val useCrc = when (bus) {
+            BusFamily.J1850_PWM, BusFamily.J1850_VPW -> true
+            BusFamily.ISO_9141_2, BusFamily.KWP2000 -> false
+            // Without a known bus, preserve the old shape-based heuristic:
+            // 48 6B is treated as ISO/K-line, 41 6B as J1850/PWM, and a
+            // high first byte as KWP2000.
+            BusFamily.UNKNOWN -> {
+                val first = header[0].toInt() and 0xFF
+                val second = header[1].toInt() and 0xFF
+                !(first and 0x80 != 0 || (first == 0x48 && second == 0x6B))
+            }
+            else -> false
+        }
+        return if (useCrc) crc8J1850(all) else all.fold(0) { acc, b -> (acc + (b.toInt() and 0xFF)) and 0xFF }
     }
 
     private fun crc8J1850(bytes: ByteArray): Int {
