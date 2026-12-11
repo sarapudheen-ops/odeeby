@@ -15,8 +15,8 @@ object ObdDecode {
     /**
      * Mode 01 PID 01 decoded with the current J1979 layout.
      *
-     * [layoutKnown] is kept for API compatibility; a four-byte payload is
-     * always treated as a known layout.
+     * [layoutKnown] is false when the engine-type bit contradicts the
+     * availability bits; in that case completeness is not claimed.
      */
     data class Readiness(
         val milOn: Boolean,
@@ -26,14 +26,7 @@ object ObdDecode {
         val raw: ByteArray,
     )
 
-    /**
-     * Returns null when the payload is too short to be a status answer.
-     *
-     * The three continuous monitors (misfire, fuel system, components) are
-     * mandatory OBD-II continuous monitors, so they are always reported as
-     * supported = true: the only signal the ECU gives is the incomplete flag.
-     * Bits 6-4 of byte B are deliberately not used.
-     */
+    /** Returns null when the payload is too short to be a status answer. */
     fun readiness(payload: ByteArray): Readiness? {
         if (payload.size < 4) return null
         val a = payload[0].toInt() and 0xFF
@@ -41,27 +34,35 @@ object ObdDecode {
         val c = payload[2].toInt() and 0xFF
         val d = payload[3].toInt() and 0xFF
         val compression = b and 0x08 != 0
+        val coreAvailable = b and 0x07
+        // A0-A2 set with B2-B0 clear means the ECU disagrees with itself: some
+        // early ECUs set the availability bits in A. Do not guess.
+        val contradictory = compression && coreAvailable == 0 && (a and 0x07) != 0
+        val layoutKnown = !contradictory
         val monitors = buildList {
             // Completeness bits read 0 = complete, 1 = not complete.
-            add(Monitor("Misfire", supported = true, complete = b and 0x01 == 0))
-            add(Monitor("Fuel System", supported = true, complete = b and 0x02 == 0))
-            add(Monitor("Components", supported = true, complete = b and 0x04 == 0))
+            add(coreMonitor("Misfire", coreAvailable and 0x01 != 0, b and 0x10 == 0, layoutKnown))
+            add(coreMonitor("Fuel System", coreAvailable and 0x02 != 0, b and 0x20 == 0, layoutKnown))
+            add(coreMonitor("Components", coreAvailable and 0x04 != 0, b and 0x40 == 0, layoutKnown))
             val table = if (compression) COMPRESSION_MONITORS else SPARK_MONITORS
             table.forEachIndexed { bit, name ->
                 if (name == null) return@forEachIndexed
                 val available = c and (1 shl bit) != 0
                 val complete = d and (1 shl bit) == 0
-                add(Monitor(name, available, available && complete))
+                add(Monitor(name, available, available && complete && layoutKnown))
             }
         }
         return Readiness(
             milOn = a and 0x80 != 0,
             dtcCount = a and 0x7F,
             monitors = monitors,
-            layoutKnown = true,
+            layoutKnown = layoutKnown,
             raw = payload.copyOfRange(0, 4),
         )
     }
+
+    private fun coreMonitor(name: String, available: Boolean, completeBit: Boolean, known: Boolean) =
+        Monitor(name, available, available && completeBit && known)
 
     /** Bit -> monitor name for a spark-ignition engine, C/D bytes. */
     private val SPARK_MONITORS: List<String?> = listOf(
