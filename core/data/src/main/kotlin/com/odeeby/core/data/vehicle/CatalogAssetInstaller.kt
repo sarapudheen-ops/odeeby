@@ -23,8 +23,8 @@ import java.util.zip.GZIPInputStream
  *   off them) are never touched,
  * - user edits to rows that also exist in the new asset are re-applied on top
  *   of it, so a rename is not silently reverted,
- * - brands and models are reconciled by name and ID, because rows the user
- *   added have IDs above the bundled range,
+ * - brands and models are reconciled by ID, because rows the user added have
+ *   IDs above the bundled range,
  * - DTC descriptions and translations are merged by their natural keys.
  *
  * The merged copy replaces the previous file atomically (copy, verify, rename)

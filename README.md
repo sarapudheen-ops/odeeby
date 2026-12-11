@@ -82,11 +82,12 @@ and all pre-existing diagnostics behavior are unchanged.
 
 Changes are committed to the writable copy and survive restarts. The bundled asset is immutable.
 On startup the installer compares the compressed asset's SHA-256 (plus a metadata version when one
-is present) with the values recorded at the last install; a changed asset is merged by primary key,
-so user-created rows and user edits to shared rows win, bundled rows are refreshed, and shard 90
-custom profiles are never touched. Deleting a bundled brand or model is kept in the writable copy,
-but a later asset merge re-applies the asset's bundled rows, so that deletion can return; only
-user-created records and edits to shared rows are guaranteed across asset upgrades. A backup import
+is present) with the values recorded at the last install. A changed asset is merged by primary key:
+new asset rows are added, the writable copy's existing brands, models, DTC descriptions and
+translations win, reference tables and bundled profiles are replaced, and shard 90 custom profiles
+are never touched. Deleting a bundled brand or model is kept in the writable copy, but a later asset
+merge re-applies the asset's bundled rows, so that deletion can return; only user-created records
+and edits to shared rows are guaranteed across asset upgrades. A backup import
 is validated for SQLite integrity and the required tables before it replaces the writable copy. The
 raw extraction artifacts under `carscanner_raw_db/` are reference data only, are not packaged in the
 APK and are not loaded by the app.
