@@ -17,12 +17,13 @@ class AdapterManagerLinkTest {
     fun `physical link drop clears the active session`() = runTest {
         val fake = FakeAdapter()
         fake.connect()
-        val manager = AdapterManager(backgroundScope)
+        val manager = AdapterManager(this)
 
         manager.connect(
             fake,
             AdapterIdentity(transport = Transport.SPP, name = "vLinker MC+", address = "00:11:22:33:44:55"),
         )
+        advanceUntilIdle()
         assertEquals(LinkState.CONNECTED, manager.state.value.link)
 
         fake.dropLink()
