@@ -28,7 +28,7 @@ class DiagnosticsRepositoryTest {
         fake.connect()
         val session = AdapterSession(fake, CoroutineScope(Dispatchers.Unconfined))
         session.initialize()
-        return DiagnosticsRepository { ObdService(session) } to session
+        return DiagnosticsRepository(serviceProvider = { ObdService(session) }) to session
     }
 
     @Test

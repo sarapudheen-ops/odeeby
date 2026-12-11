@@ -163,6 +163,128 @@ class ObdService(
      */
     suspend fun readRawRequest(command: String, header: String? = null): RawAnswer? {
         val request = command.trim().uppercase().replace(" ", "")
+        val refusal = checkReadable(request)
+        if (refusal != null) {
+            lastProblem = Problem(request, refusal)
+            return null
+        }
+        val appliedHeader = header?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+        if (appliedHeader != null) session.setHeader(appliedHeader)
+        try {
+            return askRaw(request, appliedHeader)
+        } finally {
+            if (appliedHeader != null) session.restoreNeutralState()
+        }
+    }
+
+    /** Why [request] may not be sent, or null when it is a plain read. */
+    private fun checkReadable(request: String): String? = when {
+        request.isEmpty() -> "The request is empty."
+        request.length < 2 || request.take(2).toIntOrNull(16) == null -> "The request is not hex."
+        !CommandBlocklist.isReadOnlyService(request.take(2)) -> "That request is not a read-only service."
+        CommandBlocklist.isBlocked(request) -> CommandBlocklist.reasonFor(request)
+        else -> null
+    }
+
+    /** Sends [request] and keeps the answer from the preferred ECU. */
+    private suspend fun askRaw(request: String, appliedHeader: String?): RawAnswer? {
+        val service = request.take(2).toInt(16)
+        val answers = request(request).answersWithService(service + 0x40)
+        val chosen = answers.firstOrNull { it.ecuId == preferredEcu } ?: answers.firstOrNull() ?: return null
+        val payload = ObdDecode.stripEcho(chosen.payload, 2) ?: return null
+        return RawAnswer(request, appliedHeader, chosen.ecuId, payload)
+    }
+
+    /**
+     * One raw request and the bytes that came back.
+     *
+     * [payload] excludes the positive-response service and the request's own
+     * echo bytes, so it is exactly what a conversion should read.
+     */
+    data class RawAnswer(
+        val request: String,
+        val header: String?,
+        val ecuId: String?,
+        val payload: ByteArray,
+    ) {
+        override fun equals(other: Any?): Boolean = this === other
+        override fun hashCode(): Int = System.identityHashCode(this)
+    }
+
+    /** A decode that could not be trusted, surfaced instead of guessed at. */
+    data class Problem(val request: String, val reason: String)
+
+    /**
+     * The most recent decode problem, or null.
+     *
+     * Set when a codes answer cannot be trusted. A codes read that completes
+     * with nothing to report clears it again, so the screen does not keep
+     * showing a fault the car has stopped reporting.
+     */
+    @Volatile
+    var lastProblem: Problem? = null
+        private set
+
+    private val bus: BusFamily get() = session.activeBus
+
+    private val canBus: Boolean get() = bus.framing == BusFraming.CAN
+
+    // ------------------------------------------------------------- PIDs ----
+
+    /** Reads the advertised live-data PID bitmaps. */
+    suspend fun supportedPids(): Set<Int> = supportedBitmapPages(mode = 0x01)
+
+    /**
+     * Walks the supported-PID bitmaps of a mode.
+     *
+     * Mode 02 is deliberately not offered here: PID 00 in mode 02 is the
+     * freeze-frame DTC, not a supported-PID bitmap, so asking for it would
+     * corrupt the answer.
+     */
+    private suspend fun supportedBitmapPages(mode: Int): Set<Int> {
+        require(mode == 0x01) { "only mode 01 advertises a supported-PID bitmap" }
+        val supported = sortedSetOf<Int>()
+        var base = 0x00
+        var mask = readBitmap(base)
+        while (mask != null && mask and 1 != 0) {
+            supported.addAll(ObdPids.supportedPids(base, mask))
+            base += 0x20
+            mask = readBitmap(base)
+        }
+        if (mask != null) supported.addAll(ObdPids.supportedPids(base, mask))
+        return supported
+    }
+
+    private suspend fun readBitmap(base: Int): Int? =
+        readPidPayload(0x01, base)?.takeIf { it.size >= 4 }?.let { readInt(it, 0) }
+
+    /** Reads one live value from the preferred ECU. Null when it does not answer. */
+    suspend fun readPid(pid: Int): PidValue? {
+        val definition = ObdPids.mode01[pid] ?: return null
+        val payload = readPidPayload(0x01, pid) ?: return null
+        if (payload.size < definition.bytes) return null
+        return ObdPids.decode(pid, payload)
+    }
+
+    /** Reads several PIDs in order, skipping the ones the car does not answer. */
+    suspend fun readPids(pids: List<Int>): List<PidValue> = pids.mapNotNull { readPid(it) }
+
+    /**
+     * Sends one raw hex request and returns the data bytes of the answer.
+     *
+     * This is the only entry point a catalog PID uses, because a profile's
+     * `cmd` is a bare request such as `220105` rather than a mode-01 PID
+     * number. It is still read-only by construction: the request must pass
+     * [CommandBlocklist], which refuses anything outside the read services, and
+     * the answer must carry the matching positive response service.
+     *
+     * [header] is the profile's stored transmit header, applied for this one
+     * request only; the adapter is put back to a neutral state afterwards so a
+     * later read on another module is not silently addressed to this one.
+     * Returns null when the car does not answer or the request is refused.
+     */
+    suspend fun readRawRequest(command: String, header: String? = null): RawAnswer? {
+        val request = command.trim().uppercase().replace(" ", "")
         if (request.isEmpty()) return null
         val service = request.take(2).toIntOrNull(16) ?: return null
         if (!CommandBlocklist.isReadOnlyService(request.take(2))) {

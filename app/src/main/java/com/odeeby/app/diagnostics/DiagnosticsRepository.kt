@@ -247,24 +247,29 @@ class DiagnosticsRepository(
         val read = linkedMapOf<Int, CustomValue>()
         for ((index, pid) in pids.withIndex()) {
             val command = pid.command?.trim()?.uppercase().orEmpty()
-            if (command.isEmpty() || CommandBlocklist.isBlocked(command)) {
-                read[index] = unavailable(pid, index, "The catalog command is not a read-only request.")
-                continue
+            val answer = if (command.isEmpty() || CommandBlocklist.isBlocked(command)) {
+                null
+            } else {
+                guarded { service.readRawRequest(command, pid.header) }
             }
-            val answer = guarded { service.readRawRequest(command, pid.header) }
-            if (answer == null) {
-                read[index] = unavailable(pid, index, "The car did not answer this PID.")
-                continue
+            read[index] = if (answer == null) {
+                val why = if (command.isEmpty()) {
+                    "The catalog has no command for this PID."
+                } else {
+                    "The car did not answer this PID."
+                }
+                unavailable(pid, index, why)
+            } else {
+                val converted = PidConversion.apply(pid, answer.payload)
+                CustomValue(
+                    pidId = index,
+                    name = pid.displayName,
+                    text = PidConversion.format(converted, pid),
+                    value = converted.value,
+                    problem = converted.problem,
+                    readAtMs = System.currentTimeMillis(),
+                )
             }
-            val converted = PidConversion.apply(pid, answer.payload)
-            read[index] = CustomValue(
-                pidId = index,
-                name = pid.displayName,
-                text = PidConversion.format(converted, pid),
-                value = converted.value,
-                problem = converted.problem,
-                readAtMs = System.currentTimeMillis(),
-            )
         }
         if (read.isEmpty()) return
         _snapshot.value = _snapshot.value.copy(
