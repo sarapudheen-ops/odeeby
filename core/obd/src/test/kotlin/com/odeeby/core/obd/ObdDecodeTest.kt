@@ -193,6 +193,27 @@ class ObdDecodeTest {
     }
 
     @Test
+    fun `mode 09 PID 00 keeps all four bitmap bytes`() {
+        // PID 00 reports the supported-information-type bitmap and, unlike the
+        // data PIDs, carries no item-count byte: "49 00" is followed by the
+        // four bitmap bytes directly. Stripping a count byte here left three
+        // bytes, so the caller's ">= 4" check always failed and every vehicle
+        // fell back to the assumed type list.
+        val payload = Hex.decode("49002A000000")
+        val bitmap = ObdDecode.mode09Items(payload, 0x00)
+        assertNotNull(bitmap)
+        assertEquals("2A000000", Hex.encode(bitmap!!))
+    }
+
+    @Test
+    fun `mode 09 data PIDs still strip the item count`() {
+        // VIN carries "<service> <pid> <count> <data>", so the count byte is
+        // not data and the existing behaviour must not change.
+        val payload = Hex.decode("490205314731")
+        assertEquals("314731", Hex.encode(ObdDecode.mode09Items(payload, 0x02)!!))
+    }
+
+    @Test
     fun `echo stripping keeps only the data bytes`() {
         val payload = Hex.decode("410C1AF8")
         assertEquals("1AF8", Hex.encode(ObdDecode.stripEcho(payload, 2)!!))

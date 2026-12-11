@@ -210,12 +210,21 @@ object ObdDecode {
      * CAN: `49 <pid> <count> <data>` and the adapter reassembles multi-frame
      * answers, so one answer holds everything. Legacy: each message is
      * `49 <pid> <n> <data>` and several arrive per info type.
+     *
+     * PID 00 is the exception: it reports the supported-information-type
+     * bitmap and carries no item-count byte, so the bitmap starts immediately
+     * after the PID (`49 00 <4 bitmap bytes>`). Stripping a count byte there
+     * (or refusing an answer shorter than three bytes) leaves three fifths of
+     * the bitmap, so the caller's four-byte check always failed and every car
+     * fell back to the assumed type list.
      */
     fun mode09Items(payload: ByteArray, pid: Int): ByteArray? {
-        if (payload.size < 3) return null
+        if (payload.size < 2) return null
         if ((payload[0].toInt() and 0xFF) != 0x49) return null
         if ((payload[1].toInt() and 0xFF) != pid) return null
-        return payload.copyOfRange(3, payload.size)
+        val skip = if (pid == 0x00) 2 else 3
+        if (payload.size <= skip) return null
+        return payload.copyOfRange(skip, payload.size)
     }
 
     /**
