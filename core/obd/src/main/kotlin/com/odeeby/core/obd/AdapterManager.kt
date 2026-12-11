@@ -47,6 +47,7 @@ class AdapterManager(
 
     private var session: AdapterSession? = null
     private var monitorJob: Job? = null
+    private var linkStateJob: Job? = null
 
     /** Live session, or null when disconnected. Used by M2+ features. */
     val currentSession: AdapterSession? get() = session
@@ -64,6 +65,7 @@ class AdapterManager(
         val created = AdapterSession(link, scope)
         session = created
         created.start()
+        watchLink(link, created)
         val ok = try {
             created.initialize()
         } catch (e: Exception) {
@@ -97,6 +99,38 @@ class AdapterManager(
         return true
     }
 
+    /**
+     * Mirrors the physical link state into [state]. Without this, an SPP or
+     * BLE drop only updated the transport and the app kept showing Connected
+     * while every read timed out.
+     */
+    private fun watchLink(link: AdapterLink, created: AdapterSession) {
+        linkStateJob?.cancel()
+        linkStateJob = scope.launch {
+            link.connectionState.collect { state ->
+                when (state) {
+                    LinkState.DISCONNECTED, LinkState.FAILED -> handleLinkLost(created, state)
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    private suspend fun handleLinkLost(created: AdapterSession, state: LinkState) {
+        if (session !== created) return
+        monitorJob?.cancel()
+        monitorJob = null
+        linkStateJob?.cancel()
+        linkStateJob = null
+        session = null
+        runCatching { created.close() }
+        _state.value = _state.value.copy(
+            link = state,
+            initialising = false,
+            selfTestRunning = false,
+        )
+    }
+
     private fun startVoltageMonitor() {
         monitorJob?.cancel()
         val active = session ?: return
@@ -113,6 +147,8 @@ class AdapterManager(
     suspend fun disconnect() {
         monitorJob?.cancel()
         monitorJob = null
+        linkStateJob?.cancel()
+        linkStateJob = null
         val active = session
         session = null
         runCatching { active?.close() }
