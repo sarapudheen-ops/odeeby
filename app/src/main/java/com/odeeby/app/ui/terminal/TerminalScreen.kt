@@ -288,6 +288,7 @@ private fun Composer(
 /** A small text-only action inside the terminal dock. */
 @Composable
 private fun TerminalLink(label: String, enabled: Boolean, onClick: () -> Unit) {
+    // Protocol text: adapter commands are upper case on the wire.
     Text(
         text = label.uppercase(),
         style = OdeebyType.sectionLabel,

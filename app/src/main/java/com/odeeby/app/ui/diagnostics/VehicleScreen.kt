@@ -212,7 +212,7 @@ private fun ProblemNote(text: String, title: String) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.card)) {
             OdeebyIconView(OdeebyIcon.Alert, toneColors(Tone.Danger).content, size = 16.dp)
             Column {
-                Text(title.uppercase(), style = OdeebyType.sectionLabel, color = toneColors(Tone.Danger).content)
+                Text(title, style = OdeebyType.sectionLabel, color = toneColors(Tone.Danger).content)
                 Spacer(Modifier.height(2.dp))
                 Text(text, style = OdeebyType.caption, color = Odeeby.colors.text)
             }
@@ -494,7 +494,7 @@ private fun CodeCard(title: String, codes: List<DiagnosticsRepository.CodeEntry>
             )
             Spacer(Modifier.width(Space.snug))
             Text(
-                title.uppercase(),
+                title,
                 style = OdeebyType.sectionLabel,
                 color = colors.content,
                 modifier = Modifier.weight(1f),

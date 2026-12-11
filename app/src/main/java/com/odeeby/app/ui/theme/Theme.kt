@@ -198,10 +198,10 @@ object OdeebyType {
         fontWeight = FontWeight.SemiBold,
     )
     val sectionLabel = TextStyle(
-        fontSize = 10.sp,
-        lineHeight = 13.sp,
+        fontSize = 11.sp,
+        lineHeight = 14.sp,
         fontWeight = FontWeight.Bold,
-        letterSpacing = 1.1.sp,
+        letterSpacing = 0.8.sp,
     )
     val body = TextStyle(
         fontSize = 13.5.sp,

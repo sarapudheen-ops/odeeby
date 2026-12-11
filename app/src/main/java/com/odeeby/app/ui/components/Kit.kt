@@ -109,11 +109,17 @@ fun OdeebyListCard(
     )
 }
 
-/** The small all-caps label that opens a card or a section. */
+/**
+ * The small label that opens a card or a section.
+ *
+ * Wording is passed through unchanged: the label style carries the weight and
+ * tracking that make it read as a label, so a heading like "Freeze frame" keeps
+ * the exact words the screen is specified to show.
+ */
 @Composable
 fun SectionLabel(text: String, modifier: Modifier = Modifier, color: Color? = null) {
     Text(
-        text = text.uppercase(),
+        text = text,
         style = OdeebyType.sectionLabel,
         color = color ?: Odeeby.colors.dim,
         modifier = modifier,
