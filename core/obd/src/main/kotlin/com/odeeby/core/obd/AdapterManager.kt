@@ -1,6 +1,7 @@
 package com.odeeby.core.obd
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -107,7 +108,7 @@ class AdapterManager(
      */
     private fun watchLink(link: AdapterLink, created: AdapterSession) {
         linkStateJob?.cancel()
-        linkStateJob = scope.launch {
+        linkStateJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             // Ignore the state that is current when the watcher starts. A new
             // connection is often created while the transport still reports
             // DISCONNECTED, and that is not a link loss.
