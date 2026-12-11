@@ -1,6 +1,9 @@
 package com.odeeby.app.ui.database
 
 import android.app.Application
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.odeeby.app.OdeebyApp
@@ -14,12 +17,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.io.File
 
 /** Loads and edits the offline vehicle catalog on a worker thread. */
 class DatabaseViewModel(application: Application) : AndroidViewModel(application) {
     private val catalog: VehicleCatalog = (application as OdeebyApp).vehicleCatalog
     private val _ui = MutableStateFlow(DatabaseUiState())
     val ui: StateFlow<DatabaseUiState> = _ui.asStateFlow()
+
+    private val _backup = MutableStateFlow(BackupUiState())
+    val backup: StateFlow<BackupUiState> = _backup.asStateFlow()
 
     init {
         refresh()
@@ -142,6 +149,90 @@ class DatabaseViewModel(application: Application) : AndroidViewModel(application
 
     fun clearMessage() {
         _ui.value = _ui.value.copy(message = null)
+    }
+
+    // ----------------------------------------------------- identity/backup ---
+
+    /** Reads the version and size lines shown at the top of the backup tab. */
+    fun refreshIdentity() = load {
+        _backup.value = _backup.value.copy(
+            identity = catalog.identity(),
+            installStatus = catalog.installStatus,
+            problem = null,
+        )
+    }
+
+    /**
+     * Writes a verified snapshot to the document the user picked.
+     *
+     * The snapshot is built in app-private storage first (SQLite's VACUUM INTO
+     * cannot write to a content URI), then copied across through the returned
+     * stream. Nothing is written to the user's file until the snapshot has
+     * passed its own verification.
+     */
+    fun exportTo(context: Context, uri: Uri) = maintenance {
+        val snapshot = File(context.cacheDir, "catalog-export.db")
+        try {
+            catalog.exportTo(snapshot)
+            context.contentResolver.openOutputStream(uri, "wt")?.use { output ->
+                snapshot.inputStream().use { it.copyTo(output) }
+            } ?: error("That file could not be opened for writing.")
+            "Exported ${snapshot.length()} bytes to ${displayName(context, uri)}."
+        } finally {
+            snapshot.delete()
+        }
+    }
+
+    /**
+     * Replaces the catalog with the picked file, after the catalog has verified it.
+     *
+     * The document is copied into app-private storage first, because the
+     * catalog's import path needs a real file to validate and to move into
+     * place.
+     */
+    fun importFrom(context: Context, uri: Uri) = maintenance {
+        val staged = File(context.cacheDir, "catalog-import.db")
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                staged.outputStream().use { output -> input.copyTo(output) }
+            } ?: error("That file could not be opened for reading.")
+            val result = catalog.importFrom(staged)
+            refreshBlocking()
+            result.message
+        } finally {
+            staged.delete()
+        }
+    }
+
+    fun resetToBundled() = maintenance { catalog.resetToBundled().message }
+
+    fun mergeBundledAsset() = maintenance { catalog.mergeBundledAsset().message }
+
+    private fun displayName(context: Context, uri: Uri): String = runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else uri.lastPathSegment
+        } ?: uri.lastPathSegment ?: "the chosen file"
+    }.getOrDefault("the chosen file")
+
+    /** Runs one maintenance action and reports what it did, or why it failed. */
+    private fun maintenance(block: () -> String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _backup.value = _backup.value.copy(busy = true, problem = null, lastResult = null)
+            try {
+                val message = block()
+                _backup.value = _backup.value.copy(
+                    busy = false,
+                    lastResult = message,
+                    identity = catalog.identity(),
+                    installStatus = catalog.installStatus,
+                )
+            } catch (error: Exception) {
+                _backup.value = _backup.value.copy(
+                    busy = false,
+                    problem = error.message ?: "The catalog operation failed.",
+                )
+            }
+        }
     }
 
     private fun refreshBlocking() {

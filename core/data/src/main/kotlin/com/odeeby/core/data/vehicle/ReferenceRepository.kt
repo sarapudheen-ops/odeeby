@@ -133,7 +133,7 @@ class ReferenceRepository internal constructor(private val database: () -> SQLit
                 "FROM embedded_db_entries $where ORDER BY db, seq LIMIT ?",
             args.toTypedArray(),
         ) { readEmbedded(it) }
-        return CatalogSql.page(rows, limit) { it.key }
+        return CatalogSql.page(rows, limit) { CatalogSql.encodeKey(it.database, it.seq) }
     }
 
     fun countEmbeddedEntries(databaseName: String? = null, query: String = ""): Int {
@@ -159,20 +159,25 @@ class ReferenceRepository internal constructor(private val database: () -> SQLit
     ) { readEmbedded(it) }
 
     /** UID, name and description are searched together; a number matches the UID exactly. */
+    /**
+     * Adds the free-text/UID filter for embedded entries.
+     *
+     * Everything is one OR-group: a term matches the name, the description or
+     * the start of the UID, and a numeric term also matches the UID exactly.
+     * Grouping matters here — appending a second `AND (…)` would *widen* the
+     * first group instead of narrowing it.
+     */
     private fun appendEntryFilter(where: StringBuilder, args: MutableList<String>, query: String) {
         if (query.isBlank()) return
         val trimmed = query.trim()
-        val numeric = trimmed.toLongOrNull()
-        where.append(" AND (name LIKE ? OR description LIKE ? OR CAST(uid AS TEXT) LIKE ?)")
+        where.append(
+            " AND (name LIKE ? OR description LIKE ? OR CAST(uid AS TEXT) LIKE ?" +
+                (if (trimmed.toLongOrNull() != null) " OR uid = ?" else "") + ")",
+        )
         args += CatalogSql.like(trimmed)
         args += CatalogSql.like(trimmed)
         args += CatalogSql.prefix(trimmed)
-        if (numeric != null) {
-            where.append(" AND (uid = ? OR name LIKE ? OR description LIKE ?)")
-            args += numeric.toString()
-            args += CatalogSql.like(trimmed)
-            args += CatalogSql.like(trimmed)
-        }
+        if (trimmed.toLongOrNull() != null) args += trimmed
     }
 
     private fun readRenault(cursor: android.database.Cursor): RenaultEcu = RenaultEcu(
