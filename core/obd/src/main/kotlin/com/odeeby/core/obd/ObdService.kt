@@ -73,6 +73,22 @@ class ObdService(
         val supportedInfoTypes: Set<Int>,
     )
 
+    /**
+     * One raw request and the bytes that came back.
+     *
+     * [payload] excludes the positive-response service and the request's own
+     * echo bytes, so it is exactly what a conversion should read.
+     */
+    data class RawAnswer(
+        val request: String,
+        val header: String?,
+        val ecuId: String?,
+        val payload: ByteArray,
+    ) {
+        override fun equals(other: Any?): Boolean = this === other
+        override fun hashCode(): Int = System.identityHashCode(this)
+    }
+
     /** A decode that could not be trusted, surfaced instead of guessed at. */
     data class Problem(val request: String, val reason: String)
 
@@ -130,6 +146,44 @@ class ObdService(
 
     /** Reads several PIDs in order, skipping the ones the car does not answer. */
     suspend fun readPids(pids: List<Int>): List<PidValue> = pids.mapNotNull { readPid(it) }
+
+    /**
+     * Sends one raw hex request and returns the data bytes of the answer.
+     *
+     * This is the only entry point a catalog PID uses, because a profile's
+     * `cmd` is a bare request such as `220105` rather than a mode-01 PID
+     * number. It is still read-only by construction: the request must pass
+     * [CommandBlocklist], which refuses anything outside the read services, and
+     * the answer must carry the matching positive response service.
+     *
+     * [header] is the profile's stored transmit header, applied for this one
+     * request only; the adapter is put back to a neutral state afterwards so a
+     * later read on another module is not silently addressed to this one.
+     * Returns null when the car does not answer or the request is refused.
+     */
+    suspend fun readRawRequest(command: String, header: String? = null): RawAnswer? {
+        val request = command.trim().uppercase().replace(" ", "")
+        if (request.isEmpty()) return null
+        val service = request.take(2).toIntOrNull(16) ?: return null
+        if (!CommandBlocklist.isReadOnlyService(request.take(2))) {
+            lastProblem = Problem(request, "That request is not a read-only service.")
+            return null
+        }
+        if (CommandBlocklist.isBlocked(request)) {
+            lastProblem = Problem(request, CommandBlocklist.reasonFor(request))
+            return null
+        }
+        val appliedHeader = header?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+        if (appliedHeader != null) session.setHeader(appliedHeader)
+        try {
+            val answers = request(request).answersWithService(service + 0x40)
+            val chosen = answers.firstOrNull { it.ecuId == preferredEcu } ?: answers.firstOrNull() ?: return null
+            val payload = ObdDecode.stripEcho(chosen.payload, 2) ?: return null
+            return RawAnswer(request, appliedHeader, chosen.ecuId, payload)
+        } finally {
+            if (appliedHeader != null) session.restoreNeutralState()
+        }
+    }
 
     /**
      * Mode 01 PID 01: MIL, DTC count and readiness from one ECU.

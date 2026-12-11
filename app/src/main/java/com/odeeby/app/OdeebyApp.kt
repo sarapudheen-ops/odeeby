@@ -30,8 +30,9 @@ class OdeebyApp : Application() {
      * [ObdService].
      */
     val diagnostics: DiagnosticsRepository by lazy {
-        DiagnosticsRepository {
-            connections.adapter.currentSession?.let { ObdService(it) }
-        }
+        DiagnosticsRepository(
+            serviceProvider = { connections.adapter.currentSession?.let { ObdService(it) } },
+            catalog = { runCatching { vehicleCatalog }.getOrNull() },
+        )
     }
 }
