@@ -108,12 +108,12 @@ class AdapterSession(
         queue.sendTolerant("ATL0")
         queue.sendTolerant("ATS0")
         val ath1 = queue.sendTolerant("ATH1")
-        if (ath1.timedOut || ath1.lines.any { it == "?" }) {
+        if (!ath1.acknowledged) {
             notes.add("ATH1 was not acknowledged; header display may be wrong")
             ok = false
         }
         val atsp0 = queue.sendTolerant("ATSP0")
-        if (atsp0.timedOut || atsp0.lines.any { it == "?" }) {
+        if (!atsp0.acknowledged) {
             notes.add("ATSP0 was not acknowledged; protocol auto-search unavailable")
             ok = false
         }
@@ -290,7 +290,7 @@ class AdapterSession(
     /** Selects a protocol and records the choice. Read-only. */
     suspend fun selectProtocol(protocol: Protocol): CommandResult {
         val result = queue.send(Protocols.selectCommand(protocol))
-        if (!result.unsupported && !result.timedOut) {
+        if (result.acknowledged) {
             _protocol.value = protocol
             if (protocol.bus != BusFamily.UNKNOWN) {
                 _activeBus.value = protocol.bus
@@ -302,13 +302,13 @@ class AdapterSession(
 
     suspend fun setHeader(header: String): CommandResult {
         val r = queue.send("ATSH$header")
-        if (!r.unsupported && !r.timedOut) this.header = header
+        if (r.acknowledged) this.header = header
         return r
     }
 
     suspend fun setReceiveFilter(filter: String?): CommandResult {
         val r = if (filter == null) queue.send("ATAR") else queue.send("ATCRA$filter")
-        if (!r.unsupported && !r.timedOut) this.receiveFilter = filter
+        if (r.acknowledged) this.receiveFilter = filter
         return r
     }
 
@@ -323,7 +323,7 @@ class AdapterSession(
             results += queue.send("ATFCSD${fc.data}")
             results += queue.send("ATFCSM${fc.mode ?: "1"}")
         }
-        if (results.none { it.unsupported || it.timedOut }) this.flowControl = fc
+        if (results.all { it.acknowledged }) this.flowControl = fc
         return results.last()
     }
 
