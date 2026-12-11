@@ -73,7 +73,15 @@ class DatabaseViewModel(application: Application) : AndroidViewModel(application
 
     fun filterPids(query: String) = load {
         val profile = _ui.value.selection.profile ?: return@load
-        _ui.value = _ui.value.copy(pids = catalog.pids(profile.shard, profile.docKey, query))
+        val page = catalog.pidPage(profile.shard, profile.docKey, query)
+        _ui.value = _ui.value.copy(pids = page.items, pidsNextKey = page.nextKey, pidQuery = query)
+    }
+
+    fun nextPids() = load {
+        val profile = _ui.value.selection.profile ?: return@load
+        val after = _ui.value.pidsNextKey?.toIntOrNull() ?: return@load
+        val page = catalog.pidPage(profile.shard, profile.docKey, _ui.value.pidQuery, afterSeq = after)
+        _ui.value = _ui.value.copy(pids = _ui.value.pids + page.items, pidsNextKey = page.nextKey)
     }
 
     fun selectBrand(brand: Brand) = load {
@@ -93,9 +101,12 @@ class DatabaseViewModel(application: Application) : AndroidViewModel(application
 
     fun selectProfile(profile: ProfileSummary) = load {
         val selection = _ui.value.selection
+        val page = catalog.pidPage(profile.shard, profile.docKey)
         _ui.value = _ui.value.copy(
             selection = selection.copy(profile = profile),
-            pids = catalog.pids(profile.shard, profile.docKey),
+            pids = page.items,
+            pidsNextKey = page.nextKey,
+            pidQuery = "",
             dashboardPidSequences = if (app.dashboardStore.activeProfileKey() == profile.key) {
                 app.dashboardStore.selectedSequences()
             } else {
@@ -202,10 +213,12 @@ class DatabaseViewModel(application: Application) : AndroidViewModel(application
         val model = _ui.value.selection.model ?: return@edit
         catalog.unlinkProfileFromModel(model.id, profile.shard, profile.docKey)
         val surviving = catalog.profile(profile.shard, profile.docKey)
+        val page = surviving?.let { catalog.pidPage(it.shard, it.docKey) }
         _ui.value = _ui.value.copy(
             selection = _ui.value.selection.copy(profile = surviving),
             profiles = catalog.profilesForModel(model.id),
-            pids = surviving?.let { catalog.pids(it.shard, it.docKey) }.orEmpty(),
+            pids = page?.items.orEmpty(),
+            pidsNextKey = page?.nextKey,
             stats = catalog.stats(),
             maintenanceMessage = if (surviving == null) "The unlinked profile had no other model and was removed." else "Model unlinked.",
         )
@@ -236,8 +249,10 @@ class DatabaseViewModel(application: Application) : AndroidViewModel(application
         val profile = _ui.value.selection.profile ?: return@edit
         val record = form.toRecord(profile, existing?.seq ?: -1)
         catalog.savePid(record)
+        val page = catalog.pidPage(profile.shard, profile.docKey)
         _ui.value = _ui.value.copy(
-            pids = catalog.pids(profile.shard, profile.docKey),
+            pids = page.items,
+            pidsNextKey = page.nextKey,
             stats = catalog.stats(),
         )
     }
@@ -245,8 +260,10 @@ class DatabaseViewModel(application: Application) : AndroidViewModel(application
     fun deletePid(record: PidRecord) = edit {
         val profile = _ui.value.selection.profile ?: return@edit
         catalog.deletePid(record)
+        val page = catalog.pidPage(profile.shard, profile.docKey)
         _ui.value = _ui.value.copy(
-            pids = catalog.pids(profile.shard, profile.docKey),
+            pids = page.items,
+            pidsNextKey = page.nextKey,
             stats = catalog.stats(),
         )
     }

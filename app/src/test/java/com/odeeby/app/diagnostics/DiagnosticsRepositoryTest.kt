@@ -1,5 +1,9 @@
 package com.odeeby.app.diagnostics
 
+import com.odeeby.core.data.vehicle.CatalogDashboardPlan
+import com.odeeby.core.data.vehicle.DtcRecord
+import com.odeeby.core.data.vehicle.PidDetails
+import com.odeeby.core.data.vehicle.PidRecord
 import com.odeeby.core.obd.AdapterSession
 import com.odeeby.core.obd.ObdService
 import com.odeeby.core.simulator.Codes
@@ -8,10 +12,12 @@ import com.odeeby.core.simulator.ObdEcu
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 /**
@@ -24,11 +30,15 @@ import org.junit.Test
 class DiagnosticsRepositoryTest {
 
     /** A session on [fake], with the repository reading through a fresh ObdService. */
-    private suspend fun repositoryFor(fake: FakeAdapter): Pair<DiagnosticsRepository, AdapterSession> {
+    private suspend fun repositoryFor(
+        fake: FakeAdapter,
+        dtcLookup: (String) -> List<DtcRecord> = { emptyList() },
+        catalogPlan: () -> CatalogDashboardPlan? = { null },
+    ): Pair<DiagnosticsRepository, AdapterSession> {
         fake.connect()
         val session = AdapterSession(fake, CoroutineScope(Dispatchers.Unconfined))
         session.initialize()
-        return DiagnosticsRepository { ObdService(session) } to session
+        return DiagnosticsRepository(dtcLookup, catalogPlan) { ObdService(session) } to session
     }
 
     @Test
@@ -136,6 +146,94 @@ class DiagnosticsRepositoryTest {
             assertEquals(listOf("P0301"), snapshot.storedCodes.map { it.code })
         } finally {
             cleanSession.close()
+        }
+    }
+
+    @Test
+    fun `reported codes carry the bundled catalog descriptions`() = runTest {
+        val fake = FakeAdapter(
+            ecuFactory = { selection ->
+                listOf(ObdEcu(protocolId = "elm-${selection.atSp.lowercase()}", dtc = listOf("P0301")))
+            },
+        )
+        val description = DtcRecord(
+            source = "TEST",
+            seq = 1,
+            code = "P0301",
+            description = "Cylinder 1 misfire detected",
+        )
+        val (repository, session) = repositoryFor(fake, dtcLookup = { code ->
+            if (code == "P0301") listOf(description) else emptyList()
+        })
+        try {
+            repository.readIdentityAndCodes()
+            assertEquals(listOf(description), repository.snapshot.value.storedCodes.single().descriptions)
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun `a watched catalog PID is read through the service without a write`() = runTest {
+        val record = PidRecord(
+            shard = 0,
+            docKey = "watch",
+            seq = 0,
+            command = "010C",
+            name = "Engine speed",
+            shortName = null,
+            header = null,
+            details = PidDetails(dataLength = 2, multiplier = 0.25),
+        )
+        val fake = FakeAdapter(
+            ecuFactory = { selection ->
+                listOf(ObdEcu(protocolId = "elm-${selection.atSp.lowercase()}", rpm = 3200))
+            },
+        )
+        val (repository, session) = repositoryFor(
+            fake,
+            catalogPlan = { CatalogDashboardPlan("Fixture profile", listOf(record)) },
+        )
+        try {
+            repository.readLiveValues()
+            val snapshot = repository.snapshot.value
+            assertEquals("Fixture profile", snapshot.catalogProfile)
+            assertEquals("3200", snapshot.catalogValues.getValue(record.key).formatted)
+            assertTrue("the default dashboard is bounded", snapshot.catalogRecords.size <= 12)
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun `catalog commands accept reads and refuse every write service`() = runTest {
+        val fake = FakeAdapter(
+            ecuFactory = { selection ->
+                listOf(ObdEcu(protocolId = "elm-${selection.atSp.lowercase()}", rpm = 3200))
+            },
+        )
+        fake.connect()
+        val session = AdapterSession(fake, CoroutineScope(Dispatchers.Unconfined))
+        session.initialize()
+        try {
+            val service = ObdService(session)
+            val payload = checkNotNull(service.readCatalogPayload("010C", null))
+            assertArrayEquals("a read service returns its payload", byteArrayOf(0x32, 0x00), payload)
+            for (write in listOf("04", "2EF19000", "3101AABB", "3E00")) {
+                try {
+                    service.readCatalogPayload(write, null)
+                    fail("$write must not be sent: the catalog dashboard is read-only")
+                } catch (expected: IllegalArgumentException) {
+                    assertTrue(expected.message.orEmpty().contains("read-only"))
+                }
+            }
+            assertEquals(
+                "only the one read reached the bus",
+                1,
+                fake.busWrites.count { it == "010C" },
+            )
+        } finally {
+            session.close()
         }
     }
 }

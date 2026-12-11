@@ -46,6 +46,8 @@ data class DatabaseUiState(
     val models: List<VehicleModel> = emptyList(),
     val profiles: List<ProfileSummary> = emptyList(),
     val pids: List<PidRecord> = emptyList(),
+    val pidsNextKey: String? = null,
+    val pidQuery: String = "",
     val dtcResults: List<DtcRecord> = emptyList(),
     val selection: CatalogSelection = CatalogSelection(),
     val dashboardProfileKey: String? = null,
@@ -167,14 +169,14 @@ data class PidForm(
         private fun intValue(value: String, label: String): Int? {
             val clean = value.trim()
             if (clean.isEmpty()) return null
-            return clean.toIntOrNull() ?: throw IllegalArgumentException("$label must be a whole number.")
+            return requireNotNull(clean.toIntOrNull()) { "$label must be a whole number." }
         }
 
         private fun doubleValue(value: String, label: String): Double? {
             val clean = value.trim()
             if (clean.isEmpty()) return null
-            val number = clean.toDoubleOrNull() ?: throw IllegalArgumentException("$label must be a number.")
-            if (!number.isFinite()) throw IllegalArgumentException("$label must be finite.")
+            val number = requireNotNull(clean.toDoubleOrNull()) { "$label must be a number." }
+            require(number.isFinite()) { "$label must be finite." }
             return number
         }
 
