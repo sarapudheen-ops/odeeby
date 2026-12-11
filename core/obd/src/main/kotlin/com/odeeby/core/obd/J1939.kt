@@ -72,14 +72,11 @@ data class J1939Dtc(
             val b2 = bytes[offset + 2].toInt() and 0xFF
             val b3 = bytes[offset + 3].toInt() and 0xFF
             // SPN is 19 bits: byte 1 (LSB), byte 2, and the top 3 bits of
-            // byte 3. The low 5 bits of byte 3 are the FMI.
-            // SAE J1939-73: byte 3 holds SPN bits 17-19 in its top three bits
-            // and the five-bit FMI below them. Those top bits only carry SPN
-            // data while the FMI is 1..15; for FMI 16 and above they are
-            // reserved, so they must not be folded into the SPN.
+            // byte 3. The low 5 bits of byte 3 are the FMI, which is read
+            // alongside the SPN rather than gating it. The top bit of byte 4
+            // is the conversion method and is masked off the occurrence count.
             val fmi = b2 and 0x1F
-            val spnHigh = if (fmi in 1..15) (b2 ushr 5) and 0x07 else 0
-            val spn = b0 or (b1 shl 8) or (spnHigh shl 16)
+            val spn = b0 or (b1 shl 8) or (((b2 ushr 5) and 0x07) shl 16)
             val occurrence = b3 and 0x7F
             return J1939Dtc(spn, fmi, occurrence)
         }
@@ -102,11 +99,15 @@ data class J1939Dm1(
                 dtcs.add(J1939Dtc.parse(data, offset))
                 offset += 4
             }
+            // Byte 1 holds four 2-bit lamp fields, least significant first:
+            // 00 = off, 01 = on, 10 = reserved, 11 = not available. Only "on"
+            // lights a lamp; reserved and not-available do not.
+            fun lit(shift: Int): Boolean = (lampByte shr shift) and 0x03 == 1
             return J1939Dm1(
-                malfunctionIndicatorLamp = lampByte and 0x01 != 0,
-                redStopLamp = lampByte and 0x04 != 0,
-                amberWarningLamp = lampByte and 0x10 != 0,
-                engineProtectLamp = lampByte and 0x40 != 0,
+                malfunctionIndicatorLamp = lit(6),
+                redStopLamp = lit(4),
+                amberWarningLamp = lit(2),
+                engineProtectLamp = lit(0),
                 dtcs = dtcs,
             )
         }

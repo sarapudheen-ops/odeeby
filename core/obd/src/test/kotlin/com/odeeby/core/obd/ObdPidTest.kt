@@ -91,4 +91,50 @@ class ObdPidTest {
         assertNull(v.value)
         assertEquals(Hex.encode(raw), v.formatted)
     }
+
+    @Test
+    fun `decode O2 sensor voltage and trim`() {
+        val a = ObdPids.decode(0x14, byteArrayOf(0x80.toByte(), 0x80.toByte()))!!
+        assertEquals(0.64, a.value!!, 0.001)
+        assertEquals("V", a.unit)
+        assertEquals("0.64 V · trim 0.0 %", a.formatted)
+        val b = ObdPids.decode(0x14, byteArrayOf(0x64, 0x00))!!
+        assertEquals(0.50, b.value!!, 0.001)
+        assertEquals("0.50 V · trim -100.0 %", b.formatted)
+    }
+
+    @Test
+    fun `decode O2 lambda and voltage`() {
+        val v = ObdPids.decode(0x24, byteArrayOf(0x80.toByte(), 0x00, 0x20, 0x00))!!
+        assertEquals(1.000, v.value!!, 0.001)
+        assertEquals("ratio", v.unit)
+        assertEquals("λ 1.000 · 1.000 V", v.formatted)
+    }
+
+    @Test
+    fun `decode EGR error with the 255 scale`() {
+        assertEquals(0.0, ObdPids.decode(0x2D, byteArrayOf(0xFF.toByte()))!!.value!!, 0.01)
+        assertEquals(-100.0, ObdPids.decode(0x2D, byteArrayOf(0x00))!!.value!!, 0.01)
+        val mid = ObdPids.decode(0x2D, byteArrayOf(0x80.toByte()))!!
+        assertEquals(-49.80, mid.value!!, 0.01)
+        assertEquals("-49.80 %", mid.formatted)
+    }
+
+    @Test
+    fun `decode evap vapour pressure 2 with the 32767 offset`() {
+        val high = ObdPids.decode(0x54, byteArrayOf(0x80.toByte(), 0x00))!!
+        assertEquals(1.0, high.value!!, 0.001)
+        assertEquals("Pa", high.unit)
+        assertEquals("1 Pa", high.formatted)
+        val zero = ObdPids.decode(0x54, byteArrayOf(0x7F, 0xFF.toByte()))!!
+        assertEquals(0.0, zero.value!!, 0.001)
+        assertEquals("0 Pa", zero.formatted)
+    }
+
+    @Test
+    fun `decode both secondary O2 trims`() {
+        val v = ObdPids.decode(0x55, byteArrayOf(0x80.toByte(), 0x00))!!
+        assertEquals(0.0, v.value!!, 0.001)
+        assertEquals("0.0 % · -100.0 %", v.formatted)
+    }
 }

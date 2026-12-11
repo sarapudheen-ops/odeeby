@@ -1,5 +1,7 @@
 package com.odeeby.core.obd
 
+import java.util.Locale
+
 /**
  * Generic OBD-II (SAE J1979 / ISO 15031-5) PID model and decoders.
  *
@@ -42,6 +44,7 @@ object ObdPids {
         val bytes: Int,
         val decode: (ByteArray) -> Double?,
         val format: (Double) -> String = { "%.2f".format(it) },
+        val formatRaw: ((ByteArray) -> String)? = null,
     )
 
     private fun u8(b: ByteArray, i: Int) = b[i].toInt() and 0xFF
@@ -54,15 +57,23 @@ object ObdPids {
 
     private fun temp(v: Int) = v - 40.0
 
-    private fun ratio(v: Int) = v / 128.0 - 1.0
-
     private fun fuelTrim(v: Int) = (v - 128) * 100.0 / 128.0
-
-    private fun voltage(v: Int) = v / 1000.0
 
     private fun timing(v: Int) = v / 2.0 - 64.0
 
     private fun lambda(v: Int) = v / 32768.0
+
+    /** 0x14-0x1B: A/200 is the sensor voltage, B is an independent trim. */
+    private fun o2VoltageTrim(data: ByteArray): String =
+        "%.2f V · trim %.1f %%".format(Locale.ROOT, u8(data, 0) / 200.0, fuelTrim(u8(data, 1)))
+
+    /** 0x24-0x2B: the lambda half and the voltage half are both decoded. */
+    private fun o2LambdaVoltage(data: ByteArray): String =
+        "λ %.3f · %.3f V".format(Locale.ROOT, u16(data, 0) / 32768.0, u16(data, 2) / 8192.0)
+
+    /** 0x55-0x58: two independent secondary O2 trims in one message. */
+    private fun secondaryTrim(data: ByteArray): String =
+        "%.1f %% · %.1f %%".format(Locale.ROOT, fuelTrim(u8(data, 0)), fuelTrim(u8(data, 1)))
 
     val mode01: Map<Int, PidDef> = listOf(
         PidDef(0x01, "Monitor status since DTCs cleared", "bitfield", 4, { null }),
@@ -84,14 +95,14 @@ object ObdPids {
         PidDef(0x11, "Throttle position", "%", 1, { percent(u8(it, 0)) }),
         PidDef(0x12, "Commanded secondary air status", "bitfield", 1, { null }),
         PidDef(0x13, "Oxygen sensors present", "bitfield", 1, { null }),
-        PidDef(0x14, "O2 sensor 1 voltage / trim", "V", 2, { voltage(u16(it, 0)) }),
-        PidDef(0x15, "O2 sensor 2 voltage / trim", "V", 2, { voltage(u16(it, 0)) }),
-        PidDef(0x16, "O2 sensor 3 voltage / trim", "V", 2, { voltage(u16(it, 0)) }),
-        PidDef(0x17, "O2 sensor 4 voltage / trim", "V", 2, { voltage(u16(it, 0)) }),
-        PidDef(0x18, "O2 sensor 5 voltage / trim", "V", 2, { voltage(u16(it, 0)) }),
-        PidDef(0x19, "O2 sensor 6 voltage / trim", "V", 2, { voltage(u16(it, 0)) }),
-        PidDef(0x1A, "O2 sensor 7 voltage / trim", "V", 2, { voltage(u16(it, 0)) }),
-        PidDef(0x1B, "O2 sensor 8 voltage / trim", "V", 2, { voltage(u16(it, 0)) }),
+        PidDef(0x14, "O2 sensor 1 voltage / trim", "V", 2, { u8(it, 0) / 200.0 }, formatRaw = { o2VoltageTrim(it) }),
+        PidDef(0x15, "O2 sensor 2 voltage / trim", "V", 2, { u8(it, 0) / 200.0 }, formatRaw = { o2VoltageTrim(it) }),
+        PidDef(0x16, "O2 sensor 3 voltage / trim", "V", 2, { u8(it, 0) / 200.0 }, formatRaw = { o2VoltageTrim(it) }),
+        PidDef(0x17, "O2 sensor 4 voltage / trim", "V", 2, { u8(it, 0) / 200.0 }, formatRaw = { o2VoltageTrim(it) }),
+        PidDef(0x18, "O2 sensor 5 voltage / trim", "V", 2, { u8(it, 0) / 200.0 }, formatRaw = { o2VoltageTrim(it) }),
+        PidDef(0x19, "O2 sensor 6 voltage / trim", "V", 2, { u8(it, 0) / 200.0 }, formatRaw = { o2VoltageTrim(it) }),
+        PidDef(0x1A, "O2 sensor 7 voltage / trim", "V", 2, { u8(it, 0) / 200.0 }, formatRaw = { o2VoltageTrim(it) }),
+        PidDef(0x1B, "O2 sensor 8 voltage / trim", "V", 2, { u8(it, 0) / 200.0 }, formatRaw = { o2VoltageTrim(it) }),
         PidDef(0x1C, "OBD standards this vehicle conforms to", "enum", 1, { u8(it, 0).toDouble() }),
         PidDef(0x1D, "Oxygen sensors present (4 banks)", "bitfield", 1, { null }),
         PidDef(0x1E, "Auxiliary input status", "bitfield", 1, { null }),
@@ -100,16 +111,16 @@ object ObdPids {
         PidDef(0x21, "Distance travelled with MIL on", "km", 2, { u16(it, 0).toDouble() }),
         PidDef(0x22, "Fuel rail pressure (relative)", "kPa", 2, { u16(it, 0) * 0.079 }),
         PidDef(0x23, "Fuel rail gauge pressure", "kPa", 2, { u16(it, 0) * 10.0 }),
-        PidDef(0x24, "O2 sensor 1 lambda / voltage", "ratio", 4, { lambda(u16(it, 0)) }),
-        PidDef(0x25, "O2 sensor 2 lambda / voltage", "ratio", 4, { lambda(u16(it, 0)) }),
-        PidDef(0x26, "O2 sensor 3 lambda / voltage", "ratio", 4, { lambda(u16(it, 0)) }),
-        PidDef(0x27, "O2 sensor 4 lambda / voltage", "ratio", 4, { lambda(u16(it, 0)) }),
-        PidDef(0x28, "O2 sensor 5 lambda / voltage", "ratio", 4, { lambda(u16(it, 0)) }),
-        PidDef(0x29, "O2 sensor 6 lambda / voltage", "ratio", 4, { lambda(u16(it, 0)) }),
-        PidDef(0x2A, "O2 sensor 7 lambda / voltage", "ratio", 4, { lambda(u16(it, 0)) }),
-        PidDef(0x2B, "O2 sensor 8 lambda / voltage", "ratio", 4, { lambda(u16(it, 0)) }),
+        PidDef(0x24, "O2 sensor 1 lambda / voltage", "ratio", 4, { u16(it, 0) / 32768.0 }, formatRaw = { o2LambdaVoltage(it) }),
+        PidDef(0x25, "O2 sensor 2 lambda / voltage", "ratio", 4, { u16(it, 0) / 32768.0 }, formatRaw = { o2LambdaVoltage(it) }),
+        PidDef(0x26, "O2 sensor 3 lambda / voltage", "ratio", 4, { u16(it, 0) / 32768.0 }, formatRaw = { o2LambdaVoltage(it) }),
+        PidDef(0x27, "O2 sensor 4 lambda / voltage", "ratio", 4, { u16(it, 0) / 32768.0 }, formatRaw = { o2LambdaVoltage(it) }),
+        PidDef(0x28, "O2 sensor 5 lambda / voltage", "ratio", 4, { u16(it, 0) / 32768.0 }, formatRaw = { o2LambdaVoltage(it) }),
+        PidDef(0x29, "O2 sensor 6 lambda / voltage", "ratio", 4, { u16(it, 0) / 32768.0 }, formatRaw = { o2LambdaVoltage(it) }),
+        PidDef(0x2A, "O2 sensor 7 lambda / voltage", "ratio", 4, { u16(it, 0) / 32768.0 }, formatRaw = { o2LambdaVoltage(it) }),
+        PidDef(0x2B, "O2 sensor 8 lambda / voltage", "ratio", 4, { u16(it, 0) / 32768.0 }, formatRaw = { o2LambdaVoltage(it) }),
         PidDef(0x2C, "Commanded EGR", "%", 1, { percent(u8(it, 0)) }),
-        PidDef(0x2D, "EGR error", "%", 1, { ratio(u8(it, 0)) * 100.0 }),
+        PidDef(0x2D, "EGR error", "%", 1, { u8(it, 0) * 100.0 / 255.0 - 100.0 }),
         PidDef(0x2E, "Commanded evaporative purge", "%", 1, { percent(u8(it, 0)) }),
         PidDef(0x2F, "Fuel tank level input", "%", 1, { percent(u8(it, 0)) }),
         PidDef(0x30, "Warm-ups since codes cleared", "count", 1, { u8(it, 0).toDouble() }),
@@ -148,11 +159,11 @@ object ObdPids {
         PidDef(0x51, "Fuel type", "enum", 1, { u8(it, 0).toDouble() }),
         PidDef(0x52, "Ethanol fuel percentage", "%", 1, { percent(u8(it, 0)) }),
         PidDef(0x53, "Absolute evap system vapour pressure", "kPa", 2, { u16(it, 0) / 200.0 }),
-        PidDef(0x54, "Evap system vapour pressure 2", "Pa", 2, { s16(it, 0).toDouble() }),
-        PidDef(0x55, "Short term secondary O2 trim bank 1/3", "%", 2, { fuelTrim(u8(it, 0)) }),
-        PidDef(0x56, "Long term secondary O2 trim bank 1/3", "%", 2, { fuelTrim(u8(it, 0)) }),
-        PidDef(0x57, "Short term secondary O2 trim bank 2/4", "%", 2, { fuelTrim(u8(it, 0)) }),
-        PidDef(0x58, "Long term secondary O2 trim bank 2/4", "%", 2, { fuelTrim(u8(it, 0)) }),
+        PidDef(0x54, "Evap system vapour pressure 2", "Pa", 2, { u16(it, 0) - 32767.0 }, { "%.0f".format(it) }),
+        PidDef(0x55, "Short term secondary O2 trim bank 1/3", "%", 2, { fuelTrim(u8(it, 0)) }, formatRaw = { secondaryTrim(it) }),
+        PidDef(0x56, "Long term secondary O2 trim bank 1/3", "%", 2, { fuelTrim(u8(it, 0)) }, formatRaw = { secondaryTrim(it) }),
+        PidDef(0x57, "Short term secondary O2 trim bank 2/4", "%", 2, { fuelTrim(u8(it, 0)) }, formatRaw = { secondaryTrim(it) }),
+        PidDef(0x58, "Long term secondary O2 trim bank 2/4", "%", 2, { fuelTrim(u8(it, 0)) }, formatRaw = { secondaryTrim(it) }),
         PidDef(0x59, "Fuel rail absolute pressure", "kPa", 2, { u16(it, 0) * 10.0 }),
         PidDef(0x5A, "Relative accelerator pedal position", "%", 1, { percent(u8(it, 0)) }),
         PidDef(0x5B, "Hybrid battery pack remaining life", "%", 1, { percent(u8(it, 0)) }),
@@ -167,6 +178,7 @@ object ObdPids {
         val value = if (data.size >= def.bytes) def.decode(data) else null
         val formatted = when {
             value == null -> Hex.encode(data)
+            def.formatRaw != null -> def.formatRaw.invoke(data)
             def.unit == "bitfield" || def.unit == "enum" || def.unit == "dtc" || def.unit == "raw" ->
                 Hex.encode(data)
             else -> "${def.format(value)} ${def.unit}"

@@ -43,8 +43,9 @@ class J1939Test {
 
     @Test
     fun `parse DM1 message`() {
-        // Lamps: MIL on, one reserved byte, then a single four-byte DTC.
-        val data = tpFrame(0x01, 0x00, 0x34, 0x12, 0x05, 0x01, 0xFF, 0xFF)
+        // Byte 1 = 0x40 sets the MIL field (bits 8-7 = 01); the flash byte is
+        // zero, then a single four-byte DTC.
+        val data = tpFrame(0x40, 0x00, 0x34, 0x12, 0x05, 0x01, 0xFF, 0xFF)
         val dm1 = J1939Dm1.parse(data)
         assertTrue(dm1.malfunctionIndicatorLamp)
         assertFalse(dm1.redStopLamp)
@@ -62,6 +63,36 @@ class J1939Test {
     }
 
     @Test
+    fun `parse DM1 lamps as 2-bit fields`() {
+        // 0x50 = MIL on (bits 8-7 = 01) and red stop on (bits 6-5 = 01).
+        val dm1 = J1939Dm1.parse(tpFrame(0x50, 0x00, 0x34, 0x12, 0x05, 0x01, 0xFF, 0xFF))
+        assertTrue(dm1.malfunctionIndicatorLamp)
+        assertTrue(dm1.redStopLamp)
+        assertFalse(dm1.amberWarningLamp)
+        assertFalse(dm1.engineProtectLamp)
+    }
+
+    @Test
+    fun `DM1 amber warning only`() {
+        // 0x04 is bits 4-3 = 01, the value in the J1939-73 worked example.
+        val dm1 = J1939Dm1.parse(tpFrame(0x04, 0xFF))
+        assertFalse(dm1.malfunctionIndicatorLamp)
+        assertFalse(dm1.redStopLamp)
+        assertTrue(dm1.amberWarningLamp)
+        assertFalse(dm1.engineProtectLamp)
+    }
+
+    @Test
+    fun `DM1 not-available lamps do not read as on`() {
+        // 11 in every field means "not available", not "on".
+        val dm1 = J1939Dm1.parse(tpFrame(0xFF, 0xFF))
+        assertFalse(dm1.malfunctionIndicatorLamp)
+        assertFalse(dm1.redStopLamp)
+        assertFalse(dm1.amberWarningLamp)
+        assertFalse(dm1.engineProtectLamp)
+    }
+
+    @Test
     fun `parse J1939 DTC`() {
         val dtc = J1939Dtc.parse(tpFrame(0x34, 0x12, 0x05, 0x01))
         assertEquals(0x1234, dtc.spn)
@@ -70,11 +101,15 @@ class J1939Test {
     }
 
     @Test
-    fun `J1939 DTC carries SPN bits above 16 for FMI 1 to 15`() {
+    fun `J1939 DTC folds SPN bits 17-19 for every FMI`() {
         // FMI 15 with SPN bit 17 set: the combined byte is 0x2F.
-        val dtc = J1939Dtc.parse(tpFrame(0x34, 0x12, 0x2F, 0x01))
-        assertEquals(0x11234, dtc.spn)
-        assertEquals(15, dtc.fmi)
+        assertEquals(0x11234, J1939Dtc.parse(tpFrame(0x34, 0x12, 0x2F, 0x01)).spn)
+        // The same SPN bit with FMI 16 must not be discarded.
+        val fmi16 = J1939Dtc.parse(tpFrame(0x34, 0x12, 0x30, 0x01))
+        assertEquals(0x11234, fmi16.spn)
+        assertEquals(16, fmi16.fmi)
+        // All three high SPN bits set.
+        assertEquals(0x71234, J1939Dtc.parse(tpFrame(0x34, 0x12, 0xF0, 0x01)).spn)
     }
 
     @Test
