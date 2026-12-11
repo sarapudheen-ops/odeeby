@@ -66,9 +66,9 @@ class DatabaseScreenTest {
             }
         }
         compose.onNodeWithText("VAG").performClick()
-        assertEquals(DatabaseTab.VAG, opened)
+        compose.runOnIdle { assertEquals(DatabaseTab.VAG, opened) }
         compose.onNodeWithText("Back").performClick()
-        assertTrue(backed)
+        compose.runOnIdle { assertTrue(backed) }
     }
 
     @Test

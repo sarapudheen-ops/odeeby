@@ -1,9 +1,12 @@
 package com.odeeby.app
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import com.odeeby.app.diagnostics.DiagnosticsRepository
 import com.odeeby.app.ui.diagnostics.VehicleActions
 import com.odeeby.app.ui.diagnostics.VehicleScreen
@@ -244,10 +247,13 @@ class VehicleScreenTest {
                 )
             }
         }
-        compose.onNodeWithText("Catalog live values · Fixture profile").assertIsDisplayed()
-        compose.onNodeWithText("Engine oil level").assertIsDisplayed()
-        compose.onNodeWithText("3.5").assertIsDisplayed()
-        compose.onNodeWithText("No answer").assertIsDisplayed()
+        // The generic dashboard has nine rows, so the catalog section starts
+        // below the fold on a phone-sized emulator. Scroll each row into view
+        // instead of treating an off-screen LazyColumn item as missing.
+        for (text in listOf("Catalog live values · Fixture profile", "Engine oil level", "3.5", "No answer")) {
+            compose.onNode(hasScrollAction()).performScrollToNode(hasText(text))
+            compose.onNodeWithText(text).assertIsDisplayed()
+        }
     }
 
     @Test
