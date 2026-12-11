@@ -148,7 +148,8 @@ class CatalogBackupTest {
         val newer = File(scratch, "newer-asset.db")
         file.copyTo(newer, overwrite = true)
         SQLiteDatabase.openDatabase(newer.path, null, SQLiteDatabase.OPEN_READWRITE).use { database ->
-            database.execSQL("INSERT INTO brands (id, name) VALUES (4, 'Volvo')")
+            // 4 is the id `addBrand` just gave the user's own brand.
+            database.execSQL("INSERT INTO brands (id, name) VALUES (7, 'Volvo')")
             database.execSQL("INSERT INTO dtc_sources (id, name, count) VALUES ('NewSource', 'NewSource', 0)")
         }
 
@@ -163,7 +164,7 @@ class CatalogBackupTest {
         try {
             assertEquals("the user's brand is unchanged", "Workshop brand", reopened.brand(brandId)?.name)
             assertEquals("the user's rename survives", "Acura (renamed)", reopened.brand(1)?.name)
-            assertEquals("the new bundled brand is added", "Volvo", reopened.brands().first { it.id == 4L }.name)
+            assertEquals("the new bundled brand is added", "Volvo", reopened.brands().first { it.id == 7L }.name)
             val storedProfile = reopened.profile(profile.shard, profile.docKey)
             assertNotNull("the user's profile survives", storedProfile)
             assertEquals(1, storedProfile!!.pidCount)

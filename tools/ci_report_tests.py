@@ -44,10 +44,14 @@ def main() -> int:
         print(f"{total} test cases, {len(failed)} failed.")
         return 1 if failed else 0
     for classname, name, node in failed:
-        message = (node.get("message") or node.text or "").strip().splitlines()
+        lines = (node.get("message") or node.text or "").strip().splitlines()
         print(f"FAILED {classname} > {name}")
-        if message:
-            print(f"  reason: {message[0][:400]}")
+        if lines:
+            print(f"  reason: {lines[0][:400]}")
+        # The first few frames name the line that actually failed, which the
+        # one-line message does not; enough to diagnose without the artifacts.
+        for frame in [line.strip() for line in lines if line.strip().startswith("at ")][:6]:
+            print(f"    {frame[:200]}")
     if total == 0:
         print("No JUnit XML found (the failure was not a test assertion).")
     return 0

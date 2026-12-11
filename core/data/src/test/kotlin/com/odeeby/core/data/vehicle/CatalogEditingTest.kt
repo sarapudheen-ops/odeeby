@@ -124,7 +124,8 @@ class CatalogEditingTest {
                 CatalogSql.scalarLong(database, "SELECT count(*) FROM catalog WHERE model_id = ?", arrayOf(a6.id.toString())),
             )
             assertEquals(
-                0,
+                "the alias stays while another model still links the profile",
+                1,
                 CatalogSql.scalarLong(database, "SELECT count(*) FROM profile_aliases WHERE alias = 'alias-c'"),
             )
         }

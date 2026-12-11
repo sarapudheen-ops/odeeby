@@ -80,7 +80,8 @@ class VagAndReferenceTest {
             catalog.vag.items(0, search = "P133600").items.size,
         )
         assertEquals(2, catalog.vag.items(0, search = "P14").items.size)
-        assertEquals(1, catalog.vag.items(0, search = "Клапан").items.size)
+        // Every item in container 0 points at the same Russian string.
+        assertEquals(3, catalog.vag.items(0, search = "Клапан").items.size)
         assertEquals(0, catalog.vag.items(0, search = "nothing-matches").items.size)
     }
 

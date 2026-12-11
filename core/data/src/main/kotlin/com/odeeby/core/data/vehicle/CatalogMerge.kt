@@ -280,7 +280,9 @@ internal object CatalogMerge {
         val columnList = shared.joinToString(", ") { "\"$it\"" }
         val selection = where?.let { " WHERE $it" }.orEmpty()
         val placeholders = shared.joinToString(", ") { "?" }
-        val insert = to.compileStatement("INSERT INTO \"$table\" ($columnList) VALUES ($placeholders)")
+        // `OR REPLACE` because a copied row can already be present: the asset a
+        // user picks may itself contain a row this copy already holds.
+        val insert = to.compileStatement("INSERT OR REPLACE INTO \"$table\" ($columnList) VALUES ($placeholders)")
         insert.use { statement -> copyRows(from, table, columnList, selection, args, shared, statement) }
     }
 
