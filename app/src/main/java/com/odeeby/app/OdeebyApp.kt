@@ -3,6 +3,7 @@ package com.odeeby.app
 import android.app.Application
 import com.odeeby.app.adapter.AdapterConnectionManager
 import com.odeeby.app.diagnostics.DiagnosticsRepository
+import com.odeeby.core.data.vehicle.CatalogDashboardStore
 import com.odeeby.core.data.vehicle.VehicleCatalog
 import com.odeeby.core.obd.ObdService
 
@@ -24,14 +25,19 @@ class OdeebyApp : Application() {
     /** Shared writable catalog; the first open unpacks the bundled database. */
     val vehicleCatalog: VehicleCatalog by lazy { VehicleCatalog(this) }
 
+    /** Persisted active profile and the small custom live-PID selection. */
+    val dashboardStore: CatalogDashboardStore by lazy { CatalogDashboardStore(this) }
+
     /**
      * The last read of the car. It outlives a screen rotation so the values a
      * mechanic just read do not vanish, and it can only ever use the read-only
      * [ObdService].
      */
     val diagnostics: DiagnosticsRepository by lazy {
-        DiagnosticsRepository {
-            connections.adapter.currentSession?.let { ObdService(it) }
-        }
+        DiagnosticsRepository(
+            serviceProvider = { connections.adapter.currentSession?.let { ObdService(it) } },
+            dtcLookup = vehicleCatalog::findDtc,
+            catalogPlan = { dashboardStore.readPlan(vehicleCatalog) },
+        )
     }
 }

@@ -22,6 +22,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.odeeby.app.diagnostics.DiagnosticsRepository
 import com.odeeby.app.diagnostics.DiagnosticsRepository.Snapshot
+import com.odeeby.core.data.vehicle.PidRecord
 import com.odeeby.core.obd.ObdPids
 import com.odeeby.core.obd.PidValue
 
@@ -62,6 +63,23 @@ fun VehicleScreen(
             val value = snapshot.values[pid]
             LiveRow(pid = pid, value = value)
         }
+        snapshot.catalogProfile?.let { profile ->
+            item {
+                Text("Catalog live values · $profile", style = MaterialTheme.typography.titleMedium)
+                if (snapshot.catalogRecords.isEmpty()) {
+                    Text(
+                        "Choose up to 12 PIDs with Watch on this profile's database page.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                snapshot.catalogProblem?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            items(snapshot.catalogRecords, key = { it.key }) { record ->
+                CatalogLiveRow(record, snapshot.catalogValues[record.key])
+            }
+        }
     }
 }
 
@@ -72,6 +90,19 @@ private fun CodeSection(title: String, codes: List<DiagnosticsRepository.CodeEnt
             Text(title, style = MaterialTheme.typography.titleMedium)
             for (code in codes) {
                 Text(code.label, fontFamily = FontFamily.Monospace, color = colour)
+                if (code.descriptions.isEmpty()) {
+                    Text(
+                        "No bundled description. Open Vehicle database to add one.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                } else {
+                    code.descriptions.forEach { description ->
+                        Text(
+                            "${description.source}: ${description.description}",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
             }
         }
     }
@@ -94,6 +125,34 @@ private fun LiveRow(pid: Int, value: PidValue?) {
             AssistChip(onClick = {}, label = { Text("—") })
         } else {
             Text(value.formatted, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+@Composable
+private fun CatalogLiveRow(record: PidRecord, value: DiagnosticsRepository.CatalogValue?) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(record.displayName, style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "${record.command.orEmpty()} · ${record.header ?: "default header"}",
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
+            )
+        }
+        val formatted = value?.formatted
+        if (formatted == null) {
+            val problem = value?.problem
+            Text(
+                problem ?: "—",
+                color = if (problem == null) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        } else {
+            Text(formatted, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyMedium)
         }
     }
 }
@@ -121,6 +180,7 @@ private fun VehicleHeader(
             TextButton(onClick = actions.onRefresh, enabled = connected && !snapshot.reading) {
                 Text(if (snapshot.reading) "Reading…" else "Read again")
             }
+            TextButton(onClick = actions.onDatabase) { Text("Database") }
         }
         if (!connected) {
             Text(

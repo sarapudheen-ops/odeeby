@@ -1,11 +1,17 @@
 package com.odeeby.app.diagnostics
 
+import com.odeeby.core.data.vehicle.CatalogDashboardPlan
+import com.odeeby.core.data.vehicle.DtcRecord
+import com.odeeby.core.data.vehicle.PidConversion
+import com.odeeby.core.data.vehicle.PidRecord
 import com.odeeby.core.obd.ObdService
 import com.odeeby.core.obd.PidValue
 import com.odeeby.core.obd.SelfTestReport
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -16,6 +22,9 @@ import kotlinx.coroutines.withTimeoutOrNull
  * stable dashboard instead of flickering to blank between polls.
  */
 class DiagnosticsRepository(
+    private val dtcLookup: (String) -> List<DtcRecord> = { emptyList() },
+    private val catalogPlan: () -> CatalogDashboardPlan? = { null },
+    /** Kept last so existing `DiagnosticsRepository { service }` call sites stay valid. */
     private val serviceProvider: () -> ObdService?,
 ) {
 
@@ -50,7 +59,15 @@ class DiagnosticsRepository(
         /** The last decode the read path refused to trust, or null. */
         val lastReadProblem: String? = null,
         val report: SelfTestReport? = null,
+        /** The optional catalog-backed profile and explicitly selected live PIDs. */
+        val catalogProfile: String? = null,
+        val catalogRecords: List<PidRecord> = emptyList(),
+        val catalogValues: Map<String, CatalogValue> = emptyMap(),
+        val catalogProblem: String? = null,
     )
+
+    /** One catalog value; a problem is never rendered as a numeric zero. */
+    data class CatalogValue(val formatted: String?, val problem: String?)
 
     /** One readiness monitor, exactly as the ECU reported it. */
     data class MonitorState(val name: String, val supported: Boolean, val complete: Boolean)
@@ -78,7 +95,11 @@ class DiagnosticsRepository(
      * One trouble code with the module that reported it. Two ECUs can store the
      * same code, and the ECU is what tells the mechanic where to look.
      */
-    data class CodeEntry(val code: String, val ecuId: String?) {
+    data class CodeEntry(
+        val code: String,
+        val ecuId: String?,
+        val descriptions: List<DtcRecord> = emptyList(),
+    ) {
         /** "P0301 · ECU 7E8", or just the code when the ECU is unknown. */
         val label: String get() = if (ecuId == null) code else "$code · ECU $ecuId"
     }
@@ -97,9 +118,9 @@ class DiagnosticsRepository(
             val supported = guarded { service.supportedPids() } ?: emptySet()
             val status = guarded { service.status() }
             val info = guarded { service.vehicleInfo() }
-            val stored = guarded { service.storedDtcs().map { CodeEntry(it.code, it.ecuId) } } ?: emptyList()
-            val pending = guarded { service.pendingDtcs().map { CodeEntry(it.code, it.ecuId) } } ?: emptyList()
-            val permanent = guarded { service.permanentDtcs().map { CodeEntry(it.code, it.ecuId) } } ?: emptyList()
+            val stored = describe(guarded { service.storedDtcs().map { CodeEntry(it.code, it.ecuId) } }.orEmpty())
+            val pending = describe(guarded { service.pendingDtcs().map { CodeEntry(it.code, it.ecuId) } }.orEmpty())
+            val permanent = describe(guarded { service.permanentDtcs().map { CodeEntry(it.code, it.ecuId) } }.orEmpty())
             val readProblem = service.lastProblem?.let { "${it.request}: ${it.reason}" }
             val freeze = freezeFrameOf(service)
             val mode06 = mode06Of(service)
@@ -141,13 +162,65 @@ class DiagnosticsRepository(
         for (pid in pids) {
             guarded { service.readPid(pid) }?.let { read[pid] = it }
         }
-        if (read.isEmpty()) return
+        if (read.isNotEmpty()) {
+            _snapshot.value = _snapshot.value.copy(
+                values = _snapshot.value.values + read,
+                lastReadAtMs = System.currentTimeMillis(),
+                problem = null,
+                lastReadProblem = service.lastProblem?.let { "${it.request}: ${it.reason}" },
+            )
+        }
+        readCatalogValues(service)
+    }
+
+    /** Resolves the persisted catalog selection and polls only its explicitly chosen PIDs. */
+    private suspend fun readCatalogValues(service: ObdService) {
+        val plan = try {
+            withContext(Dispatchers.IO) { catalogPlan() }
+        } catch (error: Exception) {
+            _snapshot.value = _snapshot.value.copy(catalogProblem = error.message ?: "The catalog could not be read.")
+            return
+        }
+        if (plan == null) {
+            if (_snapshot.value.catalogProfile != null) {
+                _snapshot.value = _snapshot.value.copy(
+                    catalogProfile = null,
+                    catalogRecords = emptyList(),
+                    catalogValues = emptyMap(),
+                )
+            }
+            return
+        }
+        val values = plan.records.associate { record ->
+            record.key to readCatalogValue(service, record)
+        }
         _snapshot.value = _snapshot.value.copy(
-            values = _snapshot.value.values + read,
+            catalogProfile = plan.profileTitle,
+            catalogRecords = plan.records,
+            catalogValues = values,
+            catalogProblem = null,
             lastReadAtMs = System.currentTimeMillis(),
-            problem = null,
-            lastReadProblem = service.lastProblem?.let { "${it.request}: ${it.reason}" },
         )
+    }
+
+    private suspend fun readCatalogValue(service: ObdService, record: PidRecord): CatalogValue {
+        val command = record.command ?: return CatalogValue(null, "No command")
+        val payload = guarded { service.readCatalogPayload(command, record.header) }
+            ?: return CatalogValue(null, "No answer")
+        val converted = PidConversion.apply(record, payload)
+        return if (converted.problem == null) {
+            CatalogValue(PidConversion.format(converted, record), null)
+        } else {
+            CatalogValue(null, converted.problem)
+        }
+    }
+
+    /** Looks up descriptions off the UI thread, once for each reported code. */
+    private suspend fun describe(codes: List<CodeEntry>): List<CodeEntry> = withContext(Dispatchers.IO) {
+        codes.map { entry ->
+            // A missing or broken catalog must never hide the codes the ECU reported.
+            entry.copy(descriptions = runCatching { dtcLookup(entry.code) }.getOrDefault(emptyList()))
+        }
     }
 
     fun setReport(report: SelfTestReport?) {

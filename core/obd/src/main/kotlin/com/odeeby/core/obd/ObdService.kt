@@ -132,6 +132,43 @@ class ObdService(
     suspend fun readPids(pids: List<Int>): List<PidValue> = pids.mapNotNull { readPid(it) }
 
     /**
+     * Reads one catalog command and returns the payload after its echoed request.
+     *
+     * This is still a read-only path: the command is a bounded hexadecimal diagnostic
+     * request, never an adapter configuration string. A profile header is applied for
+     * this one request and the generic broadcast header is restored immediately after.
+     */
+    suspend fun readCatalogPayload(command: String, header: String?): ByteArray? {
+        val compact = command.replace(" ", "").uppercase()
+        require(compact.length in 2..MAX_CATALOG_REQUEST_BYTES * 2 && compact.length % 2 == 0) {
+            "A catalog command must be a bounded hexadecimal request."
+        }
+        require(compact.all { it in '0'..'9' || it in 'A'..'F' }) {
+            "A catalog command must be hexadecimal."
+        }
+        val requestService = compact.substring(0, 2).toInt(16)
+        require(requestService in READ_SERVICES) {
+            "Catalog commands must use a read-only diagnostic service."
+        }
+        val customHeader = header?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+        try {
+            if (customHeader != null) {
+                require(customHeader.length % 2 == 0 && customHeader.all { it in '0'..'9' || it in 'A'..'F' }) {
+                    "A catalog header must be hexadecimal."
+                }
+                val result = session.setHeader(customHeader)
+                if (result.unsupported || result.timedOut) return null
+            }
+            val answerService = (requestService + 0x40) and 0xFF
+            val answers = request(compact).answersWithService(answerService)
+            val chosen = answers.firstOrNull { it.ecuId == preferredEcu } ?: answers.firstOrNull() ?: return null
+            return ObdDecode.stripEcho(chosen.payload, compact.length / 2)
+        } finally {
+            if (customHeader != null) session.setHeader(DEFAULT_REQUEST_HEADER)
+        }
+    }
+
+    /**
      * Mode 01 PID 01: MIL, DTC count and readiness from one ECU.
      *
      * The chosen ECU is the preferred one when it answers, otherwise the first
@@ -384,6 +421,19 @@ class ObdService(
     companion object {
         /** The ECU live values are read from when it answers: the engine. */
         const val DEFAULT_ECU = "7E8"
+
+        /** Functional OBD-II requests are restored after a profile-specific header read. */
+        private const val DEFAULT_REQUEST_HEADER = "7DF"
+
+        /** One PID/record request is small; this bound also stops a blanket sweep. */
+        private const val MAX_CATALOG_REQUEST_BYTES = 32
+
+        /**
+         * Services that only read. 04 (clear codes), 08 (EVAP control), 2E/2F/31
+         * (write/actuator/routine) and the session/security services are absent on
+         * purpose so an edited catalog record cannot turn the dashboard into a writer.
+         */
+        private val READ_SERVICES = setOf(0x01, 0x02, 0x03, 0x05, 0x06, 0x07, 0x09, 0x0A, 0x21, 0x22, 0x23)
 
         const val DEFAULT_TIMEOUT_MS = 2_000L
 

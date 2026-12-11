@@ -44,18 +44,70 @@ The app includes the complete offline vehicle catalog as a roughly 31 MB compres
 `core/data/src/main/assets/vehicle_catalog.db.gz`. On first use it is unpacked to a writable,
 approximately 139 MB database in app-private storage. The bundled asset is never modified.
 
-Open **Vehicle database** on the adapter screen to:
+Open **Vehicle database** from the adapter or vehicle screen to browse every bundled table:
 
-- Browse 189 brands, 2,863 models, 1,338 profiles and 128,915 PIDs.
-- Look up 51,294 DTC descriptions, with multiple sources shown separately.
-- Add or rename brands and models.
-- Create custom profiles and add, edit or delete their PIDs.
-- Add DTC descriptions when a code is missing.
+- **Catalog:** 189 brands, 2,863 models, 6,058 brand/model profile links, 1,338 profiles,
+  1,799 aliases and 128,915 PIDs. Brands and models can be added, renamed or deleted. Profiles
+  the user creates live in shard 90 and can be deleted, linked/unlinked, given aliases and filled
+  with PIDs. Bundled profiles and their PIDs are read-only reference rows: they can be browsed and
+  watched on the diagnostics dashboard, but not edited. Long PID lists are loaded a page at a time.
+- **DTC:** 43 sources, 51,294 descriptions and 22,040 translations. Search by code and filter by
+  source or language. Descriptions and translations are editable, including add, edit, delete and
+  validation; a new source name is created automatically when a description is added.
+- **VAG:** 862 micro containers, 531,345 items, 145,245 strings, 12,247 F rows, 133,300 G rows
+  and 89 model codes. Containers, items, strings and model codes are paginated; item detail
+  resolves English, Russian, German, short English and code strings and shows the raw reference
+  field, while model-code detail shows the decoded JSON.
+- **Renault (54 ECUs) and embedded databases (131 databases, 1,733 entries):** read-only viewers.
+  Renault detail shows request/response headers, identification data and pretty-printed JSON;
+  embedded databases show their entries with UID, address and headers on demand.
+- **Backup:** export the writable database through the system file picker, validate and import a
+  backup, merge a newer bundled asset, or reset to the bundled copy.
 
-Custom profiles use shard 90 so they cannot collide with bundled profiles. Changes are committed
-to the writable copy and survive restarts and app updates. `VehicleCatalogTest` exercises editing
-and persistence against a real SQLite database. The raw extraction artifacts under
-`carscanner_raw_db/` are reference data only and are not loaded by the app.
+Reference tables (VAG, Renault and embedded databases) are read-only viewers. Editable records are
+brands, models, shard-90 profiles, their aliases, links and PIDs, and DTC descriptions/translations.
+Bundled profiles and their PIDs are reference data and stay read-only, so custom profiles use shard
+90 and cannot collide with them.
+
+### Diagnostics integration
+
+Reported trouble codes are annotated with every bundled description for that code. A profile can
+be activated on the vehicle screen, and up to twelve of its PIDs explicitly selected as a custom
+read-only dashboard. Every catalog request is checked against a read-service allowlist before it
+reaches the adapter, so an edited catalog row cannot turn the dashboard into a writer; clear,
+write, routine-control and tester-present services are refused. The default nine-value dashboard
+and all pre-existing diagnostics behavior are unchanged.
+
+### Persistence, backup and upgrade
+
+Changes are committed to the writable copy and survive restarts. The bundled asset is immutable.
+On startup the installer compares the compressed asset's SHA-256 (plus a metadata version when one
+is present) with the values recorded at the last install. A changed asset is merged by primary key:
+new asset rows are added, the writable copy's existing brands, models, DTC descriptions and
+translations win, reference tables and bundled profiles are replaced, and shard 90 custom profiles
+are never touched. Deleting a bundled brand, model or DTC row is kept in the writable copy, but a
+later asset merge re-applies the asset's bundled rows, so that deletion can return; user-created
+records and edits to rows that still exist are guaranteed across asset upgrades. A backup import is
+validated for SQLite integrity and the required tables before it replaces the writable copy. The
+raw extraction artifacts under `carscanner_raw_db/` are reference data only, are not packaged in the
+APK and are not loaded by the app.
+
+### Verification
+
+The bundled asset (32,377,268 bytes, SHA-256 `9ae56d50…8684533`) decompresses to a database whose
+`integrity_check` is `ok` and whose table counts match the source: 189 brands, 2,863 models, 1,338
+profiles, 128,915 PIDs, 51,294 DTCs, 22,040 translations, 862 VAG containers, 531,345 VAG items,
+145,245 VAG strings and 131 embedded databases. Robolectric tests cover CRUD and persistence for
+every editable table, pagination, filters, duplicate keys, deletion dependencies, raw-JSON
+preservation, backup/import validation, upgrade merging and the dashboard selection. Simulator
+tests cover DTC enrichment and the read-only, bounded catalog dashboard. Instrumented Compose tests
+cover the database shell and the diagnostics integration with state fixtures, so they do not unpack
+the asset. CI builds, lints and runs the unit tests; see the checks on the pull request for the
+current result.
+
+Not verified: a real Vgate vLinker MC+ over Bluetooth Classic or BLE, any real vehicle, or the
+on-device behavior of the complete database browsers and edit/backup flows. Those require the
+garage checklist and must not be inferred from the simulator or CI.
 
 ## What works today
 
