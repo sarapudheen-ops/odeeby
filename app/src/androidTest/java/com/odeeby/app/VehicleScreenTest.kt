@@ -31,9 +31,16 @@ class VehicleScreenTest {
 
     private val noActions = VehicleActions(onRefresh = {}, onBack = {})
 
-    /** Scrolls the dashboard until [text] is on screen, the way a mechanic would. */
+    /**
+     * Scrolls the dashboard until [text] is on screen, the way a mechanic would.
+     *
+     * [performScrollToNode] is called on the scrolling *container* (the node
+     * that has the scroll action), and it searches that container for the text.
+     * Calling it on the target would be the wrong way round.
+     */
     private fun scrollTo(text: String) {
-        compose.onNode(hasScrollAction()).performScrollToNode(hasText(text))
+        compose.onNode(hasScrollAction())
+            .performScrollToNode(hasText(text, substring = true))
     }
 
     private fun shows(text: String) {

@@ -26,7 +26,8 @@ class AdapterScreenTest {
     val compose = createComposeRule()
 
     private fun scrollTo(text: String) {
-        compose.onNode(hasScrollAction()).performScrollToNode(hasText(text))
+        compose.onNode(hasScrollAction())
+            .performScrollToNode(hasText(text, substring = true))
     }
 
     @Test
