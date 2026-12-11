@@ -372,6 +372,7 @@ class VehicleCatalog(context: Context) : Closeable {
 
     /** Inserts a PID when seq is negative, otherwise updates that PID. */
     fun savePid(record: PidRecord) {
+        requireCustomProfile(record.shard)
         val command = validatePid(record)
         val seq = if (record.seq < 0) nextPidSeq(record.shard, record.docKey) else record.seq
         val existing = if (record.seq >= 0) readExistingPid(record) else null
@@ -420,6 +421,7 @@ class VehicleCatalog(context: Context) : Closeable {
     }
 
     fun deletePid(record: PidRecord) {
+        requireCustomProfile(record.shard)
         database.beginTransaction()
         try {
             val removed = database.delete(
@@ -598,6 +600,13 @@ class VehicleCatalog(context: Context) : Closeable {
                 "WHERE shard = ? AND doc_key = ?",
             arrayOf(shard, docKey, shard, docKey),
         )
+    }
+
+    /** Bundled profiles are reference data; only shard-90 records may change. */
+    private fun requireCustomProfile(shard: Int) {
+        require(shard == CUSTOM_SHARD) {
+            "Bundled profiles are read-only. Create a custom profile to add records."
+        }
     }
 
     private fun nextPidSeq(shard: Int, docKey: String): Int = CatalogSql.scalarLong(

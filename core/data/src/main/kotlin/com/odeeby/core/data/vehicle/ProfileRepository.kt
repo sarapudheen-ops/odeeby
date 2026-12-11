@@ -90,6 +90,7 @@ class ProfileRepository internal constructor(private val database: () -> SQLiteD
 
     /** Adds an alias to an existing profile and refreshes its alias JSON. */
     fun addAlias(shard: Int, docKey: String, alias: String) {
+        requireCustomProfile(shard)
         val clean = requireName(alias, "Alias")
         if (profile(shard, docKey) == null) throw CatalogException("That profile no longer exists.")
         require(!aliasExists(clean)) { "That alias is already in use." }
@@ -116,6 +117,7 @@ class ProfileRepository internal constructor(private val database: () -> SQLiteD
      * a profile with no alias can never be reached from a model again.
      */
     fun removeAlias(shard: Int, docKey: String, alias: String) {
+        requireCustomProfile(shard)
         val count = CatalogSql.scalarLong(
             database(),
             "SELECT count(*) FROM profile_aliases WHERE shard = ? AND doc_key = ?",
@@ -136,6 +138,7 @@ class ProfileRepository internal constructor(private val database: () -> SQLiteD
 
     /** Links an existing profile to another model through a new alias. */
     fun linkToModel(modelId: Long, shard: Int, docKey: String, alias: String) {
+        requireCustomProfile(shard)
         if (!exists("models", "id", modelId)) throw CatalogValidationException("Choose a model first.")
         val clean = requireName(alias, "Alias")
         if (profile(shard, docKey) == null) throw CatalogException("That profile no longer exists.")
@@ -174,6 +177,7 @@ class ProfileRepository internal constructor(private val database: () -> SQLiteD
      * more is the whole profile removed, so no alias is left orphaned.
      */
     fun unlinkFromModel(modelId: Long, shard: Int, docKey: String) {
+        requireCustomProfile(shard)
         database().beginTransaction()
         try {
             if (profile(shard, docKey) == null) throw CatalogException("That profile no longer exists.")
@@ -214,8 +218,9 @@ class ProfileRepository internal constructor(private val database: () -> SQLiteD
         return ProfileDependencies(shard, docKey, pids, links, aliases)
     }
 
-    /** Deletes a profile, its aliases, its catalog links and its PIDs. */
+    /** Deletes a custom profile, its aliases, its catalog links and its PIDs. */
     fun delete(shard: Int, docKey: String) {
+        requireCustomProfile(shard)
         database().beginTransaction()
         try {
             deleteProfileRecord(shard, docKey)
@@ -293,4 +298,11 @@ class ProfileRepository internal constructor(private val database: () -> SQLiteD
         value.trim().also {
             if (it.isEmpty()) throw CatalogValidationException("$label is required.")
         }
+
+    /** Bundled profiles are reference data; only shard-90 records may change. */
+    private fun requireCustomProfile(shard: Int) {
+        require(shard == VehicleCatalog.CUSTOM_SHARD) {
+            "Bundled profiles are read-only. Create a custom profile to add records."
+        }
+    }
 }

@@ -47,12 +47,13 @@ approximately 139 MB database in app-private storage. The bundled asset is never
 Open **Vehicle database** from the adapter or vehicle screen to browse every bundled table:
 
 - **Catalog:** 189 brands, 2,863 models, 6,058 brand/model profile links, 1,338 profiles,
-  1,799 aliases and 128,915 PIDs. Editable: brands and models can be added, renamed or deleted;
-  profiles can be created, edited, linked/unlinked from models and deleted; aliases and PIDs can
-  be added, edited and deleted. Long PID lists are loaded a page at a time.
+  1,799 aliases and 128,915 PIDs. Brands and models can be added, renamed or deleted. Profiles
+  the user creates live in shard 90 and can be deleted, linked/unlinked, given aliases and filled
+  with PIDs. Bundled profiles and their PIDs are read-only reference rows: they can be browsed and
+  watched on the diagnostics dashboard, but not edited. Long PID lists are loaded a page at a time.
 - **DTC:** 43 sources, 51,294 descriptions and 22,040 translations. Search by code and filter by
   source or language. Descriptions and translations are editable, including add, edit, delete and
-  validation. Deleting a source with remaining descriptions is refused.
+  validation; a new source name is created automatically when a description is added.
 - **VAG:** 862 micro containers, 531,345 items, 145,245 strings, 12,247 F rows, 133,300 G rows
   and 89 model codes. Containers, items, strings and model codes are paginated; item detail
   resolves English, Russian, German, short English and code strings and shows the raw reference
@@ -63,9 +64,10 @@ Open **Vehicle database** from the adapter or vehicle screen to browse every bun
 - **Backup:** export the writable database through the system file picker, validate and import a
   backup, merge a newer bundled asset, or reset to the bundled copy.
 
-Reference tables (`catalog` joins, VAG, Renault and embedded databases) are read-only in the app;
-edits belong to brands, models, profiles, aliases, PIDs, DTC descriptions/translations and the
-catalog links. Custom profiles use shard 90 so they cannot collide with bundled profiles.
+Reference tables (VAG, Renault and embedded databases) are read-only viewers. Editable records are
+brands, models, shard-90 profiles, their aliases, links and PIDs, and DTC descriptions/translations.
+Bundled profiles and their PIDs are reference data and stay read-only, so custom profiles use shard
+90 and cannot collide with them.
 
 ### Diagnostics integration
 
@@ -78,13 +80,16 @@ and all pre-existing diagnostics behavior are unchanged.
 
 ### Persistence, backup and upgrade
 
-Changes are committed to the writable copy and survive restarts and app updates. The bundled
-asset is immutable. On startup the installer compares the asset's `catalog_meta` version with the
-writable copy; a newer asset is merged by primary key, so user rows and edits win, bundled rows
-are refreshed, and shard 90 custom profiles are never touched. A backup import is validated for
-SQLite integrity and the required tables before it replaces the writable copy. The raw extraction
-artifacts under `carscanner_raw_db/` are reference data only, are not packaged in the APK and are
-not loaded by the app.
+Changes are committed to the writable copy and survive restarts. The bundled asset is immutable.
+On startup the installer compares the compressed asset's SHA-256 (plus a metadata version when one
+is present) with the values recorded at the last install; a changed asset is merged by primary key,
+so user-created rows and user edits to shared rows win, bundled rows are refreshed, and shard 90
+custom profiles are never touched. Deleting a bundled brand or model is kept in the writable copy,
+but a later asset merge re-applies the asset's bundled rows, so that deletion can return; only
+user-created records and edits to shared rows are guaranteed across asset upgrades. A backup import
+is validated for SQLite integrity and the required tables before it replaces the writable copy. The
+raw extraction artifacts under `carscanner_raw_db/` are reference data only, are not packaged in the
+APK and are not loaded by the app.
 
 ### Verification
 

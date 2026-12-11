@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import com.odeeby.core.data.vehicle.Brand
 import com.odeeby.core.data.vehicle.PidRecord
 import com.odeeby.core.data.vehicle.ProfileSummary
+import com.odeeby.core.data.vehicle.VehicleCatalog
 import com.odeeby.core.data.vehicle.VehicleModel
 
 private sealed interface CatalogDialog {
@@ -144,7 +145,11 @@ private fun ProfileList(
                 onClick = { viewModel.selectProfile(profile) },
                 onEdit = { onActivate(profile) },
                 editLabel = if (state.dashboardProfileKey == profile.key) "Active" else "Use",
-                onDelete = { onDelete(profile) },
+                onDelete = if (profile.shard == VehicleCatalog.CUSTOM_SHARD) {
+                    { onDelete(profile) }
+                } else {
+                    null
+                },
             )
         }
         if (state.profiles.isEmpty()) {
@@ -164,22 +169,40 @@ private fun PidList(
     onAlias: (CatalogDialog) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
+    val editable = profile.shard == VehicleCatalog.CUSTOM_SHARD
     LaunchedEffect(query) { viewModel.filterPids(query) }
-    CatalogListFrame(profile.title, viewModel::backToProfiles, "Add PID", onAdd, query, { query = it }) {
+    val addLabel = if (editable) "Add PID" else null
+    CatalogListFrame(profile.title, viewModel::backToProfiles, addLabel, onAdd, query, { query = it }) {
         item {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Text("Aliases: ${profile.aliases.joinToString(", ")}", style = MaterialTheme.typography.bodySmall)
-                LazyRow {
-                    item { TextButton(onClick = { onAlias(CatalogDialog.AddAlias) }) { Text("Add alias") } }
-                    if (profile.aliases.size > 1) {
-                        items(profile.aliases, key = { it }) { alias ->
-                            TextButton(onClick = { onAlias(CatalogDialog.RemoveAlias(alias)) }) {
-                                Text("Remove $alias")
+                if (editable) {
+                    LazyRow {
+                        item { TextButton(onClick = { onAlias(CatalogDialog.AddAlias) }) { Text("Add alias") } }
+                        if (profile.aliases.size > 1) {
+                            items(profile.aliases, key = { it }) { alias ->
+                                TextButton(onClick = { onAlias(CatalogDialog.RemoveAlias(alias)) }) {
+                                    Text("Remove $alias")
+                                }
+                            }
+                        }
+                        item {
+                            TextButton(onClick = { onAlias(CatalogDialog.LinkProfile(profile)) }) {
+                                Text("Link model")
+                            }
+                        }
+                        item {
+                            TextButton(onClick = { onAlias(CatalogDialog.UnlinkProfile(profile)) }) {
+                                Text("Unlink model")
                             }
                         }
                     }
-                    item { TextButton(onClick = { onAlias(CatalogDialog.LinkProfile(profile)) }) { Text("Link model") } }
-                    item { TextButton(onClick = { onAlias(CatalogDialog.UnlinkProfile(profile)) }) { Text("Unlink model") } }
+                } else {
+                    Text(
+                        "Bundled profile is read-only. Watch a PID to add it to diagnostics, " +
+                            "or create a custom profile to enter your own.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
             }
         }
@@ -193,8 +216,10 @@ private fun PidList(
                         style = MaterialTheme.typography.bodySmall,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { onEdit(pid) }) { Text("Edit") }
-                        TextButton(onClick = { onDelete(pid) }) { Text("Delete") }
+                        if (editable) {
+                            TextButton(onClick = { onEdit(pid) }) { Text("Edit") }
+                            TextButton(onClick = { onDelete(pid) }) { Text("Delete") }
+                        }
                         val watched = state.dashboardProfileKey == profile.key && pid.seq in state.dashboardPidSequences
                         TextButton(onClick = { viewModel.toggleDashboardPid(pid) }) {
                             Text(if (watched) "Unwatch" else "Watch")
@@ -211,7 +236,7 @@ private fun PidList(
 private fun CatalogListFrame(
     title: String,
     onBack: (() -> Unit)?,
-    addLabel: String,
+    addLabel: String?,
     onAdd: () -> Unit,
     query: String,
     onQueryChange: ((String) -> Unit)?,
@@ -221,7 +246,7 @@ private fun CatalogListFrame(
         Row(verticalAlignment = Alignment.CenterVertically) {
             onBack?.let { TextButton(onClick = it) { Text("Back") } }
             Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            TextButton(onClick = onAdd) { Text(addLabel) }
+            addLabel?.let { TextButton(onClick = onAdd) { Text(it) } }
         }
         if (onQueryChange != null) {
             OutlinedTextField(

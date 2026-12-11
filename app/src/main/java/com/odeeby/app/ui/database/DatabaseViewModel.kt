@@ -213,7 +213,7 @@ class DatabaseViewModel(application: Application) : AndroidViewModel(application
         val model = _ui.value.selection.model ?: return@edit
         catalog.unlinkProfileFromModel(model.id, profile.shard, profile.docKey)
         val surviving = catalog.profile(profile.shard, profile.docKey)
-        val page = surviving?.let { catalog.pidPage(it.shard, it.docKey) }
+        val page = surviving?.let { catalog.pidPage(it.shard, it.docKey, _ui.value.pidQuery) }
         _ui.value = _ui.value.copy(
             selection = _ui.value.selection.copy(profile = surviving),
             profiles = catalog.profilesForModel(model.id),
@@ -249,23 +249,21 @@ class DatabaseViewModel(application: Application) : AndroidViewModel(application
         val profile = _ui.value.selection.profile ?: return@edit
         val record = form.toRecord(profile, existing?.seq ?: -1)
         catalog.savePid(record)
-        val page = catalog.pidPage(profile.shard, profile.docKey)
-        _ui.value = _ui.value.copy(
-            pids = page.items,
-            pidsNextKey = page.nextKey,
-            stats = catalog.stats(),
-        )
+        reloadPids(profile)
+        _ui.value = _ui.value.copy(stats = catalog.stats())
     }
 
     fun deletePid(record: PidRecord) = edit {
         val profile = _ui.value.selection.profile ?: return@edit
         catalog.deletePid(record)
-        val page = catalog.pidPage(profile.shard, profile.docKey)
-        _ui.value = _ui.value.copy(
-            pids = page.items,
-            pidsNextKey = page.nextKey,
-            stats = catalog.stats(),
-        )
+        reloadPids(profile)
+        _ui.value = _ui.value.copy(stats = catalog.stats())
+    }
+
+    /** Refreshes the PID page in place, keeping an active search applied. */
+    private fun reloadPids(profile: ProfileSummary) {
+        val page = catalog.pidPage(profile.shard, profile.docKey, _ui.value.pidQuery)
+        _ui.value = _ui.value.copy(pids = page.items, pidsNextKey = page.nextKey)
     }
 
     // ----------------------------------------------------------------- DTC ---

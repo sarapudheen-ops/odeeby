@@ -219,6 +219,22 @@ class CatalogEditingTest {
     )
 
     @Test
+    fun `bundled profiles and their PIDs are read-only`() {
+        val bundled = checkNotNull(catalog.profile(0, "0"))
+        val pid = checkNotNull(catalog.pid(0, "0", 0))
+        assertFailsWith<IllegalArgumentException> { catalog.savePid(pid.copy(name = "Edited")) }
+        assertFailsWith<IllegalArgumentException> { catalog.deletePid(pid) }
+        assertFailsWith<IllegalArgumentException> { catalog.addAlias(0, "0", "extra-alias") }
+        assertFailsWith<IllegalArgumentException> { catalog.removeAlias(0, "0", "alias-a") }
+        assertFailsWith<IllegalArgumentException> { catalog.linkProfileToModel(1, 0, "0", "another-alias") }
+        assertFailsWith<IllegalArgumentException> { catalog.unlinkProfileFromModel(1, 0, "0") }
+        assertFailsWith<IllegalArgumentException> { catalog.deleteProfile(0, "0") }
+
+        assertEquals(bundled, catalog.profile(0, "0"))
+        assertEquals("the bundled row was not changed", "220105", catalog.pid(0, "0", 0)?.command)
+    }
+
+    @Test
     fun `a pid is inserted, updated and deleted with the count kept in step`() {
         val profile = customProfile()
         catalog.savePid(pid(profile, "010c", "Engine speed"))
