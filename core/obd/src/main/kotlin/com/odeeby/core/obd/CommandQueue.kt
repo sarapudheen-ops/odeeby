@@ -4,6 +4,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -61,6 +62,7 @@ class CommandQueue(
     private val queue = Channel<AdapterCommand>(capacity = Channel.UNLIMITED)
     private val writeMutex = Mutex()
     private val parser = LineAssembler()
+    private val inFlight = MutableStateFlow<AdapterCommand?>(null)
     private var pumpJob: Job? = null
     private var collectorJob: Job? = null
 
@@ -88,9 +90,7 @@ class CommandQueue(
 
     fun submit(command: AdapterCommand): AdapterCommand {
         if (closed) {
-            command.result.complete(
-                CommandResult(command.text, emptyList(), 0, timedOut = false, cancelled = true),
-            )
+            cancelCommand(command)
             return command
         }
         queue.trySend(command)
@@ -109,26 +109,35 @@ class CommandQueue(
         send(text, timeoutMs)
 
     suspend fun cancelAll() {
+        inFlight.value?.let(::cancelCommand)
         while (true) {
             val cmd = queue.tryReceive().getOrNull() ?: break
-            cmd.result.complete(CommandResult(cmd.text, emptyList(), 0, timedOut = false, cancelled = true))
+            cancelCommand(cmd)
         }
     }
 
     fun close() {
         closed = true
         queue.close()
+        inFlight.value?.let(::cancelCommand)
         pumpJob?.cancel()
         collectorJob?.cancel()
         pumpJob = null
         collectorJob = null
     }
 
+    private fun cancelCommand(command: AdapterCommand) {
+        command.result.complete(
+            CommandResult(command.text, emptyList(), 0, timedOut = false, cancelled = true),
+        )
+    }
+
     private suspend fun execute(command: AdapterCommand): CommandResult {
         val started = clock()
         parser.reset()
         val wire = command.text.trim() + "\r"
-        return try {
+        inFlight.value = command
+        try {
             writeMutex.withLock { link.write(wire.toByteArray(Charsets.US_ASCII)) }
             val lines = withTimeoutOrNull(command.timeoutMs) { parser.awaitPrompt() }
             val elapsed = clock() - started
@@ -140,11 +149,13 @@ class CommandQueue(
                 cancelled = false,
             )
             rawLog.add(LogEntry(started, command.text, result.lines, elapsed, null))
-            result
+            return result
         } catch (t: Throwable) {
             val elapsed = clock() - started
             rawLog.add(LogEntry(started, command.text, emptyList(), elapsed, t.message ?: t::class.simpleName))
-            CommandResult(command.text, emptyList(), elapsed, timedOut = false, cancelled = true)
+            return CommandResult(command.text, emptyList(), elapsed, timedOut = false, cancelled = true)
+        } finally {
+            if (inFlight.value === command) inFlight.value = null
         }
     }
 }
