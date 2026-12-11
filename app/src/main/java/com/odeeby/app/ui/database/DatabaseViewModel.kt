@@ -12,12 +12,12 @@ import com.odeeby.core.data.vehicle.PidRecord
 import com.odeeby.core.data.vehicle.ProfileSummary
 import com.odeeby.core.data.vehicle.VehicleCatalog
 import com.odeeby.core.data.vehicle.VehicleModel
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import java.io.File
 
 /** Loads and edits the offline vehicle catalog on a worker thread. */
 class DatabaseViewModel(application: Application) : AndroidViewModel(application) {

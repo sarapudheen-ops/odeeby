@@ -1,10 +1,10 @@
 package com.odeeby.app.ui.database
 
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -166,8 +166,7 @@ private fun DtcList(state: DtcUiState, viewModel: BrowserViewModel, actions: Dtc
         if (state.translations.hasMore) {
             item {
                 TextButton(onClick = viewModel::loadMoreTranslations) {
-                    Text("Load more translations (${state.translations.items.size} of " +
-                        "${state.translations.total})")
+                    Text("Load more translations (${state.translations.items.size} of ${state.translations.total})")
                 }
             }
         }
