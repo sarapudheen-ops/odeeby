@@ -91,7 +91,7 @@ class CatalogEditingTest {
         assertNull("the shared profile lost its last model", reopened.profile(0, "1"))
         assertTrue(reopened.profileAliases(0, "1").isEmpty())
         assertEquals("the other brand's profile is untouched", 1, reopened.profile(2, "8")?.pidCount)
-        assertEquals("only the other brand's catalog link survives", 1, reopened.stats().catalogRows)
+        assertEquals("the Acura and BMW links survive", 2, reopened.stats().catalogRows)
         assertEquals("only the other brands' profiles survive", 2, reopened.stats().profiles)
     }
 
