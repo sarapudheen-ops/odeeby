@@ -191,7 +191,7 @@ class ObdService(
         val requestedPids = supported.ifEmpty { FREEZE_FRAME_PIDS }
         // PID 02 is always meaningful for a stored freeze frame; some ECUs
         // omit it from the bitmap even when the frame is present.
-        val dtc = decodeDtcPair(readMode02Payload(frame, 0x02))
+        val dtc = readMode02Payload(frame, 0x02)?.let { decodeDtcPair(it) }
         val values = requestedPids
             .filterNot { it == 0x00 || it == 0x02 }
             .mapNotNull { pid ->
