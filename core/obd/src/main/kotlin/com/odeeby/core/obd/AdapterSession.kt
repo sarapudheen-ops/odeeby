@@ -158,6 +158,13 @@ class AdapterSession(
         // STPO and STPC are deliberately not probed: they can close the
         // protocol / drop the link. STPBR (baud) and STPTO (timeout) writes
         // are also skipped; only read-only queries are used here.
+        //
+        // STPBRR is the one probe the terminal would refuse. It is a read-only
+        // report of the current OBD protocol baud rate, so init may send it;
+        // CommandBlocklist bans the "STPBR" substring to catch the *setting*
+        // form, and STPBRR matches as a side effect. The over-match is
+        // deliberate on that side - a terminal does not need a baud report -
+        // so the asymmetry is left in place rather than widening the allowlist.
         val probes = listOf(
             "STPBRR", "STPTRQ", "STCAF", "STCSEGR", "STCSWM", "STCTR", "STFA",
             "STVR", "STDI", "STI", "STIX", "STSN", "STBC",
@@ -174,12 +181,23 @@ class AdapterSession(
     private suspend fun probeVtCommands(): Pair<List<String>, List<String>> {
         // Vendor macros whose names Vgate does not publish. Only the known
         // names are probed; a "?" is recorded and never treated as fatal.
+        //
+        // These are Vgate-specific and appear in neither the ELM327 datasheet
+        // nor the STN1100 FRPM, so "blocklisted" cannot be taken as proof that
+        // one of them reconfigures the adapter. The two that provably do
+        // (factory reset, bootloader) are listed only to be reported as not
+        // sent. The rest are read-only query names; if a probe ever turns out
+        // to change adapter state, remove it here and from the blocklist
+        // together rather than letting init and the terminal disagree.
         val probes = listOf("VTVERS", "VTTOST", "VTVLCW", "VTIMSP", "VTIIAP", "VTISOSI", "VTP291", "VTISO", "VTBR", "VTFACT", "VTBOOT")
+        // Listed so the report can say they were deliberately not sent.
+        val neverProbed = setOf("VTFACT", "VTBOOT", "VTBR")
         val supported = mutableListOf<String>()
         val unsupported = mutableListOf<String>()
         for (p in probes) {
             // Never probe commands that alter the adapter or enter bootloader.
-            if (p == "VTFACT" || p == "VTBOOT" || p == "VTBR") {
+            // (VTBR was skipped by the original code and still is.)
+            if (p in neverProbed) {
                 unsupported.add("$p (not probed: blocked for safety)")
                 continue
             }
@@ -195,17 +213,20 @@ class AdapterSession(
      * The previous version sent 48- and 1023-byte UDS ReadDataByIdentifier
      * requests to the vehicle. That is a diagnostic request the car has to
      * process, and a padded request can be rejected or answered noisily by a
-     * real ECU. ATAL is an adapter setting and STPBRR a read-only report, so
-     * neither puts anything on the bus. Anything left unproven is "unknown".
+     * real ECU. ATAL is an adapter setting, so it puts nothing on the bus.
+     * Anything left unproven is "unknown".
+     *
+     * The buffer size is deliberately not probed. A bare STBRR is not an STN
+     * command: the read-only report is STPBRR, and STBRR matches the
+     * blocklisted STBR (baud) fragment. The size is only used for the
+     * "supported (~N bytes)" label, so it stays unknown rather than sending a
+     * command the app would refuse from its own terminal.
      */
     private suspend fun probeLongRequests(): Pair<Boolean?, Int?> {
         val atal = queue.sendTolerant("ATAL")
         if (atal.unsupported) return false to null
         if (atal.timedOut) return null to null
-        // STN units also report their UART buffer; absence is not a failure.
-        val buffer = queue.sendTolerant("STBRR")
-        val bytes = buffer.firstLine.filter { it.isDigit() }.toIntOrNull()
-        return true to bytes
+        return true to null
     }
 
     /**

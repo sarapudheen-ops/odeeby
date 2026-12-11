@@ -3,8 +3,8 @@ package com.odeeby.core.obd
 /**
  * Read-only OBD-II (SAE J1979) interrogation built on a live [AdapterSession].
  *
- * Every method here is a *read*. Clearing codes is a write and lives behind
- * [SafetyGate]; this class has no code path that can change the car.
+ * Every method here is a *read*. Clearing codes would be a write; it does not
+ * exist yet, and this class has no code path that can change the car.
  *
  * Responses are assembled by [ResponseAssembler] from what the adapter
  * actually prints — CAN frames with ISO-TP framing, STN segments, or legacy
