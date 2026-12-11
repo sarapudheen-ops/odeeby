@@ -43,13 +43,33 @@ path can reach a write at all, and nothing in the app mints a `WriteGrant`. Clea
 actuator tests, coding and ECU resets are unbuilt (M6). The gate becomes load-bearing the day
 the first write feature lands, and not before.
 
-## Vehicle catalog
+## The interface
+
+Five tabs — Adapter, Vehicle, Self-test, Terminal, Database — always in the bar, so nothing
+the app can do is more than one tap away. The current tab survives rotation and process death,
+because losing your place mid-diagnosis is worse than a slightly stale screen.
+
+One design system sits under all of them, in `app/src/main/java/com/odeeby/app/ui/`:
+`theme/Theme.kt` holds the colour tokens (`Odeeby`), the type scale (`OdeebyType`, from a
+2.4sp-tracked wordmark down to 11.5sp monospace), the spacing (`Space`) and corner steps;
+`components/Kit.kt` holds the cards, headings, label/value rows, meters and buttons;
+`components/OdeebyIcon.kt` is a 16-icon vector set drawn to one stroke weight;
+`components/Gauge.kt` draws the RPM dial. Screens compose those parts instead of carrying
+their own colours and padding, which is why a warning looks the same on every tab.
+
+Dark is the default. The theme follows the system, and light tokens exist and are used, but
+dark was designed first: this is a tool used in a garage, often under a car.
+
+**The screen's wording is part of its contract.** Headings and labels render exactly the
+sentence the screen specifies, and the instrumented tests pin those sentences. Styling lives in
+`TextStyle`; case belongs to the text. The one exception, the terminal's protocol lines, is
+commented where it happens.
 
 The app includes the complete offline vehicle catalog as a roughly 31 MB compressed asset in
 `core/data/src/main/assets/vehicle_catalog.db.gz`. On first use it is unpacked to a writable,
 approximately 139 MB database in app-private storage. The bundled asset is never modified.
 
-Open **Vehicle database** on the adapter screen to:
+Open the **Database** tab to:
 
 - Browse 189 brands, 2,863 models, 1,338 profiles and 128,915 PIDs.
 - Look up 51,294 DTC descriptions, with multiple sources shown separately.
@@ -96,10 +116,11 @@ and persistence against a real SQLite database. The raw extraction artifacts und
 
 ## Verification status
 
-Proven by 193 unit tests against simulated ECUs, and 5 Compose UI tests on an emulator: the
-protocol codecs, the command queue, the safety gate, the adapter self-test, the read path,
-adapter response assembly and the terminal rules. Pull requests run assemble, Android lint,
-detekt, ktlint and the unit tests.
+Proven by 231 unit tests across 19 classes against simulated ECUs, and 9 Compose UI tests on an
+emulator: the protocol codecs, the command queue, the safety gate, the adapter self-test, the
+read path, adapter response assembly and the terminal rules. Pull requests run assemble,
+a compile of the instrumented sources, Android lint, detekt, ktlint and the unit tests, then the
+emulator matrix.
 
 The read path was corrected against real adapter output. A vLinker MC+ prints an ISO-TP PCI
 byte and padding on CAN (`7E8 04 41 0C 1A F8`) and splits long answers into first and
@@ -109,9 +130,12 @@ byte instead of trusting it, and reads the bus family from `ATDPN` rather than g
 simulator emits the same shapes, so the unit tests exercise real framing.
 
 The Compose UI tests run on an emulator in CI: the instrumented workflow has run green on
-API 26 and API 35. Still unproven: real Bluetooth adapters and real vehicles. Nothing here
-has been run against a car. The self-test report, with its raw captures of the standard reads,
-is the handoff artifact for that first garage run.
+API 26 and API 35. A green run states how many tests passed, so "green" means the tests ran
+rather than that nothing reported; a red one names each failing test and its assertion in the
+check-run annotations, because the job log and the report artifact were not always readable
+from outside the runner. Still unproven: real Bluetooth adapters and real vehicles. Nothing
+here has been run against a car. The self-test report, with its raw captures of the standard
+reads, is the handoff artifact for that first garage run.
 
 ## Licence
 

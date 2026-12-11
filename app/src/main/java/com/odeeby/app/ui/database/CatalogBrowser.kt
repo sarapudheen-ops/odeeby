@@ -1,20 +1,27 @@
 package com.odeeby.app.ui.database
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Card
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -23,8 +30,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.unit.dp
+import com.odeeby.app.ui.components.GhostButton
+import com.odeeby.app.ui.components.MonoText
+import com.odeeby.app.ui.components.OdeebyCard
+import com.odeeby.app.ui.components.OdeebyIcon
+import com.odeeby.app.ui.components.OdeebyIconView
+import com.odeeby.app.ui.components.PrimaryButton
+import com.odeeby.app.ui.components.SectionLabel
+import com.odeeby.app.ui.components.Tone
+import com.odeeby.app.ui.theme.Corners
+import com.odeeby.app.ui.theme.Odeeby
+import com.odeeby.app.ui.theme.OdeebyType
+import com.odeeby.app.ui.theme.Space
 import com.odeeby.core.data.vehicle.Brand
 import com.odeeby.core.data.vehicle.PidRecord
 import com.odeeby.core.data.vehicle.ProfileSummary
@@ -96,7 +116,12 @@ private fun BrandList(
 ) {
     var query by remember { mutableStateOf("") }
     LaunchedEffect(query) { viewModel.filterBrands(query) }
-    CatalogListFrame("Brands", null, "Add brand", onAdd, query, { query = it }) {
+    CatalogListFrame(
+        spec = CatalogFrameSpec("brands", "Brands", null, "Add brand"),
+        listState = rememberLazyListState(),
+        query = query,
+        actions = CatalogFrameActions(onAdd = onAdd, onQueryChange = { query = it }),
+    ) {
         items(state.brands, key = { it.id }) { brand ->
             CatalogRow(brand.name, "Brand ${brand.id}", { viewModel.selectBrand(brand) }) {
                 onEdit(brand)
@@ -115,7 +140,12 @@ private fun ModelList(
 ) {
     var query by remember { mutableStateOf("") }
     LaunchedEffect(query) { viewModel.filterModels(query) }
-    CatalogListFrame(brand.name, viewModel::backToBrands, "Add model", onAdd, query, { query = it }) {
+    CatalogListFrame(
+        spec = CatalogFrameSpec(brand.id, brand.name, viewModel::backToBrands, "Add model"),
+        listState = rememberLazyListState(),
+        query = query,
+        actions = CatalogFrameActions(onAdd = onAdd, onQueryChange = { query = it }),
+    ) {
         items(state.models, key = { it.id }) { model ->
             CatalogRow(model.name, "Model ${model.id}", { viewModel.selectModel(model) }) {
                 onEdit(model)
@@ -131,7 +161,12 @@ private fun ProfileList(
     viewModel: DatabaseViewModel,
     onAdd: () -> Unit,
 ) {
-    CatalogListFrame(model.name, viewModel::backToModels, "Add profile", onAdd, "", null) {
+    CatalogListFrame(
+        spec = CatalogFrameSpec(model.id, model.name, viewModel::backToModels, "Add profile"),
+        listState = rememberLazyListState(),
+        query = "",
+        actions = CatalogFrameActions(onAdd = onAdd, onQueryChange = null),
+    ) {
         items(state.profiles, key = { "${it.shard}/${it.docKey}" }) { profile ->
             CatalogRow(
                 profile.title,
@@ -140,7 +175,13 @@ private fun ProfileList(
             )
         }
         if (state.profiles.isEmpty()) {
-            item { Text("No profiles for this model. Add one to start entering PIDs.") }
+            item {
+                Text(
+                    "No profiles for this model. Add one to start entering PIDs.",
+                    style = OdeebyType.caption,
+                    color = Odeeby.colors.faint,
+                )
+            }
         }
     }
 }
@@ -156,58 +197,126 @@ private fun PidList(
 ) {
     var query by remember { mutableStateOf("") }
     LaunchedEffect(query) { viewModel.filterPids(query) }
-    CatalogListFrame(profile.title, viewModel::backToProfiles, "Add PID", onAdd, query, { query = it }) {
+    CatalogListFrame(
+        spec = CatalogFrameSpec(profile.docKey, profile.title, viewModel::backToProfiles, "Add PID"),
+        listState = rememberLazyListState(),
+        query = query,
+        actions = CatalogFrameActions(onAdd = onAdd, onQueryChange = { query = it }),
+    ) {
         items(state.pids, key = { it.seq }) { pid ->
-            Card(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(12.dp)) {
-                    Text(pid.displayName, style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        "${pid.command.orEmpty()} · ${pid.header ?: "default header"}",
-                        fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { onEdit(pid) }) { Text("Edit") }
-                        TextButton(onClick = { onDelete(pid) }) { Text("Delete") }
-                    }
+            OdeebyCard {
+                Text(pid.displayName, style = OdeebyType.cardTitle, color = Odeeby.colors.text)
+                Spacer(Modifier.height(3.dp))
+                MonoText(
+                    text = "${pid.command.orEmpty()} · ${pid.header ?: "default header"}",
+                    style = OdeebyType.monoSmall,
+                    color = Odeeby.colors.faint,
+                )
+                Spacer(Modifier.height(Space.snug))
+                Row(horizontalArrangement = Arrangement.spacedBy(Space.snug)) {
+                    GhostButton(label = "Edit", onClick = { onEdit(pid) }, compact = true)
+                    GhostButton(label = "Delete", onClick = { onDelete(pid) }, compact = true, tone = Tone.Danger)
                 }
             }
         }
     }
 }
 
+/** Everything the list frame needs that is not per-level. */
+private data class CatalogFrameSpec(
+    val level: Any,
+    val title: String,
+    val onBack: (() -> Unit)?,
+    val addLabel: String,
+)
+
+/** The two things the frame can ask for. */
+private data class CatalogFrameActions(
+    val onAdd: () -> Unit,
+    val onQueryChange: ((String) -> Unit)?,
+)
+
 @Composable
 private fun CatalogListFrame(
-    title: String,
-    onBack: (() -> Unit)?,
-    addLabel: String,
-    onAdd: () -> Unit,
+    spec: CatalogFrameSpec,
+    listState: LazyListState,
     query: String,
-    onQueryChange: ((String) -> Unit)?,
+    actions: CatalogFrameActions,
     content: LazyListScope.() -> Unit,
 ) {
-    Column {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            onBack?.let { TextButton(onClick = it) { Text("Back") } }
-            Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            TextButton(onClick = onAdd) { Text(addLabel) }
-        }
-        if (onQueryChange != null) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = onQueryChange,
-                label = { Text("Filter") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
+    // One scroll state per level: drilling into a model must not leave the
+    // brand list scrolled halfway down when you come back to it.
+    LaunchedEffect(spec.level) { listState.scrollToItem(0) }
+    Column(Modifier.fillMaxSize()) {
+        CatalogFrameHeader(spec = spec, actions = actions)
+        if (actions.onQueryChange != null) {
+            CatalogFilterField(query = query, onQueryChange = actions.onQueryChange)
         }
         LazyColumn(
             modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            state = listState,
+            contentPadding = PaddingValues(
+                start = Space.gutter,
+                end = Space.gutter,
+                bottom = Space.section,
+            ),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
             content = content,
         )
     }
+}
+
+@Composable
+private fun CatalogFrameHeader(spec: CatalogFrameSpec, actions: CatalogFrameActions) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Space.gutter, vertical = Space.snug),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.snug),
+    ) {
+        spec.onBack?.let { back ->
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(Corners.pill))
+                    .clickable(onClick = back)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OdeebyIconView(OdeebyIcon.Back, Odeeby.colors.primary, size = 14.dp, strokeWidth = 2.2.dp)
+                Spacer(Modifier.width(2.dp))
+                Text("Back", style = OdeebyType.micro, color = Odeeby.colors.primary)
+            }
+        }
+        SectionLabel(spec.title, modifier = Modifier.weight(1f))
+        PrimaryButton(label = spec.addLabel, onClick = actions.onAdd, icon = OdeebyIcon.Plus, compact = true)
+    }
+}
+
+@Composable
+private fun CatalogFilterField(query: String, onQueryChange: (String) -> Unit) {
+    BasicTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        singleLine = true,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = Space.gutter)
+            .padding(bottom = Space.card)
+            .clip(RoundedCornerShape(Corners.pill))
+            .background(Odeeby.colors.surfaceRaised)
+            .padding(horizontal = Space.body, vertical = 11.dp),
+        textStyle = OdeebyType.body.copy(color = Odeeby.colors.text),
+        cursorBrush = SolidColor(Odeeby.colors.primary),
+        decorationBox = { inner ->
+            Box(contentAlignment = Alignment.CenterStart) {
+                if (query.isEmpty()) {
+                    Text("Filter", style = OdeebyType.body, color = Odeeby.colors.faint)
+                }
+                inner()
+            }
+        },
+    )
 }
 
 @Composable
@@ -217,14 +326,28 @@ private fun CatalogRow(
     onClick: () -> Unit,
     onEdit: (() -> Unit)? = null,
 ) {
-    Card(modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)) {
-        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall)
-                if (subtitle.isNotEmpty()) Text(subtitle, style = MaterialTheme.typography.bodySmall)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Corners.card))
+            .background(Odeeby.colors.surface)
+            .border(1.dp, Odeeby.colors.outline, RoundedCornerShape(Corners.card))
+            .clickable(onClick = onClick)
+            .padding(horizontal = Space.body, vertical = Space.card),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = OdeebyType.cardTitle, color = Odeeby.colors.text)
+            if (subtitle.isNotEmpty()) {
+                Spacer(Modifier.height(2.dp))
+                Text(subtitle, style = OdeebyType.micro, color = Odeeby.colors.faint)
             }
-            onEdit?.let { TextButton(onClick = it) { Text("Rename") } }
         }
+        onEdit?.let {
+            GhostButton(label = "Rename", onClick = it, compact = true, tone = Tone.Neutral)
+        }
+        Spacer(Modifier.width(Space.snug))
+        OdeebyIconView(OdeebyIcon.Chevron, Odeeby.colors.faint, size = 16.dp, strokeWidth = 2.dp)
     }
 }
 

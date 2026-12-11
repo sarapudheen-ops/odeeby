@@ -321,7 +321,7 @@ class ObdServiceTest {
         service(fake) { obd, _ ->
             val status = obd.status()
             assertNotNull(status)
-            assertTrue(status!!.layoutKnown)
+            requireNotNull(status)
             val incomplete = status.monitors.filter { it.supported && !it.complete }.map { it.name }
             assertTrue("only one monitor may be incomplete, got $incomplete", incomplete.size <= 1)
             assertTrue("the raw bytes must be kept", status.raw.size == 4)

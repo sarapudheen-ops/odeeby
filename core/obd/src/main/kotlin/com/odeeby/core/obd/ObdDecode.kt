@@ -21,14 +21,15 @@ object ObdDecode {
      * selects the C/D table (0 = spark, 1 = compression) and bit 7 is
      * reserved, so neither is read here.
      *
-     * [layoutKnown] is kept for API compatibility: a payload that reached
-     * this point is always treated as a known layout.
+     * There is no "unknown layout" outcome. An earlier revision bailed out
+     * when byte A's DTC count and byte B's support bits looked contradictory;
+     * those are unrelated fields, so the test produced false failures and was
+     * removed. A payload that reaches here is always decoded with this layout.
      */
     data class Readiness(
         val milOn: Boolean,
         val dtcCount: Int,
         val monitors: List<Monitor>,
-        val layoutKnown: Boolean,
         val raw: ByteArray,
     )
 
@@ -58,7 +59,6 @@ object ObdDecode {
             milOn = a and 0x80 != 0,
             dtcCount = a and 0x7F,
             monitors = monitors,
-            layoutKnown = true,
             raw = payload.copyOfRange(0, 4),
         )
     }

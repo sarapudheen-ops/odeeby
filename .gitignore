@@ -38,3 +38,5 @@ exports/
 
 # Scratch
 /Unselected files/
+# Throwaway local design harness (mockups + static checks); never shipped.
+/.mock/

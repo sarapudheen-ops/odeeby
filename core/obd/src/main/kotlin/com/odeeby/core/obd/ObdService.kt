@@ -40,7 +40,6 @@ class ObdService(
         val milOn: Boolean,
         val dtcCount: Int,
         val monitors: List<ReadinessMonitor>,
-        val layoutKnown: Boolean,
         val ecuId: String?,
         val raw: ByteArray,
     ) {
@@ -144,7 +143,6 @@ class ObdService(
             milOn = decoded.milOn,
             dtcCount = decoded.dtcCount,
             monitors = decoded.monitors.map { ReadinessMonitor(it.name, it.supported, it.complete) },
-            layoutKnown = decoded.layoutKnown,
             ecuId = chosen.ecuId,
             raw = decoded.raw,
         )

@@ -178,9 +178,16 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    /** Live values only, for the polling loop while the vehicle screen is open. */
-    fun pollLive() {
-        viewModelScope.launch { app.diagnostics.readLiveValues() }
+    /**
+     * Live values only, for the polling loop while the vehicle screen is open.
+     *
+     * Suspending on purpose: a slow adapter can take longer than the poll
+     * interval to answer nine PIDs, and a fire-and-forget call would queue a
+     * second read on top of the first until the bus falls behind. The caller
+     * waits for the read, then waits out the rest of its interval.
+     */
+    suspend fun pollLive() {
+        app.diagnostics.readLiveValues()
     }
 
     fun runSelfTest() {

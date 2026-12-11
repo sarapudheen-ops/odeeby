@@ -95,9 +95,13 @@ jobs:
           import pathlib
           import re
 
+          # `e:`/`w:` are the Kotlin compiler's own prefixes and carry the file,
+          # line and symbol; without them a compile failure publishes a stack
+          # trace and hides the reason.
           interesting = re.compile(
-              r"error|fail|fatal|denied|refused|timeout|timed out|panic|abort|"
-              r"INSTALL_|exited|not found|cannot|unable|KVM|crash",
+              r"^e: |^w: |error|fail|fatal|denied|refused|timeout|timed out|panic|abort|"
+              r"INSTALL_|exited|not found|cannot|unable|KVM|crash|"
+              r"^[A-Za-z0-9_.]+ > .*FAILED$|junit.framework|AssertionError|ComposeTimeout",
               re.IGNORECASE,
           )
 
@@ -114,6 +118,35 @@ jobs:
           publish("gradle", "/tmp/gradle.log", "Gradle never ran: the emulator step failed first.")
           publish("emu-${{ matrix.api }}", "/tmp/emulator-state.txt", "no adb or emulator state")
           PY
+          # Annotations, the step summary and the report artifact can all be
+          # unreachable from outside GitHub, and the one thing a reader needs
+          # from a red run is which assertion failed and why. So the failing
+          # tests are named here, as errors, straight from the JUnit XML.
+          # Gradle prints one "<class> > <test> FAILED" line per failing test and
+          # the JUnit XML carries the reason. Either can be the only trace a
+          # crash leaves, so both are published, as errors, on the check run.
+
+      # Separate step on purpose: the emulator-state reader above keeps only the
+      # last eight interesting lines of the Gradle log, and a run with many
+      # failing tests pushes the per-test verdicts out of that window.
+      - name: Name the failing tests
+        if: always()
+        run: |
+          # exit_code 0 for a passing emulator run, 1 for a red one. The script
+          # needs it so a green run is reported as "all N tests passed" instead
+          # of the old, always-printed "failed before any test reported".
+          status=1
+          if [ "${{ steps.emulator.outcome }}" = "success" ]; then status=0; fi
+          python3 tools/ci_failing_tests.py /tmp/gradle.log "$status" \
+            > /tmp/failing-tests.txt 2>&1 || true
+          # A green run says so as a notice; only real failures are errors.
+          grep -q 'passed$' /tmp/failing-tests.txt \
+            && sed 's/%/%25/g; s/\r/%0D/g' /tmp/failing-tests.txt \
+               | awk 'NF { print "::notice title=instrumented-tests::" substr($0, 1, 900) }'
+          grep -q 'passed$' /tmp/failing-tests.txt \
+            || sed 's/%/%25/g; s/\r/%0D/g' /tmp/failing-tests.txt \
+               | awk 'NF { print "::error title=failing-test::" substr($0, 1, 900) }'
+          exit 0
 
       - name: Upload instrumented test reports
         if: always()

@@ -32,8 +32,6 @@ class DiagnosticsRepository(
         val monitors: List<MonitorState> = emptyList(),
         val incompleteMonitors: List<String> =
             monitors.filter { it.supported && !it.complete }.map { it.name },
-        /** False when the ECU's readiness bytes contradict themselves. */
-        val readinessLayoutKnown: Boolean = true,
         /** The ECU live values are read from, 7E8 when it answers. */
         val liveEcuId: String? = null,
         /** Mode 02: the frame behind the stored code, when the car has one. */
@@ -114,7 +112,6 @@ class DiagnosticsRepository(
                 monitors = status?.monitors
                     ?.map { MonitorState(it.name, it.supported, it.complete) }
                     .orEmpty(),
-                readinessLayoutKnown = status?.layoutKnown ?: true,
                 liveEcuId = service.preferredEcu,
                 freezeFrame = freeze,
                 mode06 = mode06,
