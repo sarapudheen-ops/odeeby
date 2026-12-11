@@ -37,6 +37,60 @@ fun DtcBrowser(viewModel: BrowserViewModel) {
     var editingTranslation by remember { mutableStateOf<DtcTranslation?>(null) }
     var deletingTranslation by remember { mutableStateOf<DtcTranslation?>(null) }
 
+    DtcFilters(state = state, viewModel = viewModel, onAdd = { addingDescription = true })
+    DtcList(
+        state = state,
+        viewModel = viewModel,
+        actions = DtcRowActions(
+            onEdit = { editing = it },
+            onTranslate = { addingTranslation = it },
+            onDelete = { deleting = it },
+            onEditTranslation = { editingTranslation = it },
+            onDeleteTranslation = { deletingTranslation = it },
+        ),
+    )
+    DtcDialogs(
+        state = state,
+        viewModel = viewModel,
+        editing = editing,
+        deleting = deleting,
+        addingDescription = addingDescription,
+        addingTranslation = addingTranslation,
+        editingTranslation = editingTranslation,
+        deletingTranslation = deletingTranslation,
+        close = DtcClosers(
+            onCloseEdit = { editing = null },
+            onCloseDelete = { deleting = null },
+            onCloseAdd = { addingDescription = false },
+            onCloseTranslate = { addingTranslation = null },
+            onCloseEditTranslation = { editingTranslation = null },
+            onCloseDeleteTranslation = { deletingTranslation = null },
+        ),
+    )
+}
+
+/** What a row in the description or translation list can ask for. */
+private data class DtcRowActions(
+    val onEdit: (DtcRecord) -> Unit,
+    val onTranslate: (DtcRecord) -> Unit,
+    val onDelete: (DtcRecord) -> Unit,
+    val onEditTranslation: (DtcTranslation) -> Unit,
+    val onDeleteTranslation: (DtcTranslation) -> Unit,
+)
+
+/** Closes whichever dialog is open. */
+private data class DtcClosers(
+    val onCloseEdit: () -> Unit,
+    val onCloseDelete: () -> Unit,
+    val onCloseAdd: () -> Unit,
+    val onCloseTranslate: () -> Unit,
+    val onCloseEditTranslation: () -> Unit,
+    val onCloseDeleteTranslation: () -> Unit,
+)
+
+/** The source and language filters plus the "add" action. */
+@Composable
+private fun DtcFilters(state: DtcUiState, viewModel: BrowserViewModel, onAdd: () -> Unit) {
     Column(modifier = Modifier.fillMaxWidth()) {
         FilterChipRow(
             label = "Source",
@@ -53,9 +107,16 @@ fun DtcBrowser(viewModel: BrowserViewModel) {
             onSelect = viewModel::filterDtcLanguage,
         )
         Row {
-            TextButton(onClick = { addingDescription = true }) { Text("Add description") }
+            TextButton(onClick = onAdd) { Text("Add description") }
         }
-        BrowserFrame(
+    }
+}
+
+/** The description and translation rows, each with its own actions. */
+@Composable
+private fun DtcList(state: DtcUiState, viewModel: BrowserViewModel, actions: DtcRowActions) {
+    BrowserFrame(
+        header = BrowserHeader(
             title = "Descriptions (${state.results.total})",
             onBack = null,
             query = state.query,
@@ -63,45 +124,72 @@ fun DtcBrowser(viewModel: BrowserViewModel) {
             queryLabel = "Code or wording",
             loading = state.loading,
             problem = state.problem,
-            page = state.results,
-            onLoadMore = viewModel::loadMoreDtc,
-            emptyText = "No description matches. Type a code to narrow the list, or add one.",
-        ) {
-            items(state.results.items, key = { it.key }) { record ->
-                ReferenceCard(
-                    title = "${record.code} · ${record.source}",
-                    subtitle = record.description,
-                    monospace = record.key,
-                ) {
-                    TextButton(onClick = { editing = record }) { Text("Edit") }
-                    TextButton(onClick = { addingTranslation = record }) { Text("Translate") }
-                    TextButton(onClick = { deleting = record }) { Text("Delete") }
-                }
+        ),
+        page = state.results,
+        onLoadMore = viewModel::loadMoreDtc,
+        emptyText = "No description matches. Type a code to narrow the list, or add one.",
+    ) {
+        items(state.results.items, key = { it.key }) { record ->
+            ReferenceCard(
+                title = "${record.code} · ${record.source}",
+                subtitle = record.description,
+                monospace = record.key,
+            ) {
+                TextButton(onClick = { actions.onEdit(record) }) { Text("Edit") }
+                TextButton(onClick = { actions.onTranslate(record) }) { Text("Translate") }
+                TextButton(onClick = { actions.onDelete(record) }) { Text("Delete") }
             }
-            item { Text("Translations (${state.translations.total})", style = MaterialTheme.typography.titleSmall) }
-            items(state.translations.items, key = { it.key }) { translation ->
-                ReferenceCard(
-                    title = "${translation.code} · ${translation.lang} · ${translation.source}",
-                    subtitle = translation.description,
-                    monospace = translation.key,
-                ) {
-                    TextButton(onClick = { editingTranslation = translation }) { Text("Edit") }
-                    TextButton(onClick = { deletingTranslation = translation }) { Text("Delete") }
+        }
+        item { Text("Translations (${state.translations.total})", style = MaterialTheme.typography.titleSmall) }
+        items(state.translations.items, key = { it.key }) { translation ->
+            ReferenceCard(
+                title = "${translation.code} · ${translation.lang} · ${translation.source}",
+                subtitle = translation.description,
+                monospace = translation.key,
+            ) {
+                TextButton(onClick = { actions.onEditTranslation(translation) }) { Text("Edit") }
+                TextButton(onClick = { actions.onDeleteTranslation(translation) }) { Text("Delete") }
+            }
+        }
+        if (state.translations.hasMore) {
+            item {
+                TextButton(onClick = viewModel::loadMoreTranslations) {
+                    Text("Load more translations (${state.translations.items.size} of " +
+                        "${state.translations.total})")
                 }
             }
         }
     }
+}
 
-    addingDescription?.takeIf { it }?.let {
+/**
+ * Every dialog the DTC browser can open.
+ *
+ * Kept in one composable so the screen itself stays a short declaration of what
+ * it shows; a delete always goes through [ConfirmDelete], which names the row.
+ */
+@Composable
+private fun DtcDialogs(
+    state: DtcUiState,
+    viewModel: BrowserViewModel,
+    editing: DtcRecord?,
+    deleting: DtcRecord?,
+    addingDescription: Boolean,
+    addingTranslation: DtcRecord?,
+    editingTranslation: DtcTranslation?,
+    deletingTranslation: DtcTranslation?,
+    close: DtcClosers,
+) {
+    if (addingDescription) {
         DtcEditorDialog(
             title = "Add a description",
             source = state.source ?: state.sources.firstOrNull()?.id.orEmpty(),
             code = state.query.trim(),
             description = "",
-            onDismiss = { addingDescription = false },
+            onDismiss = close.onCloseAdd,
             onSave = { source, code, description ->
                 viewModel.addDescription(source, code, description)
-                addingDescription = false
+                close.onCloseAdd()
             },
         )
     }
@@ -111,10 +199,10 @@ fun DtcBrowser(viewModel: BrowserViewModel) {
             source = record.source,
             code = record.code,
             description = record.description,
-            onDismiss = { editing = null },
+            onDismiss = close.onCloseEdit,
             onSave = { _, code, description ->
                 viewModel.updateDescription(record, code, description)
-                editing = null
+                close.onCloseEdit()
             },
         )
     }
@@ -125,10 +213,10 @@ fun DtcBrowser(viewModel: BrowserViewModel) {
             code = record.code,
             language = state.language ?: "ru",
             description = "",
-            onDismiss = { addingTranslation = null },
+            onDismiss = close.onCloseTranslate,
             onSave = { source, language, code, description ->
                 viewModel.addTranslation(source, language, code, description)
-                addingTranslation = null
+                close.onCloseTranslate()
             },
         )
     }
@@ -139,32 +227,29 @@ fun DtcBrowser(viewModel: BrowserViewModel) {
             code = translation.code,
             language = translation.lang,
             description = translation.description,
-            onDismiss = { editingTranslation = null },
+            onDismiss = close.onCloseEditTranslation,
             onSave = { _, language, code, description ->
                 viewModel.updateTranslation(translation, language, code, description)
-                editingTranslation = null
+                close.onCloseEditTranslation()
             },
         )
     }
-    // A delete always goes through one confirmation, whichever row asked for it.
     ConfirmDelete(
         target = deleting?.let { "description ${it.code} from ${it.source}" },
         detail = deleting?.description.orEmpty(),
-        onDismiss = { deleting = null },
+        onDismiss = close.onCloseDelete,
         onConfirm = {
-            val record = deleting
-            if (record != null) viewModel.deleteDescription(record)
-            deleting = null
+            deleting?.let(viewModel::deleteDescription)
+            close.onCloseDelete()
         },
     )
     ConfirmDelete(
         target = deletingTranslation?.let { "translation ${it.code} (${it.lang}) from ${it.source}" },
         detail = deletingTranslation?.description.orEmpty(),
-        onDismiss = { deletingTranslation = null },
+        onDismiss = close.onCloseDeleteTranslation,
         onConfirm = {
-            val record = deletingTranslation
-            if (record != null) viewModel.deleteTranslation(record)
-            deletingTranslation = null
+            deletingTranslation?.let(viewModel::deleteTranslation)
+            close.onCloseDeleteTranslation()
         },
     )
 }

@@ -30,13 +30,15 @@ fun VagBrowser(viewModel: BrowserViewModel) {
     }
     Column {
         BrowserFrame(
-            title = "Micro containers (${state.containers.total})",
-            onBack = null,
-            query = state.query,
-            onQueryChange = viewModel::searchVag,
-            queryLabel = "Container id or English text",
-            loading = state.loading,
-            problem = state.problem,
+            header = BrowserHeader(
+                title = "Micro containers (${state.containers.total})",
+                onBack = null,
+                query = state.query,
+                onQueryChange = viewModel::searchVag,
+                queryLabel = "Container id or English text",
+                loading = state.loading,
+                problem = state.problem,
+            ),
             page = state.containers,
             onLoadMore = viewModel::openVag,
             emptyText = "No container matches that search.",
@@ -72,13 +74,15 @@ private fun ModelCodeCard(code: VagModelCode) {
 private fun VagContainerDetail(state: VagUiState, viewModel: BrowserViewModel) {
     val container = state.openContainer ?: return
     BrowserFrame(
-        title = "${container.title} · ${state.items.total} items",
-        onBack = viewModel::closeVagContainer,
-        query = state.itemQuery,
-        onQueryChange = viewModel::searchItems,
-        queryLabel = "English, Russian, German, short text or code",
-        loading = state.loading,
-        problem = state.problem,
+        header = BrowserHeader(
+            title = "${container.title} · ${state.items.total} items",
+            onBack = viewModel::closeVagContainer,
+            query = state.itemQuery,
+            onQueryChange = viewModel::searchItems,
+            queryLabel = "English, Russian, German, short text or code",
+            loading = state.loading,
+            problem = state.problem,
+        ),
         page = state.items,
         onLoadMore = viewModel::loadMoreItems,
         emptyText = "This container has no items with that text.",

@@ -31,13 +31,7 @@ import androidx.compose.ui.unit.dp
  */
 @Composable
 fun BrowserFrame(
-    title: String,
-    onBack: (() -> Unit)?,
-    query: String,
-    onQueryChange: (String) -> Unit,
-    queryLabel: String,
-    loading: Boolean,
-    problem: String?,
+    header: BrowserHeader,
     page: PagedList<*>,
     onLoadMore: (() -> Unit)?,
     emptyText: String,
@@ -45,18 +39,20 @@ fun BrowserFrame(
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            onBack?.let { TextButton(onClick = it) { Text("Back") } }
-            Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-            if (loading) CircularProgressIndicator(modifier = Modifier.padding(4.dp), strokeWidth = 2.dp)
+            header.onBack?.let { TextButton(onClick = it) { Text("Back") } }
+            Text(header.title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            if (header.loading) {
+                CircularProgressIndicator(modifier = Modifier.padding(4.dp), strokeWidth = 2.dp)
+            }
         }
         OutlinedTextField(
-            value = query,
-            onValueChange = onQueryChange,
-            label = { Text(queryLabel) },
+            value = header.query,
+            onValueChange = header.onQueryChange,
+            label = { Text(header.queryLabel) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
-        problem?.let {
+        header.problem?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
         LazyColumn(
@@ -64,7 +60,7 @@ fun BrowserFrame(
             contentPadding = PaddingValues(vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (page.items.isEmpty() && !loading) {
+            if (page.items.isEmpty() && !header.loading) {
                 item { Text(emptyText, style = MaterialTheme.typography.bodySmall) }
             }
             content()
@@ -78,6 +74,22 @@ fun BrowserFrame(
         }
     }
 }
+
+/**
+ * The title bar, search box and problem line of a browser.
+ *
+ * Grouped into one object so [BrowserFrame] stays within the parameter limit
+ * that the project's detekt configuration enforces.
+ */
+data class BrowserHeader(
+    val title: String,
+    val onBack: (() -> Unit)?,
+    val query: String,
+    val onQueryChange: (String) -> Unit,
+    val queryLabel: String,
+    val loading: Boolean,
+    val problem: String?,
+)
 
 /** A card with a title, a monospace detail line and an optional action row. */
 @Composable

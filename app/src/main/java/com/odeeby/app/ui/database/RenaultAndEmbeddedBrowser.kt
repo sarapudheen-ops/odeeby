@@ -24,13 +24,15 @@ fun RenaultBrowser(viewModel: BrowserViewModel) {
         return
     }
     BrowserFrame(
-        title = "Renault ECUs (${state.ecus.total})",
-        onBack = null,
-        query = state.query,
-        onQueryChange = viewModel::searchRenault,
-        queryLabel = "File name, header or identification text",
-        loading = state.loading,
-        problem = state.problem,
+        header = BrowserHeader(
+            title = "Renault ECUs (${state.ecus.total})",
+            onBack = null,
+            query = state.query,
+            onQueryChange = viewModel::searchRenault,
+            queryLabel = "File name, header or identification text",
+            loading = state.loading,
+            problem = state.problem,
+        ),
         page = state.ecus,
         onLoadMore = viewModel::loadMoreRenault,
         emptyText = "No ECU matches that search.",
@@ -50,13 +52,15 @@ fun RenaultBrowser(viewModel: BrowserViewModel) {
 @Composable
 private fun RenaultDetail(ecu: RenaultEcu, state: RenaultUiState, viewModel: BrowserViewModel) {
     BrowserFrame(
-        title = ecu.title,
-        onBack = viewModel::closeRenaultEcu,
-        query = "",
-        onQueryChange = {},
-        queryLabel = "Search is on the ECU list",
-        loading = state.loading,
-        problem = state.problem,
+        header = BrowserHeader(
+            title = ecu.title,
+            onBack = viewModel::closeRenaultEcu,
+            query = "",
+            onQueryChange = {},
+            queryLabel = "Search is on the ECU list",
+            loading = state.loading,
+            problem = state.problem,
+        ),
         page = PagedList(items = state.idents, total = state.idents.size),
         onLoadMore = null,
         emptyText = "This ECU has no parsed identification entries.",
@@ -91,13 +95,15 @@ fun EmbeddedBrowser(viewModel: BrowserViewModel) {
         return
     }
     BrowserFrame(
-        title = "Embedded databases (${state.databases.size})",
-        onBack = null,
-        query = state.query,
-        onQueryChange = viewModel::searchEmbedded,
-        queryLabel = "Database name or kind",
-        loading = state.loading,
-        problem = state.problem,
+        header = BrowserHeader(
+            title = "Embedded databases (${state.databases.size})",
+            onBack = null,
+            query = state.query,
+            onQueryChange = viewModel::searchEmbedded,
+            queryLabel = "Database name or kind",
+            loading = state.loading,
+            problem = state.problem,
+        ),
         page = PagedList(items = state.databases, total = state.databases.size),
         onLoadMore = null,
         emptyText = "No embedded database matches that search.",
@@ -118,13 +124,15 @@ private fun EmbeddedEntries(database: EmbeddedDatabase, state: EmbeddedUiState, 
     val entry = state.openEntry
     if (entry != null) {
         BrowserFrame(
-            title = entry.displayName,
-            onBack = viewModel::closeEmbeddedEntry,
-            query = "",
-            onQueryChange = {},
-            queryLabel = "Search is on the entry list",
-            loading = state.loading,
-            problem = state.problem,
+            header = BrowserHeader(
+                title = entry.displayName,
+                onBack = viewModel::closeEmbeddedEntry,
+                query = "",
+                onQueryChange = {},
+                queryLabel = "Search is on the entry list",
+                loading = state.loading,
+                problem = state.problem,
+            ),
             page = PagedList(items = listOf(entry), total = 1),
             onLoadMore = null,
             emptyText = "",
@@ -143,13 +151,15 @@ private fun EmbeddedEntries(database: EmbeddedDatabase, state: EmbeddedUiState, 
         return
     }
     BrowserFrame(
-        title = "${database.name} · ${state.entries.total} entries",
-        onBack = viewModel::closeEmbeddedDatabase,
-        query = state.entryQuery,
-        onQueryChange = { viewModel.searchEntries(it, state.uid) },
-        queryLabel = "Name, description or UID",
-        loading = state.loading,
-        problem = state.problem,
+        header = BrowserHeader(
+            title = "${database.name} · ${state.entries.total} entries",
+            onBack = viewModel::closeEmbeddedDatabase,
+            query = state.entryQuery,
+            onQueryChange = { viewModel.searchEntries(it, state.uid) },
+            queryLabel = "Name, description or UID",
+            loading = state.loading,
+            problem = state.problem,
+        ),
         page = state.entries,
         onLoadMore = viewModel::loadMoreEntries,
         emptyText = "This database has no entry with that text.",
