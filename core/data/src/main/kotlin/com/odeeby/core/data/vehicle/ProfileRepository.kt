@@ -221,6 +221,17 @@ class ProfileRepository internal constructor(private val database: () -> SQLiteD
     /** Deletes a custom profile, its aliases, its catalog links and its PIDs. */
     fun delete(shard: Int, docKey: String) {
         requireCustomProfile(shard)
+        deleteOrphaned(shard, docKey)
+    }
+
+    /**
+     * Removes a profile that has just lost its last model link.
+     *
+     * Bundled profiles are normally read-only, but deleting their only model is
+     * an explicit brand/model deletion and must not leave an unreachable profile
+     * behind, so this cleanup is allowed for any shard.
+     */
+    internal fun deleteOrphaned(shard: Int, docKey: String) {
         database().beginTransaction()
         try {
             deleteProfileRecord(shard, docKey)

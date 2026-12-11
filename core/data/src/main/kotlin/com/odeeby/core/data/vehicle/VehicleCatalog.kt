@@ -268,7 +268,7 @@ class VehicleCatalog(context: Context) : Closeable {
                     "(SELECT alias FROM profile_aliases WHERE shard = ? AND doc_key = ?)",
                 arrayOf(owner.shard.toString(), owner.docKey),
             ) > 0
-            if (!linked) profiles.delete(owner.shard, owner.docKey)
+            if (!linked) profiles.deleteOrphaned(owner.shard, owner.docKey)
         }
     }
 

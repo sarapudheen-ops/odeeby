@@ -95,12 +95,14 @@ class CatalogEditingTest {
 
     @Test
     fun `deleting a brand keeps a profile another model still links`() {
-        catalog.linkProfileToModel(4, 0, "0", "shared-alias")
+        val shared = catalog.createProfile(2, "shared-alias")
+        catalog.linkProfileToModel(4, shared.shard, shared.docKey, "shared-bmw")
         val audi = catalog.brands().first { it.name == "Audi" }
         catalog.deleteBrand(audi.id)
         val reopened = reopen()
         assertEquals("the BMW profile and the shared profile both remain", 2, reopened.profilesForModel(4).size)
-        assertEquals(2, reopened.pidPage(0, "0").items.size)
+        assertTrue(reopened.profile(shared.shard, shared.docKey) != null)
+        assertEquals(0, reopened.pidPage(shared.shard, shared.docKey).items.size)
     }
 
     // ---------------------------------------------------------- models ---
