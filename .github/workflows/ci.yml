@@ -18,6 +18,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  launch:
+    name: App launch
+    permissions:
+      contents: read
+    uses: ./.github/workflows/instrumented.yml
+    with:
+      launcher_only: true
+
   build:
     name: Build, lint and unit test
     runs-on: ubuntu-latest
@@ -25,6 +33,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Test CI report validation
+        run: python3 -m unittest discover -s tools
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -49,12 +60,13 @@ jobs:
         run: chmod +x gradlew
 
       - name: Assemble debug APK
+        id: assemble
         run: |
           set -o pipefail
           ./gradlew assembleDebug --stacktrace 2>&1 | tee assemble.log
 
       - name: Report build failure
-        if: failure()
+        if: failure() && steps.assemble.outcome == 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -68,17 +80,15 @@ jobs:
           echo "===== ASSEMBLE LOG TAIL ====="
           tail -n 200 assemble.log || true
 
-      # The instrumented test sourceset is only compiled by the emulator job,
-      # which is gated behind a label, a dispatch or the weekly schedule. That
-      # let a test-only compile error reach a gated run once; this step is
-      # cheap and makes the code that guards the UI part of every push.
+      # Compile all instrumented tests here, independently of the launch smoke test.
       - name: Compile instrumented tests
+        id: androidtest
         run: |-
           set -o pipefail
           ./gradlew assembleDebugAndroidTest --stacktrace 2>&1 | tee androidtest.log
 
       - name: Report instrumented-test compile failure
-        if: failure()
+        if: failure() && steps.androidtest.outcome == 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -92,12 +102,13 @@ jobs:
           tail -n 120 androidtest.log || true
 
       - name: Android lint
+        id: lint
         run: |
           set -o pipefail
           ./gradlew lintDebug --stacktrace 2>&1 | tee lint.log
 
       - name: Report lint failure
-        if: failure()
+        if: failure() && steps.lint.outcome == 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -110,12 +121,13 @@ jobs:
           gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" -F body=@comment.md || true
 
       - name: detekt
+        id: detekt
         run: |
           set -o pipefail
           ./gradlew detekt --stacktrace 2>&1 | tee detekt.log
 
       - name: Report detekt failure
-        if: failure()
+        if: failure() && steps.detekt.outcome == 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -128,12 +140,13 @@ jobs:
           gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" -F body=@comment.md || true
 
       - name: ktlint
+        id: ktlint
         run: |
           set -o pipefail
           ./gradlew ktlintCheck --stacktrace 2>&1 | tee ktlint.log
 
       - name: Report ktlint failure
-        if: failure()
+        if: failure() && steps.ktlint.outcome == 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -146,6 +159,7 @@ jobs:
           gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" -F body=@comment.md || true
 
       - name: Unit tests
+        id: tests
         run: |
           set -o pipefail
           ./gradlew testDebugUnitTest test --stacktrace 2>&1 | tee test.log
@@ -157,7 +171,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Report test failure
-        if: failure()
+        if: failure() && steps.tests.outcome == 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

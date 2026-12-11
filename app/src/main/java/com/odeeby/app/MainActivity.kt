@@ -40,8 +40,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.odeeby.app.adapter.BLUETOOTH_PERMISSIONS
 import com.odeeby.app.ui.adapter.AdapterActions
 import com.odeeby.app.ui.adapter.AdapterList
 import com.odeeby.app.ui.adapter.AdapterScreen
@@ -71,7 +74,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             OdeebyTheme {
                 Surface(modifier = Modifier.fillMaxSize(), color = Odeeby.colors.background) {
-                    OdeebyApp()
+                    OdeebyRoot(viewModel = viewModel())
                 }
             }
         }
@@ -87,20 +90,21 @@ class MainActivity : ComponentActivity() {
  * slightly stale screen.
  */
 @Composable
-private fun OdeebyApp(viewModel: AdapterViewModel = viewModel()) {
+private fun OdeebyRoot(viewModel: AdapterViewModel) {
     var tab by rememberSaveable { mutableStateOf(AppTab.Adapter) }
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
-    // Android 12+ needs BLUETOOTH_SCAN/CONNECT; older versions need location
-    // to enumerate nearby devices. Ask once, then refresh the list.
+    // Check on first display and when returning from Bluetooth or permission settings.
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refresh() }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
         viewModel.refresh()
     }
     LaunchedEffect(Unit) {
-        val missing = BLUETOOTH_PERMISSIONS.filter {
+        val missing = LAUNCH_PERMISSIONS.filter {
             ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
         }
         if (missing.isNotEmpty()) permissionLauncher.launch(missing.toTypedArray())
@@ -274,13 +278,8 @@ private fun TabContent(
 
 private const val POLL_INTERVAL_MS = 2_000L
 
-private val BLUETOOTH_PERMISSIONS: List<String> = buildList {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        add(Manifest.permission.BLUETOOTH_SCAN)
-        add(Manifest.permission.BLUETOOTH_CONNECT)
-    } else {
-        add(Manifest.permission.ACCESS_FINE_LOCATION)
-    }
+internal val LAUNCH_PERMISSIONS: List<String> = buildList {
+    addAll(BLUETOOTH_PERMISSIONS)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         add(Manifest.permission.POST_NOTIFICATIONS)
     }

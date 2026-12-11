@@ -1,5 +1,6 @@
 package com.odeeby.app.adapter
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
@@ -16,6 +17,19 @@ import com.odeeby.core.transportbt.VgateNames
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+/** The launcher must request the same permissions that discovery checks. */
+internal val BLUETOOTH_PERMISSIONS: List<String> = buildList {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        add(Manifest.permission.BLUETOOTH_SCAN)
+        add(Manifest.permission.BLUETOOTH_CONNECT)
+    } else {
+        add(Manifest.permission.ACCESS_FINE_LOCATION)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+    }
+}
 
 /** A Bluetooth device the user can try to connect to. */
 data class AdapterCandidate(
@@ -56,30 +70,14 @@ class BluetoothDiscovery(private val context: Context) {
     private val adapter: BluetoothAdapter?
         get() = bluetoothManager?.adapter
 
-    val permissions: Array<String>
-        get() = buildList {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                add(android.Manifest.permission.BLUETOOTH_SCAN)
-                add(android.Manifest.permission.BLUETOOTH_CONNECT)
-            } else {
-                add(android.Manifest.permission.ACCESS_FINE_LOCATION)
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-                    add(android.Manifest.permission.ACCESS_COARSE_LOCATION)
-                }
-            }
-        }.toTypedArray()
-
-    fun hasPermissions(): Boolean = permissions.all {
+    fun hasPermissions(): Boolean = BLUETOOTH_PERMISSIONS.all {
         ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
     }
 
-    /** True when Bluetooth exists and is switched on. */
-    fun bluetoothReady(): Boolean = adapter?.isEnabled == true
-
     fun bluetoothUnavailableReason(): String? = when {
+        !hasPermissions() -> "Bluetooth permission is needed to list adapters."
         adapter == null -> "This phone reports no Bluetooth adapter."
         adapter?.isEnabled != true -> "Bluetooth is switched off. Turn it on to find the adapter."
-        !hasPermissions() -> "Bluetooth permission is needed to list adapters."
         else -> null
     }
 

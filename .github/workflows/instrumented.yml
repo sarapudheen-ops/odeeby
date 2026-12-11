@@ -4,15 +4,20 @@ name: Instrumented tests
 # render and that buttons call the right actions. They cannot prove Bluetooth
 # or vehicle behaviour: that needs the garage checklist in the README.
 on:
+  workflow_call:
+    inputs:
+      launcher_only:
+        type: boolean
+        default: false
   workflow_dispatch:
   schedule:
-    # Weekly, Monday 03:17 UTC, so drift is caught without slowing every push.
+    # Run the full screen suite weekly as well as on demand.
     - cron: "17 3 * * 1"
   pull_request:
     types: [labeled]
 
 concurrency:
-  group: instrumented-${{ github.ref }}
+  group: instrumented-${{ github.ref }}-${{ inputs.launcher_only && 'launch' || 'full' }}
   cancel-in-progress: true
 
 permissions:
@@ -20,13 +25,16 @@ permissions:
 
 jobs:
   emulator:
-    # Only on demand, on the schedule, or when a PR is labelled "run-ui-tests".
+    # CI runs the launcher on every revision. Standalone runs cover the full suite.
     if: >
+      inputs.launcher_only ||
       github.event_name == 'workflow_dispatch' ||
       github.event_name == 'schedule' ||
       (github.event_name == 'pull_request' && github.event.label.name == 'run-ui-tests')
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      LAUNCH_TEST: com.odeeby.app.MainActivityLaunchTest#launcher_shows_the_shell_and_switches_tabs
     strategy:
       fail-fast: false
       matrix:
@@ -55,7 +63,6 @@ jobs:
 
       - name: Run instrumented tests (API ${{ matrix.api }})
         id: emulator
-        continue-on-error: true
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
@@ -66,24 +73,13 @@ jobs:
           # One line on purpose: the action runs each line of `script` in its own
           # shell. The redirect keeps the Gradle output in a file so it can be
           # republished below even when the job log is unreadable from outside.
-          script: ./gradlew connectedDebugAndroidTest --stacktrace > /tmp/gradle.log 2>&1
+          script: >-
+            ./gradlew :app:connectedDebugAndroidTest --stacktrace
+            ${{ inputs.launcher_only && format('-Pandroid.testInstrumentationRunnerArguments.class={0}', env.LAUNCH_TEST) || '' }}
+            > /tmp/gradle.log 2>&1
 
-      # The job log and the report artifact can be unreachable from outside
-      # GitHub, so the outcome and the failing tests are also written to the
-      # run summary, which is always readable.
-      - name: Summarise the run
-        if: always()
-        run: |
-          outcome="${{ steps.emulator.outcome }}"
-          echo "### Instrumented tests, API ${{ matrix.api }}: $outcome" >> "$GITHUB_STEP_SUMMARY"
-          python3 tools/ci_report_tests.py --summary >> "$GITHUB_STEP_SUMMARY" 2>&1 || true
-          python3 tools/ci_report_tests.py >> "$GITHUB_STEP_SUMMARY" 2>&1 || true
-
-      # Annotations are readable without signing in, unlike the job log. When the
-      # emulator fails before Gradle writes a report there is nothing else to
-      # read, so the few lines that name the failure are republished there.
       - name: Publish the failure as annotations
-        if: always()
+        if: failure() && steps.emulator.outcome == 'failure'
         run: |
           {
             adb devices -l 2>&1 || true
@@ -118,35 +114,24 @@ jobs:
           publish("gradle", "/tmp/gradle.log", "Gradle never ran: the emulator step failed first.")
           publish("emu-${{ matrix.api }}", "/tmp/emulator-state.txt", "no adb or emulator state")
           PY
-          # Annotations, the step summary and the report artifact can all be
-          # unreachable from outside GitHub, and the one thing a reader needs
-          # from a red run is which assertion failed and why. So the failing
-          # tests are named here, as errors, straight from the JUnit XML.
-          # Gradle prints one "<class> > <test> FAILED" line per failing test and
-          # the JUnit XML carries the reason. Either can be the only trace a
-          # crash leaves, so both are published, as errors, on the check run.
 
-      # Separate step on purpose: the emulator-state reader above keeps only the
-      # last eight interesting lines of the Gradle log, and a run with many
-      # failing tests pushes the per-test verdicts out of that window.
-      - name: Name the failing tests
+      - name: Verify launcher execution and publish test results
         if: always()
         run: |
-          # exit_code 0 for a passing emulator run, 1 for a red one. The script
-          # needs it so a green run is reported as "all N tests passed" instead
-          # of the old, always-printed "failed before any test reported".
           status=1
           if [ "${{ steps.emulator.outcome }}" = "success" ]; then status=0; fi
-          python3 tools/ci_failing_tests.py /tmp/gradle.log "$status" \
-            > /tmp/failing-tests.txt 2>&1 || true
-          # A green run says so as a notice; only real failures are errors.
-          grep -q 'passed$' /tmp/failing-tests.txt \
-            && sed 's/%/%25/g; s/\r/%0D/g' /tmp/failing-tests.txt \
-               | awk 'NF { print "::notice title=instrumented-tests::" substr($0, 1, 900) }'
-          grep -q 'passed$' /tmp/failing-tests.txt \
-            || sed 's/%/%25/g; s/\r/%0D/g' /tmp/failing-tests.txt \
-               | awk 'NF { print "::error title=failing-test::" substr($0, 1, 900) }'
-          exit 0
+          if python3 tools/ci_failing_tests.py /tmp/gradle.log "$status" "$LAUNCH_TEST" > /tmp/verdict.txt 2>&1; then
+            level=notice
+          else
+            level=error
+          fi
+          {
+            echo "### Instrumented tests, API ${{ matrix.api }}"
+            cat /tmp/verdict.txt
+          } >> "$GITHUB_STEP_SUMMARY"
+          sed 's/%/%25/g; s/\r/%0D/g' /tmp/verdict.txt \
+            | awk -v level="$level" 'NF { print "::" level " title=instrumented-tests::" substr($0, 1, 900) }'
+          test "$level" = notice
 
       - name: Upload instrumented test reports
         if: always()
@@ -157,7 +142,3 @@ jobs:
             app/build/reports/androidTests/
             app/build/outputs/androidTest-results/
           if-no-files-found: warn
-
-      - name: Fail if the emulator run failed
-        if: steps.emulator.outcome != 'success'
-        run: exit 1

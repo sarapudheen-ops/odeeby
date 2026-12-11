@@ -8,15 +8,23 @@ Professional Android OBD-II diagnostic application for a multi-brand independent
 
 ## Build
 
-Everything is built, tested and released by GitHub Actions. There is no local Android SDK.
+- `ci.yml` — pushes to `main` and `arena/**` and PRs to `main` build the debug APK,
+  compile the instrumented tests, run lint, detekt, ktlint and the JVM tests, and run the
+  **app launch test** on API 26 and 35 emulators.
+- `instrumented.yml` — CI calls this workflow for the launch check. Running it manually,
+  on the weekly schedule or with the `run-ui-tests` PR label runs the full Compose suite.
+- `tools/ci_report_tests.py` reads Gradle JUnit XML. `tools/ci_failing_tests.py` also
+  checks the emulator outcome and requires the named launch test to have executed on
+  each API. Missing, malformed or skipped-only results fail the check.
 
-- `ci.yml` — assemble debug APK, lint, detekt, ktlint, unit tests
-- `instrumented.yml` — Compose UI tests on an Android emulator (API 26 and 35). Run it by
-  hand, weekly on a schedule, or by labelling a PR `run-ui-tests`. It needs the workflow to
-  exist on the default branch before GitHub can dispatch it.
-- Artifacts: debug APK and test/lint reports on every run
-- `tools/ci_report_tests.py` — the only script in the repo; it turns the Gradle XML
-  results into the CI summary.
+To run the launch check locally, use JDK 17 and an Android SDK with a **fresh emulator**
+(no saved permission grants). The test denies system prompts, then grants the debug
+app's runtime permissions and leaves them granted until the app is uninstalled.
+
+```sh
+./gradlew :app:connectedDebugAndroidTest \
+  -Pandroid.testInstrumentationRunnerArguments.class=com.odeeby.app.MainActivityLaunchTest
+```
 
 ## Modules
 
@@ -28,9 +36,7 @@ Everything is built, tested and released by GitHub Actions. There is no local An
 | `:core:transport-bt` | Bluetooth Classic SPP (preferred) and BLE transports |
 | `:core:data` | Room user data, DataStore settings, bundled editable vehicle catalog |
 
-Exceptions kept on purpose: `.editorconfig` (ktlint rules) and
-`config/detekt/detekt.yml` (detekt thresholds). `tools/ci_report_tests.py` is the only script
-in `tools/`; it turns the Gradle XML results into the CI summary.
+Formatting rules live in `.editorconfig` and detekt thresholds in `config/detekt/detekt.yml`.
 
 ## Safety
 
@@ -116,11 +122,9 @@ and persistence against a real SQLite database. The raw extraction artifacts und
 
 ## Verification status
 
-Proven by 231 unit tests across 19 classes against simulated ECUs, and 9 Compose UI tests on an
-emulator: the protocol codecs, the command queue, the safety gate, the adapter self-test, the
-read path, adapter response assembly and the terminal rules. Pull requests run assemble,
-a compile of the instrumented sources, Android lint, detekt, ktlint and the unit tests, then the
-emulator matrix.
+The JVM tests cover protocol codecs, the command queue, the safety gate, adapter self-test,
+read paths, adapter response assembly and terminal rules using simulated inputs. The CI
+summary reports how many tests actually executed and how many were skipped.
 
 The read path was corrected against real adapter output. A vLinker MC+ prints an ISO-TP PCI
 byte and padding on CAN (`7E8 04 41 0C 1A F8`) and splits long answers into first and
@@ -129,13 +133,14 @@ consecutive frames; the legacy protocols print a three-byte header and a check b
 byte instead of trusting it, and reads the bus family from `ATDPN` rather than guessing. The
 simulator emits the same shapes, so the unit tests exercise real framing.
 
-The Compose UI tests run on an emulator in CI: the instrumented workflow has run green on
-API 26 and API 35. A green run states how many tests passed, so "green" means the tests ran
-rather than that nothing reported; a red one names each failing test and its assertion in the
-check-run annotations, because the job log and the report artifact were not always readable
-from outside the runner. Still unproven: real Bluetooth adapters and real vehicles. Nothing
-here has been run against a car. The self-test report, with its raw captures of the standard
-reads, is the handoff artifact for that first garage run.
+`MainActivityLaunchTest` opens the installed debug app's launcher intent without supplying
+any screen content. It checks the five selectable tabs, offline navigation with Bluetooth
+permissions denied, returning to the app after granting permissions, launching again with
+permissions granted and retaining a selection across activity recreation. The other Compose
+tests exercise the Adapter and Vehicle screens in isolation.
+
+Still unproven: real Bluetooth adapters and real vehicles. The self-test report, with its
+raw captures of the standard reads, is the handoff artifact for that first garage run.
 
 ## Licence
 

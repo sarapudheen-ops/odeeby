@@ -66,19 +66,17 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
                 _ui.value = _ui.value.copy(busy = working)
             }
         }
-        refresh()
     }
 
     fun refresh() {
-        val ready = discovery.bluetoothReady() && discovery.hasPermissions()
-        _ui.value = _ui.value.copy(bluetoothReady = ready)
-        if (discovery.hasPermissions()) {
+        val unavailable = discovery.bluetoothUnavailableReason()
+        if (unavailable == null) {
             discovery.refreshBonded()
         }
         _ui.value = _ui.value.copy(
-            candidates = discovery.candidates.value,
-            problem = discovery.problem.value,
-            bluetoothReady = ready,
+            candidates = if (unavailable == null) discovery.candidates.value else emptyList(),
+            problem = unavailable ?: discovery.problem.value,
+            bluetoothReady = unavailable == null,
         )
     }
 

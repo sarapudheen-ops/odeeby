@@ -13,6 +13,8 @@ import com.odeeby.app.ui.adapter.AdapterScreen
 import com.odeeby.app.ui.theme.OdeebyTheme
 import com.odeeby.core.obd.AdapterState
 import com.odeeby.core.obd.LinkState
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -60,7 +62,7 @@ class AdapterScreenTest {
         compose.onNodeWithText("No adapter connected").assertIsDisplayed()
         scrollTo("Refresh list")
         compose.onNodeWithText("Refresh list").performClick()
-        assert(refreshed) { "Refresh list must call the refresh action" }
+        assertTrue("Refresh list must call the refresh action", refreshed)
     }
 
     @Test
@@ -118,6 +120,6 @@ class AdapterScreenTest {
         compose.onNodeWithText("vLinker MC-Android").assertIsDisplayed()
         scrollTo("Connect")
         compose.onNodeWithText("Connect").performClick()
-        assert(connectedTo == "00:1D:A5:68:98:8B") { "Connect must pass the chosen address" }
+        assertEquals("Connect must pass the chosen address", "00:1D:A5:68:98:8B", connectedTo)
     }
 }
