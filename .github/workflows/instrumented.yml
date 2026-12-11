@@ -125,6 +125,13 @@ jobs:
           # Gradle prints one "<class> > <test> FAILED" line per failing test and
           # the JUnit XML carries the reason. Either can be the only trace a
           # crash leaves, so both are published, as errors, on the check run.
+
+      # Separate step on purpose: the emulator-state reader above keeps only the
+      # last eight interesting lines of the Gradle log, and a run with many
+      # failing tests pushes the per-test verdicts out of that window.
+      - name: Name the failing tests
+        if: always()
+        run: |
           python3 tools/ci_failing_tests.py /tmp/gradle.log \
             | sed 's/%/%25/g; s/\r/%0D/g' \
             | awk 'NF { print "::error title=failing-test::" substr($0, 1, 900) }' \
