@@ -1,9 +1,13 @@
 package com.odeeby.app
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
 import com.odeeby.app.ui.database.DatabaseHeader
 import com.odeeby.app.ui.database.DatabaseTab
 import com.odeeby.app.ui.database.DatabaseUiState
@@ -58,16 +62,20 @@ class DatabaseScreenTest {
         var backed = false
         compose.setContent {
             OdeebyTheme {
-                DatabaseHeader(
-                    state = DatabaseUiState(stats = stats),
-                    onBack = { backed = true },
-                    onOpenTab = { opened = it },
-                )
+                // The bare header would put Back at y=0 under the status bar in
+                // the Compose test activity, where a physical click never lands.
+                Column(modifier = Modifier.padding(24.dp)) {
+                    DatabaseHeader(
+                        state = DatabaseUiState(stats = stats),
+                        onBack = { backed = true },
+                        onOpenTab = { opened = it },
+                    )
+                }
             }
         }
         compose.onNodeWithText("VAG").performClick()
         compose.runOnIdle { assertEquals(DatabaseTab.VAG, opened) }
-        compose.onNodeWithText("Back").performClick()
+        compose.onNodeWithText("Back").assertIsDisplayed().performClick()
         compose.runOnIdle { assertTrue(backed) }
     }
 
