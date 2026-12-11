@@ -150,12 +150,13 @@ class ObdServiceTest {
             assertEquals(listOf("12345678"), info.calibrationVerificationNumbers)
             assertEquals("ECM", info.ecuName)
             // The advertised bitmap is what decides which identity items are
-            // asked for. The simulator advertises 55 55 55 55, i.e. the even
-            // information types 0x02..0x1E. Before the PID 00 fix the bitmap
-            // lost a byte to a count-byte strip that does not exist for PID
-            // 00, so this fell back to the assumed list and silently reported
-            // types the car never advertised.
-            assertEquals((2..0x1E step 2).toSet(), info.supportedInfoTypes)
+            // asked for. The simulator advertises 55 55 55 55: an alternating
+            // pattern, so bit 0 is clear and the even information types
+            // 0x02..0x20 are set. Before the PID 00 fix the bitmap lost a byte
+            // to a count-byte strip that does not exist for PID 00, so the
+            // four-byte check always failed and this fell back to the assumed
+            // list, reporting types the car never advertised.
+            assertEquals((2..0x20 step 2).toSet(), info.supportedInfoTypes)
         }
     }
 
