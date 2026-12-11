@@ -52,12 +52,14 @@ fun DtcBrowser(viewModel: BrowserViewModel) {
     DtcDialogs(
         state = state,
         viewModel = viewModel,
-        editing = editing,
-        deleting = deleting,
-        addingDescription = addingDescription,
-        addingTranslation = addingTranslation,
-        editingTranslation = editingTranslation,
-        deletingTranslation = deletingTranslation,
+        targets = DtcDialogTargets(
+            editing = editing,
+            deleting = deleting,
+            addingDescription = addingDescription,
+            addingTranslation = addingTranslation,
+            editingTranslation = editingTranslation,
+            deletingTranslation = deletingTranslation,
+        ),
         close = DtcClosers(
             onCloseEdit = { editing = null },
             onCloseDelete = { deleting = null },
@@ -76,6 +78,16 @@ private data class DtcRowActions(
     val onDelete: (DtcRecord) -> Unit,
     val onEditTranslation: (DtcTranslation) -> Unit,
     val onDeleteTranslation: (DtcTranslation) -> Unit,
+)
+
+/** Which row, if any, each dialog is currently opened on. */
+private data class DtcDialogTargets(
+    val editing: DtcRecord?,
+    val deleting: DtcRecord?,
+    val addingDescription: Boolean,
+    val addingTranslation: DtcRecord?,
+    val editingTranslation: DtcTranslation?,
+    val deletingTranslation: DtcTranslation?,
 )
 
 /** Closes whichever dialog is open. */
@@ -172,15 +184,10 @@ private fun DtcList(state: DtcUiState, viewModel: BrowserViewModel, actions: Dtc
 private fun DtcDialogs(
     state: DtcUiState,
     viewModel: BrowserViewModel,
-    editing: DtcRecord?,
-    deleting: DtcRecord?,
-    addingDescription: Boolean,
-    addingTranslation: DtcRecord?,
-    editingTranslation: DtcTranslation?,
-    deletingTranslation: DtcTranslation?,
+    targets: DtcDialogTargets,
     close: DtcClosers,
 ) {
-    if (addingDescription) {
+    if (targets.addingDescription) {
         DtcEditorDialog(
             title = "Add a description",
             source = state.source ?: state.sources.firstOrNull()?.id.orEmpty(),
@@ -193,7 +200,7 @@ private fun DtcDialogs(
             },
         )
     }
-    editing?.let { record ->
+    targets.editing?.let { record ->
         DtcEditorDialog(
             title = "Edit ${record.code}",
             source = record.source,
@@ -206,7 +213,7 @@ private fun DtcDialogs(
             },
         )
     }
-    addingTranslation?.let { record ->
+    targets.addingTranslation?.let { record ->
         TranslationEditorDialog(
             title = "Translate ${record.code}",
             source = record.source,
@@ -220,7 +227,7 @@ private fun DtcDialogs(
             },
         )
     }
-    editingTranslation?.let { translation ->
+    targets.editingTranslation?.let { translation ->
         TranslationEditorDialog(
             title = "Edit ${translation.code} (${translation.lang})",
             source = translation.source,
@@ -235,20 +242,20 @@ private fun DtcDialogs(
         )
     }
     ConfirmDelete(
-        target = deleting?.let { "description ${it.code} from ${it.source}" },
-        detail = deleting?.description.orEmpty(),
+        target = targets.deleting?.let { "description ${it.code} from ${it.source}" },
+        detail = targets.deleting?.description.orEmpty(),
         onDismiss = close.onCloseDelete,
         onConfirm = {
-            deleting?.let(viewModel::deleteDescription)
+            targets.deleting?.let(viewModel::deleteDescription)
             close.onCloseDelete()
         },
     )
     ConfirmDelete(
-        target = deletingTranslation?.let { "translation ${it.code} (${it.lang}) from ${it.source}" },
-        detail = deletingTranslation?.description.orEmpty(),
+        target = targets.deletingTranslation?.let { "translation ${it.code} (${it.lang}) from ${it.source}" },
+        detail = targets.deletingTranslation?.description.orEmpty(),
         onDismiss = close.onCloseDeleteTranslation,
         onConfirm = {
-            deletingTranslation?.let(viewModel::deleteTranslation)
+            targets.deletingTranslation?.let(viewModel::deleteTranslation)
             close.onCloseDeleteTranslation()
         },
     )
