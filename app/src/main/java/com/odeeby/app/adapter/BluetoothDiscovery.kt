@@ -73,13 +73,37 @@ class BluetoothDiscovery(private val context: Context) {
         ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
     }
 
-    /** True when Bluetooth exists and is switched on. */
-    fun bluetoothReady(): Boolean = adapter?.isEnabled == true
+    /**
+     * True when Bluetooth exists, is switched on, and we are allowed to ask.
+     *
+     * Reading [BluetoothAdapter.isEnabled] needs BLUETOOTH_CONNECT on Android
+     * 12+, and throws SecurityException when it is not granted yet. This runs
+     * during ViewModel construction — that is, before the permission dialog has
+     * even been shown — so an unguarded read there takes the whole process down
+     * before the first frame is drawn, and the user gets a blank window. The
+     * permission is therefore checked first, and the read is wrapped: "not
+     * ready" is the honest answer while we still have no permission.
+     */
+    fun bluetoothReady(): Boolean {
+        if (adapter == null) return false
+        if (!hasPermissions()) return false
+        return runCatching { adapter?.isEnabled == true }.getOrDefault(false)
+    }
 
+    /**
+     * Why the adapter list is empty, or null when nothing is wrong.
+     *
+     * The permission test must come before the [BluetoothAdapter.isEnabled]
+     * read for the same reason as [bluetoothReady]: this is what runs while the
+     * startup permission dialog is on screen, and reading isEnabled without the
+     * grant throws. Reporting "permission needed" is also the more useful
+     * message in that state.
+     */
     fun bluetoothUnavailableReason(): String? = when {
         adapter == null -> "This phone reports no Bluetooth adapter."
-        adapter?.isEnabled != true -> "Bluetooth is switched off. Turn it on to find the adapter."
         !hasPermissions() -> "Bluetooth permission is needed to list adapters."
+        runCatching { adapter?.isEnabled != true }.getOrDefault(true) ->
+            "Bluetooth is switched off. Turn it on to find the adapter."
         else -> null
     }
 
@@ -117,7 +141,8 @@ class BluetoothDiscovery(private val context: Context) {
     @SuppressLint("MissingPermission")
     fun startBleScan() {
         val bt = adapter
-        if (bt == null || !bt.isEnabled || !hasPermissions()) {
+        // Permission first: every Bluetooth read below can throw without it.
+        if (bt == null || !hasPermissions()) {
             _problem.value = bluetoothUnavailableReason()
             return
         }
@@ -128,8 +153,13 @@ class BluetoothDiscovery(private val context: Context) {
             _problem.value = "Bluetooth scan permission is required to find a BLE adapter."
             return
         }
+        val enabled = runCatching { bt.isEnabled }.getOrDefault(false)
+        if (!enabled) {
+            _problem.value = "Bluetooth is switched off. Turn it on to find the adapter."
+            return
+        }
         stopBleScan()
-        val bleScanner = bt.bluetoothLeScanner
+        val bleScanner = runCatching { bt.bluetoothLeScanner }.getOrNull()
         if (bleScanner == null) {
             _problem.value = "This phone cannot scan for BLE devices."
             return

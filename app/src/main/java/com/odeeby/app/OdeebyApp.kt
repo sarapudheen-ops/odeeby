@@ -19,6 +19,13 @@ import com.odeeby.core.obd.ObdService
  */
 class OdeebyApp : Application() {
 
+    override fun onCreate() {
+        super.onCreate()
+        // First, before anything else can throw: a crash that never reaches
+        // this handler is an empty window with no evidence.
+        CrashReporter.install(this)
+    }
+
     val connections: AdapterConnectionManager by lazy { AdapterConnectionManager(this) }
 
     /** Shared writable catalog; the first open unpacks the bundled database. */
