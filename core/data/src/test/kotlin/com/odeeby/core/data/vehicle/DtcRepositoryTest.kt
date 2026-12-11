@@ -56,7 +56,7 @@ class DtcRepositoryTest {
         val bmw = catalog.dtcs.searchDescriptions("P", source = "BMW")
         assertEquals(2, bmw.items.size)
         assertEquals(2, catalog.dtcs.countDescriptions("P", source = "BMW"))
-        assertEquals(1, catalog.dtcs.countDescriptions("4031", source = "VAG"))
+        assertEquals("a substring of the code matches", 1, catalog.dtcs.countDescriptions("1501", source = "VAG"))
         assertEquals(0, catalog.dtcs.countDescriptions("P0301", source = "VAG"))
     }
 

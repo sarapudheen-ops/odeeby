@@ -80,8 +80,9 @@ class CatalogEditingTest {
     fun `deleting a brand removes its models, links and any profile only it used`() {
         val audi = catalog.brands().first { it.name == "Audi" }
         val dependencies = catalog.brandDependencies(audi.id)
-        assertEquals(2, dependencies.models)
-        assertEquals(2, dependencies.profiles)
+        assertEquals("A4 and A6", 2, dependencies.models)
+        // Both models reach the same profile through different aliases.
+        assertEquals(1, dependencies.profiles)
 
         catalog.deleteBrand(audi.id)
         val reopened = reopen()

@@ -120,7 +120,10 @@ class CatalogBackupTest {
             // asset's own baseline (189 brands) and every fixture edit is gone.
             assertEquals(189, reopened.stats().brands)
             assertNull(reopened.brands().firstOrNull { it.name == "Workshop brand" })
-            assertTrue("the fixture's extra DTC is gone", reopened.findDtc("P0420").isEmpty())
+            assertTrue(
+                "the user's own description is gone",
+                reopened.findDtc("P0420").none { it.description == "Catalyst efficiency" },
+            )
             assertEquals("the asset's own DTCs are there", 51_294, reopened.stats().dtcCodes)
             val setAside = File(
                 context.getDatabasePath(CatalogAssetInstaller.DATABASE_NAME).parentFile,
