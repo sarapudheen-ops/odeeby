@@ -14,13 +14,16 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 /**
- * The one test that unpacks the real asset.
+ * The one test run that unpacks the real asset.
  *
  * Decompressing 139 MB and running `integrity_check` takes a few seconds, so it
  * happens once here and nowhere else: every other test uses
  * [CatalogTestSchema]. The counts below are the verified baseline of the
  * bundled database; a change to the asset that alters them fails this test on
  * purpose, because the counts are a promise the README makes.
+ *
+ * The checks share one installed copy on purpose. Splitting them into separate
+ * tests would decompress the asset once per test.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -40,7 +43,7 @@ class CatalogAssetTest {
     }
 
     @Test
-    fun `the bundled asset decompresses, is valid and has every required table`() {
+    fun `the bundled asset is valid and matches the verified baseline`() {
         val file = CatalogAssetInstaller.databaseFile(context)
         CatalogAssetInstaller.ensureInstalled(context, file)
         assertTrue("the asset should unpack to a non-trivial file", file.length() > 100_000_000L)
@@ -55,11 +58,10 @@ class CatalogAssetTest {
                 it.getString(0)
             }
             assertEquals("ok", integrity)
+            assertEquals(12_247, CatalogSql.count(database, "vag_micro_f"))
+            assertEquals(133_300, CatalogSql.count(database, "vag_micro_g"))
         }
-    }
 
-    @Test
-    fun `the principal record counts match the verified baseline`() {
         catalog = VehicleCatalog(context)
         val stats = catalog.stats()
         assertEquals(189, stats.brands)
@@ -78,26 +80,8 @@ class CatalogAssetTest {
         assertEquals(54, stats.renaultEcus)
         assertEquals(131, stats.embeddedDatabases)
         assertEquals(1_733, stats.embeddedEntries)
-        assertEquals(
-            "the asset is versioned, never unversioned",
-            CatalogAssetInstaller.UNVERSIONED,
-            catalog.identity().installedAssetVersion,
-        )
-    }
+        assertEquals(CatalogAssetInstaller.UNVERSIONED, catalog.identity().installedAssetVersion)
 
-    @Test
-    fun `f and g row counts match the baseline`() {
-        val file = CatalogAssetInstaller.databaseFile(context)
-        CatalogAssetInstaller.ensureInstalled(context, file)
-        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { database ->
-            assertEquals(12_247, CatalogSql.count(database, "vag_micro_f"))
-            assertEquals(133_300, CatalogSql.count(database, "vag_micro_g"))
-        }
-    }
-
-    @Test
-    fun `the first and last rows of each large table are readable through the repositories`() {
-        catalog = VehicleCatalog(context)
         val container = catalog.vag.containers(limit = 1).items.single()
         assertNotNull(catalog.vag.container(container.id))
         val items = catalog.vag.items(container.id, limit = 5)
@@ -110,11 +94,7 @@ class CatalogAssetTest {
         assertTrue(catalog.reference.embeddedDatabases().isNotEmpty())
         assertTrue(catalog.reference.embeddedEntries(null, limit = 3).items.isNotEmpty())
         assertTrue(catalog.vag.modelCodes(limit = 3).items.isNotEmpty())
-    }
 
-    @Test
-    fun `a page of PIDs from a bundled profile never loads the whole table`() {
-        catalog = VehicleCatalog(context)
         val page = catalog.pidPage(0, "0", limit = CatalogSql.PAGE_SIZE)
         assertTrue(page.items.size <= CatalogSql.PAGE_SIZE)
         val huge = catalog.pidPage(2, "109", limit = CatalogSql.PAGE_SIZE, afterSeq = 500)
