@@ -71,6 +71,16 @@ object ObdPids {
     private fun o2LambdaVoltage(data: ByteArray): String =
         "λ %.3f · %.3f V".format(Locale.ROOT, u16(data, 0) / 32768.0, u16(data, 2) / 8192.0)
 
+    /**
+     * 0x34-0x3B: lambda in AB, wide-band sensor current in CD.
+     *
+     * The current half is the only new information this family adds over
+     * 0x24-0x2B, and it is the half that was being dropped: (256C+D)/256 - 128
+     * gives milliamps in 0.01 mA steps, offset so that 0x8000 is 0 mA.
+     */
+    private fun o2LambdaCurrent(data: ByteArray): String =
+        "λ %.3f · %.2f mA".format(Locale.ROOT, lambda(u16(data, 0)), u16(data, 2) / 256.0 - 128.0)
+
     /** 0x55-0x58: two independent secondary O2 trims in one message. */
     private fun secondaryTrim(data: ByteArray): String =
         "%.1f %% · %.1f %%".format(Locale.ROOT, fuelTrim(u8(data, 0)), fuelTrim(u8(data, 1)))
@@ -127,14 +137,14 @@ object ObdPids {
         PidDef(0x31, "Distance travelled since codes cleared", "km", 2, { u16(it, 0).toDouble() }),
         PidDef(0x32, "Evap system vapour pressure", "Pa", 2, { s16(it, 0) / 4.0 }),
         PidDef(0x33, "Absolute barometric pressure", "kPa", 1, { u8(it, 0).toDouble() }),
-        PidDef(0x34, "O2 sensor 1 lambda / current", "ratio", 4, { lambda(u16(it, 0)) }),
-        PidDef(0x35, "O2 sensor 2 lambda / current", "ratio", 4, { lambda(u16(it, 0)) }),
-        PidDef(0x36, "O2 sensor 3 lambda / current", "ratio", 4, { lambda(u16(it, 0)) }),
-        PidDef(0x37, "O2 sensor 4 lambda / current", "ratio", 4, { lambda(u16(it, 0)) }),
-        PidDef(0x38, "O2 sensor 5 lambda / current", "ratio", 4, { lambda(u16(it, 0)) }),
-        PidDef(0x39, "O2 sensor 6 lambda / current", "ratio", 4, { lambda(u16(it, 0)) }),
-        PidDef(0x3A, "O2 sensor 7 lambda / current", "ratio", 4, { lambda(u16(it, 0)) }),
-        PidDef(0x3B, "O2 sensor 8 lambda / current", "ratio", 4, { lambda(u16(it, 0)) }),
+        PidDef(0x34, "O2 sensor 1 lambda / current", "ratio", 4, { lambda(u16(it, 0)) }, formatRaw = { o2LambdaCurrent(it) }),
+        PidDef(0x35, "O2 sensor 2 lambda / current", "ratio", 4, { lambda(u16(it, 0)) }, formatRaw = { o2LambdaCurrent(it) }),
+        PidDef(0x36, "O2 sensor 3 lambda / current", "ratio", 4, { lambda(u16(it, 0)) }, formatRaw = { o2LambdaCurrent(it) }),
+        PidDef(0x37, "O2 sensor 4 lambda / current", "ratio", 4, { lambda(u16(it, 0)) }, formatRaw = { o2LambdaCurrent(it) }),
+        PidDef(0x38, "O2 sensor 5 lambda / current", "ratio", 4, { lambda(u16(it, 0)) }, formatRaw = { o2LambdaCurrent(it) }),
+        PidDef(0x39, "O2 sensor 6 lambda / current", "ratio", 4, { lambda(u16(it, 0)) }, formatRaw = { o2LambdaCurrent(it) }),
+        PidDef(0x3A, "O2 sensor 7 lambda / current", "ratio", 4, { lambda(u16(it, 0)) }, formatRaw = { o2LambdaCurrent(it) }),
+        PidDef(0x3B, "O2 sensor 8 lambda / current", "ratio", 4, { lambda(u16(it, 0)) }, formatRaw = { o2LambdaCurrent(it) }),
         PidDef(0x3C, "Catalyst temperature bank 1 sensor 1", "°C", 2, { u16(it, 0) / 10.0 - 40.0 }),
         PidDef(0x3D, "Catalyst temperature bank 2 sensor 1", "°C", 2, { u16(it, 0) / 10.0 - 40.0 }),
         PidDef(0x3E, "Catalyst temperature bank 1 sensor 2", "°C", 2, { u16(it, 0) / 10.0 - 40.0 }),

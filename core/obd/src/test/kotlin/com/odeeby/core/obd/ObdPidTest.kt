@@ -112,6 +112,30 @@ class ObdPidTest {
     }
 
     @Test
+    fun `decode wide-band O2 sensor current`() {
+        // 0x34-0x3B carry lambda in AB and a current in CD. The old code read
+        // only AB, so the current - the one thing this family adds over
+        // 0x24-0x2B - was silently dropped. (256C+D)/256 - 128 mA.
+        val neutral = ObdPids.decode(0x34, byteArrayOf(0x80.toByte(), 0x00, 0x80.toByte(), 0x00))!!
+        assertEquals(1.000, neutral.value!!, 0.001)
+        assertEquals("ratio", neutral.unit)
+        assertEquals("λ 1.000 · 0.00 mA", neutral.formatted)
+
+        // 0x0100 / 256 - 128 = 1 - 128 = -127 mA.
+        val lean = ObdPids.decode(0x34, byteArrayOf(0x80.toByte(), 0x00, 0x01, 0x00))!!
+        assertEquals("λ 1.000 · -127.00 mA", lean.formatted)
+
+        // 0xFF00 / 256 - 128 = 255 - 128 = 127 mA.
+        val rich = ObdPids.decode(0x3B, byteArrayOf(0x80.toByte(), 0x00, 0xFF.toByte(), 0x00))!!
+        assertEquals("λ 1.000 · 127.00 mA", rich.formatted)
+
+        // Lambda itself still decodes to the same value as before the fix.
+        val rich2 = ObdPids.decode(0x34, byteArrayOf(0xC0.toByte(), 0x00, 0x80.toByte(), 0x00))!!
+        assertEquals(1.5, rich2.value!!, 0.001)
+        assertEquals("λ 1.500 · 0.00 mA", rich2.formatted)
+    }
+
+    @Test
     fun `decode EGR error with the 255 scale`() {
         assertEquals(0.0, ObdPids.decode(0x2D, byteArrayOf(0xFF.toByte()))!!.value!!, 0.01)
         assertEquals(-100.0, ObdPids.decode(0x2D, byteArrayOf(0x00))!!.value!!, 0.01)
