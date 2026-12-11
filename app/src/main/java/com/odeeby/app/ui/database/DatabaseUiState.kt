@@ -176,11 +176,16 @@ data class PidForm(
             return number
         }
 
-        private fun booleanValue(value: String, label: String): Boolean? = when (value.trim().lowercase()) {
-            "" -> null
-            "true", "1", "yes" -> true
-            "false", "0", "no" -> false
-            else -> throw IllegalArgumentException("$label must be true or false.")
+        private fun booleanValue(value: String, label: String): Boolean? {
+            val clean = value.trim().lowercase()
+            require(clean in BOOLEAN_INPUTS) { "$label must be true or false." }
+            return when (clean) {
+                "true", "1", "yes" -> true
+                "false", "0", "no" -> false
+                else -> null
+            }
         }
+
+        private val BOOLEAN_INPUTS = setOf("", "true", "1", "yes", "false", "0", "no")
     }
 }

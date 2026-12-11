@@ -494,9 +494,10 @@ class DatabaseViewModel(application: Application) : AndroidViewModel(application
         val snapshot = File(app.cacheDir, "vehicle-catalog-export.db")
         try {
             catalog.exportTo(snapshot)
-            app.contentResolver.openOutputStream(destination, "wt")?.use { output ->
-                snapshot.inputStream().use { input -> input.copyTo(output) }
-            } ?: throw IllegalStateException("The destination could not be opened.")
+            val output = checkNotNull(app.contentResolver.openOutputStream(destination, "wt")) {
+                "The destination could not be opened."
+            }
+            output.use { stream -> snapshot.inputStream().use { input -> input.copyTo(stream) } }
             _ui.value = _ui.value.copy(maintenanceMessage = "Exported a verified catalog backup.")
         } finally {
             snapshot.delete()
@@ -506,9 +507,10 @@ class DatabaseViewModel(application: Application) : AndroidViewModel(application
     fun importDatabase(source: Uri) = edit {
         val imported = File(app.cacheDir, "vehicle-catalog-import.db")
         try {
-            app.contentResolver.openInputStream(source)?.use { input ->
-                imported.outputStream().use { output -> input.copyTo(output) }
-            } ?: throw IllegalStateException("The backup could not be opened.")
+            val input = checkNotNull(app.contentResolver.openInputStream(source)) {
+                "The backup could not be opened."
+            }
+            input.use { stream -> imported.outputStream().use { output -> stream.copyTo(output) } }
             val result = catalog.importFrom(imported)
             _ui.value = _ui.value.copy(
                 stats = catalog.stats(),
