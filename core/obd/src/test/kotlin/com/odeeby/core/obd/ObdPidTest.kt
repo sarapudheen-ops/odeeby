@@ -136,12 +136,12 @@ class ObdPidTest {
     }
 
     @Test
-    fun `decode EGR error with the 255 scale`() {
-        assertEquals(0.0, ObdPids.decode(0x2D, byteArrayOf(0xFF.toByte()))!!.value!!, 0.01)
+    fun `decode EGR error with the 128 offset`() {
+        assertEquals(99.22, ObdPids.decode(0x2D, byteArrayOf(0xFF.toByte()))!!.value!!, 0.01)
         assertEquals(-100.0, ObdPids.decode(0x2D, byteArrayOf(0x00))!!.value!!, 0.01)
         val mid = ObdPids.decode(0x2D, byteArrayOf(0x80.toByte()))!!
-        assertEquals(-49.80, mid.value!!, 0.01)
-        assertEquals("-49.80 %", mid.formatted)
+        assertEquals(0.0, mid.value!!, 0.01)
+        assertEquals("0.00 %", mid.formatted)
     }
 
     @Test

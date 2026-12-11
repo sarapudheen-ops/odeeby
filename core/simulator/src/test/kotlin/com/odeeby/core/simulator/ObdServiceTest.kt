@@ -126,9 +126,34 @@ class ObdServiceTest {
     }
 
     @Test
+    fun `freeze frame follows the standard pid frame order`() = runTest {
+        val fake = car(rpm = 3200)
+        fake.connect()
+        val session = AdapterSession(fake, CoroutineScope(Dispatchers.Unconfined))
+        session.initialize()
+        try {
+            val before = fake.written.size
+            val frame = ObdService(session).freezeFrame()
+            assertNotNull(frame)
+            assertEquals("P0301", frame!!.dtc?.code)
+            // J1979 sends the PID first and the frame number second.
+            val mode02Writes = fake.written.drop(before).filter { it.startsWith("02") }
+            assertTrue("no mode 02 requests were sent: ${fake.written.drop(before)}", mode02Writes.isNotEmpty())
+            assertTrue(
+                "mode 02 requests must be PID first: $mode02Writes",
+                mode02Writes.all { Regex("^02[0-9A-F]{4}$").matches(it) && it.substring(2, 4) != "00" || it == "020000" },
+            )
+            assertTrue("the DTC request must be sent: $mode02Writes", "020200" in mode02Writes)
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
     fun `reads mode 06 test results`() = runTest {
         val fake = car()
         service(fake) { obd, _ ->
+            assertEquals(setOf(0x01), obd.supportedMode06Mids())
             val tests = obd.mode06Tests(0x01)
             assertEquals(1, tests.size)
             val test = tests.single()

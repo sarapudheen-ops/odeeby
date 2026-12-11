@@ -130,7 +130,7 @@ object ObdPids {
         PidDef(0x2A, "O2 sensor 7 lambda / voltage", "ratio", 4, { u16(it, 0) / 32768.0 }, formatRaw = { o2LambdaVoltage(it) }),
         PidDef(0x2B, "O2 sensor 8 lambda / voltage", "ratio", 4, { u16(it, 0) / 32768.0 }, formatRaw = { o2LambdaVoltage(it) }),
         PidDef(0x2C, "Commanded EGR", "%", 1, { percent(u8(it, 0)) }),
-        PidDef(0x2D, "EGR error", "%", 1, { u8(it, 0) * 100.0 / 255.0 - 100.0 }),
+        PidDef(0x2D, "EGR error", "%", 1, { fuelTrim(u8(it, 0)) }),
         PidDef(0x2E, "Commanded evaporative purge", "%", 1, { percent(u8(it, 0)) }),
         PidDef(0x2F, "Fuel tank level input", "%", 1, { percent(u8(it, 0)) }),
         PidDef(0x30, "Warm-ups since codes cleared", "count", 1, { u8(it, 0).toDouble() }),
