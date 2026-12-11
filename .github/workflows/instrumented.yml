@@ -95,8 +95,11 @@ jobs:
           import pathlib
           import re
 
+          # `e:`/`w:` are the Kotlin compiler's own prefixes and carry the file,
+          # line and symbol; without them a compile failure publishes a stack
+          # trace and hides the reason.
           interesting = re.compile(
-              r"error|fail|fatal|denied|refused|timeout|timed out|panic|abort|"
+              r"^e: |^w: |error|fail|fatal|denied|refused|timeout|timed out|panic|abort|"
               r"INSTALL_|exited|not found|cannot|unable|KVM|crash",
               re.IGNORECASE,
           )

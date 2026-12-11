@@ -68,6 +68,29 @@ jobs:
           echo "===== ASSEMBLE LOG TAIL ====="
           tail -n 200 assemble.log || true
 
+      # The instrumented test sourceset is only compiled by the emulator job,
+      # which is gated behind a label, a dispatch or the weekly schedule. That
+      # let a test-only compile error reach a gated run once; this step is
+      # cheap and makes the code that guards the UI part of every push.
+      - name: Compile instrumented tests
+        run: |-
+          set -o pipefail
+          ./gradlew assembleDebugAndroidTest --stacktrace 2>&1 | tee androidtest.log
+
+      - name: Report instrumented-test compile failure
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "CI androidTest compile failed for ${GITHUB_SHA}."
+            echo '```'
+            grep -n -E "^e:|error:|Unresolved reference|Compilation error" androidtest.log | head -n 80 || true
+            echo '```'
+          } > comment.md
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" -F body=@comment.md || true
+          tail -n 120 androidtest.log || true
+
       - name: Android lint
         run: |
           set -o pipefail
