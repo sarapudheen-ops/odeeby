@@ -189,9 +189,9 @@ class SafetyGateTest {
         // ATFCSD sets the data bytes the adapter puts on the bus and ATFCSM2/3
         // make it transmit without a request. A "read-only" terminal must not
         // be able to author a frame, whatever the header is.
-        listOf(
-            "ATFCSD000000", "ATFCSD300000", "ATFCSH7E0", "ATFCSM1", "ATFCSM2", "ATFCSM3",
-        ).forEach { assertTrue("$it should be blocked", CommandBlocklist.isBlocked(it)) }
+        listOf("ATFCSD000000", "ATFCSD300000", "ATFCSH7E0", "ATFCSM1", "ATFCSM2", "ATFCSM3").forEach {
+            assertTrue("$it should be blocked", CommandBlocklist.isBlocked(it))
+        }
         assertTrue(CommandBlocklist.reasonFor("ATFCSM2").contains("Flow-control"))
     }
 
