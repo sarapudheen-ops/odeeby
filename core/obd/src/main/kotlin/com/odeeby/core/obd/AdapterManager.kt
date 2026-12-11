@@ -5,6 +5,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
 /** What the adapter screen needs to draw. */
@@ -107,7 +108,10 @@ class AdapterManager(
     private fun watchLink(link: AdapterLink, created: AdapterSession) {
         linkStateJob?.cancel()
         linkStateJob = scope.launch {
-            link.connectionState.collect { state ->
+            // Ignore the state that is current when the watcher starts. A new
+            // connection is often created while the transport still reports
+            // DISCONNECTED, and that is not a link loss.
+            link.connectionState.drop(1).collect { state ->
                 when (state) {
                     LinkState.DISCONNECTED, LinkState.FAILED -> handleLinkLost(created, state)
                     else -> Unit
