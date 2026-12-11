@@ -25,13 +25,17 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -309,7 +313,16 @@ fun EmptyNote(text: String, modifier: Modifier = Modifier) {
     )
 }
 
-/** Single-line label/value row used inside cards. */
+/**
+ * Single-line label/value row used inside cards.
+ *
+ * The row is one text node, `label: value`, so the sentence reads and copies as
+ * a single fact and stays greppable on screen — the screen's wording is part of
+ * its contract, so splitting the label and the value into two composables is not
+ * allowed even though it would be a touch easier to align. The label keeps its
+ * dimmer colour through [SpanStyle] instead of being a separate composable.
+ * With [mono] the whole row is monospace, keeping protocol values in one voice.
+ */
 @Composable
 fun LabelValueRow(
     label: String,
@@ -318,24 +331,17 @@ fun LabelValueRow(
     valueColor: Color? = null,
     mono: Boolean = false,
 ) {
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.Top,
-        horizontalArrangement = Arrangement.spacedBy(Space.snug),
-    ) {
-        Text(
-            text = label,
-            style = OdeebyType.caption,
-            color = Odeeby.colors.dim,
-            modifier = Modifier.width(112.dp),
-        )
-        Text(
-            text = value,
-            style = if (mono) OdeebyType.monoSmall else OdeebyType.caption,
-            color = valueColor ?: Odeeby.colors.text,
-            modifier = Modifier.weight(1f),
-        )
+    val style = if (mono) OdeebyType.monoSmall else OdeebyType.caption
+    // Hoisted out of remember: Odeeby.colors is a composable getter.
+    val labelColor = Odeeby.colors.dim
+    val rowColor = valueColor ?: Odeeby.colors.text
+    val row = remember(label, value, labelColor, rowColor) {
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = labelColor)) { append("$label: ") }
+            withStyle(SpanStyle(color = rowColor)) { append(value) }
+        }
     }
+    Text(text = row, style = style, modifier = modifier.fillMaxWidth())
 }
 
 /** Keeps [LocalContentColor] meaningful for text drawn inside a tinted surface. */
