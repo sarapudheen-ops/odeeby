@@ -41,6 +41,14 @@ data class CommandResult(
 
     /** ELM/STN "?" means the command is not supported; tolerated, not fatal. */
     val unsupported: Boolean get() = lines.any { it.trim() == "?" }
+
+    /**
+     * True only when the adapter positively acknowledged a command. Empty
+     * replies, `ERROR`, and cancelled writes must not be mistaken for success.
+     */
+    val acknowledged: Boolean
+        get() = !timedOut && !cancelled && !unsupported &&
+            lines.any { it.trim().equals("OK", ignoreCase = true) }
 }
 
 /**

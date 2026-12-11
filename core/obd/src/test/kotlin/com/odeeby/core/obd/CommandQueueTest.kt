@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -43,5 +44,25 @@ class CommandQueueTest {
 
         val command = queue.submit(AdapterCommand("0100"))
         assertTrue(command.await().cancelled)
+    }
+
+    @Test
+    fun `acknowledged requires a positive adapter acknowledgement`() {
+        fun result(vararg lines: String) = CommandResult(
+            command = "TEST",
+            lines = lines.toList(),
+            elapsedMs = 0,
+            timedOut = false,
+            cancelled = false,
+        )
+
+        assertTrue(result("OK").acknowledged)
+        assertTrue(result("ok").acknowledged)
+        assertFalse(result("").acknowledged)
+        assertFalse(result("ERROR").acknowledged)
+        assertFalse(result("?").acknowledged)
+        assertFalse(result("NO DATA").acknowledged)
+        assertFalse(result("OK").copy(timedOut = true).acknowledged)
+        assertFalse(result("OK").copy(cancelled = true).acknowledged)
     }
 }
