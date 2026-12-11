@@ -263,12 +263,7 @@ private fun StatusCard(snapshot: Snapshot) {
                     "${snapshot.permanentCodes.size} permanent",
                 style = MaterialTheme.typography.bodySmall,
             )
-            if (!snapshot.readinessLayoutKnown) {
-                Text(
-                    "This ECU reports its readiness bytes inconsistently, so no monitor is marked ready.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            } else if (snapshot.incompleteMonitors.isNotEmpty()) {
+            if (snapshot.incompleteMonitors.isNotEmpty()) {
                 Text(
                     "Not ready: ${snapshot.incompleteMonitors.joinToString(", ")}",
                     style = MaterialTheme.typography.bodySmall,

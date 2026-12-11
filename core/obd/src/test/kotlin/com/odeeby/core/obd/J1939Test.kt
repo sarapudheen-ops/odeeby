@@ -63,6 +63,34 @@ class J1939Test {
     }
 
     @Test
+    fun `DM1 ignores an empty all-ones DTC slot`() {
+        // A real 8-byte DM1 with no faults pads the two DTC slots. J1939-73
+        // has two field encodings for an unused slot: all ones (SPN 0x7FFFF,
+        // FMI 31) and all zeros (SPN 0, FMI 0). Either one treated as a fault
+        // shows four phantom codes on a healthy ECU. The existing "DM1 empty"
+        // test passes only two bytes, so it never entered the DTC loop.
+        val dm1 = J1939Dm1.parse(tpFrame(0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF))
+        assertEquals(0, dm1.dtcs.size)
+        assertFalse(dm1.malfunctionIndicatorLamp)
+    }
+
+    @Test
+    fun `DM1 ignores an empty all-zero DTC slot`() {
+        val dm1 = J1939Dm1.parse(tpFrame(0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00))
+        assertEquals(0, dm1.dtcs.size)
+    }
+
+    @Test
+    fun `DM1 keeps a real fault next to an empty slot`() {
+        // One genuine fault followed by a padded slot: 34 12 05 encodes SPN
+        // 0x1234 with FMI 5, and 01 is the occurrence count.
+        val dm1 = J1939Dm1.parse(tpFrame(0x00, 0x00, 0x34, 0x12, 0x05, 0x01, 0xFF, 0xFF))
+        assertEquals(1, dm1.dtcs.size)
+        assertEquals(0x1234, dm1.dtcs[0].spn)
+        assertEquals(5, dm1.dtcs[0].fmi)
+    }
+
+    @Test
     fun `parse DM1 lamps as 2-bit fields`() {
         // 0x50 = MIL on (bits 8-7 = 01) and red stop on (bits 6-5 = 01).
         val dm1 = J1939Dm1.parse(tpFrame(0x50, 0x00, 0x34, 0x12, 0x05, 0x01, 0xFF, 0xFF))

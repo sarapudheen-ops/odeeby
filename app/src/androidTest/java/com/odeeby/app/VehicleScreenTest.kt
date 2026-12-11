@@ -46,22 +46,6 @@ class VehicleScreenTest {
     }
 
     @Test
-    fun says_so_when_the_readiness_layout_is_inconsistent() {
-        compose.setContent {
-            OdeebyTheme {
-                VehicleScreen(
-                    snapshot = DiagnosticsRepository.Snapshot(readinessLayoutKnown = false),
-                    connected = true,
-                    actions = noActions,
-                )
-            }
-        }
-        compose.onNodeWithText(
-            "This ECU reports its readiness bytes inconsistently, so no monitor is marked ready.",
-        ).assertIsDisplayed()
-    }
-
-    @Test
     fun shows_the_last_read_problem() {
         compose.setContent {
             OdeebyTheme {

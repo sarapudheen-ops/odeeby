@@ -65,6 +65,18 @@ data class J1939Dtc(
     val occurrence: Int,
 ) {
     companion object {
+        /**
+         * True when this four-byte slot carries no fault.
+         *
+         * J1939-73 has two encodings in the field and both appear in real
+         * traffic: an unused slot is sometimes all ones (SPN 0x7FFFF, FMI 31)
+         * and sometimes all zeros (SPN 0, FMI 0). The second byte is covered by
+         * neither field, so it is not part of the test. Treating either as a
+         * real fault shows phantom codes on a healthy ECU.
+         */
+        fun isPlaceholder(spn: Int, fmi: Int): Boolean =
+            (spn == 0x7FFFF && fmi == 31) || (spn == 0 && fmi == 0)
+
         fun parse(bytes: ByteArray, offset: Int = 0): J1939Dtc {
             require(bytes.size >= offset + 4)
             val b0 = bytes[offset].toInt() and 0xFF
@@ -96,7 +108,8 @@ data class J1939Dm1(
             val dtcs = mutableListOf<J1939Dtc>()
             var offset = 2
             while (offset + 3 < data.size) {
-                dtcs.add(J1939Dtc.parse(data, offset))
+                val dtc = J1939Dtc.parse(data, offset)
+                if (!J1939Dtc.isPlaceholder(dtc.spn, dtc.fmi)) dtcs.add(dtc)
                 offset += 4
             }
             // Byte 1 holds four 2-bit lamp fields, least significant first:

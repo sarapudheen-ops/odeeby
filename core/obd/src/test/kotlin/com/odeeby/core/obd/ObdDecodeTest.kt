@@ -43,7 +43,6 @@ class ObdDecodeTest {
     @Test
     fun `readiness reports only the incomplete monitor for a spark engine`() {
         val status = ObdDecode.readiness(Hex.decode("0007E704"))!!
-        assertTrue(status.layoutKnown)
         assertEquals(0, status.dtcCount)
         assertFalse(status.milOn)
         val incomplete = status.monitors.filter { it.supported && !it.complete }.map { it.name }
@@ -54,7 +53,6 @@ class ObdDecodeTest {
     @Test
     fun `readiness reports only the incomplete monitor for a diesel`() {
         val status = ObdDecode.readiness(Hex.decode("000FEB40"))!!
-        assertTrue("diesel bit is set in B", status.layoutKnown)
         val incomplete = status.monitors.filter { it.supported && !it.complete }.map { it.name }
         assertEquals(listOf("PM Filter"), incomplete)
         assertEquals(
@@ -69,7 +67,6 @@ class ObdDecodeTest {
         // A=0x07 (7 codes). This tripped the removed heuristic: the diesel bit
         // is set, the support bits are clear, and A carries a non-zero count.
         val status = ObdDecode.readiness(Hex.decode("07080000"))!!
-        assertTrue(status.layoutKnown)
         assertFalse(status.milOn)
         assertEquals(7, status.dtcCount)
         assertTrue("the compression-ignition table is in use", status.monitors.none { it.name == "Catalyst" })
