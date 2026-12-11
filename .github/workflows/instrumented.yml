@@ -121,9 +121,12 @@ jobs:
           # unreachable from outside GitHub, and the one thing a reader needs
           # from a red run is which assertion failed and why. So the failing
           # tests are named here, as errors, straight from the JUnit XML.
-          python3 tools/ci_report_tests.py \
+          # Gradle prints one "<class> > <test> FAILED" line per failing test and
+          # the JUnit XML carries the reason. Either can be the only trace a
+          # crash leaves, so both are published, as errors, on the check run.
+          python3 tools/ci_failing_tests.py /tmp/gradle.log \
             | sed 's/%/%25/g; s/\r/%0D/g' \
-            | awk '{ print "::error title=failing-test::" substr($0, 1, 900) }' \
+            | awk 'NF { print "::error title=failing-test::" substr($0, 1, 900) }' \
             || true
 
       - name: Upload instrumented test reports
