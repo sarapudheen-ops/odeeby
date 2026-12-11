@@ -67,12 +67,16 @@ class MainActivityLaunchTest {
     }
 
     private fun denyStartupPermissions() {
-        // Use the system button's resource ID, not its translated text or the OS package name.
+        // An ActivityScenario can return before the first Compose frame on older devices.
+        // UI Automator doesn't advance the Compose clock that drives the permission effect.
+        compose.mainClock.advanceTimeByFrame()
         val deny = By.res(Pattern.compile(".*:id/permission_deny_button"))
         // One location/nearby devices prompt, plus notifications from Android 13 onwards.
-        repeat(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) 2 else 1) {
+        repeat(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) 2 else 1) { index ->
             requireNotNull(device.wait(Until.findObject(deny), 15_000)) {
-                "Expected a permission dialog on a fresh install"
+                val grants = LAUNCH_PERMISSIONS.associateWith { app.checkSelfPermission(it) }
+                val buttons = device.findObjects(By.clickable(true)).mapNotNull { it.resourceName }
+                "No Deny button for prompt ${index + 1}: foreground=${device.currentPackageName}, grants=$grants, controls=$buttons"
             }.click()
             device.waitForIdle()
         }
