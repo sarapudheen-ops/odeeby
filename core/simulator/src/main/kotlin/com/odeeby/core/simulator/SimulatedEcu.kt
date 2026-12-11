@@ -115,9 +115,9 @@ class ObdEcu(
             // Advertises 01, 04, 05, 0C, 0D and 0F, then says "no more pages".
             0x00 -> byteArrayOf(0x98.toByte(), 0x18, 0x00, 0x00)
             0x20 -> byteArrayOf(0x00, 0x00, 0x00, 0x00)
-            // MIL off, no stored codes, misfire/fuel/components supported and
-            // every test complete: A/B as the capture 41 01 00 07 E7 04, with
-            // the spark monitors supported but their completeness bits cleared.
+            // MIL off, no stored codes, spark engine, all three continuous
+            // monitors incomplete, every non-continuous monitor in C
+            // supported and complete.
             0x01 -> byteArrayOf(0x00, 0x07, 0x67, 0x00)
             0x0C -> {
                 val raw = rpm * 4

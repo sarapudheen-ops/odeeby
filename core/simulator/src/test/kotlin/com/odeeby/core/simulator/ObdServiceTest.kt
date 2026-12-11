@@ -83,15 +83,17 @@ class ObdServiceTest {
         service(fake) { obd, _ ->
             val status = obd.status()
             assertNotNull(status)
-            // Fixture: MIL off, no codes, all three core monitors supported and complete.
+            // Fixture: MIL off, no codes, spark engine, all three continuous
+            // monitors incomplete, every non-continuous monitor complete.
             assertEquals(0, status!!.dtcCount)
             assertTrue("MIL must be off when bit 7 of A is clear", !status.milOn)
             val core = status.monitors.filter { it.name in setOf("Misfire", "Fuel System", "Components") }
             assertEquals(3, core.size)
             assertTrue("the three core monitors are supported", core.all { it.supported })
-            assertTrue(
-                "the fixture has every supported test complete",
-                status.monitors.filter { it.supported }.all { it.complete },
+            assertEquals(
+                "the fixture leaves the three continuous monitors incomplete",
+                listOf("Misfire", "Fuel System", "Components"),
+                status.monitors.filter { it.supported && !it.complete }.map { it.name },
             )
             assertTrue(
                 "unsupported monitors are listed but never claimed complete",
@@ -290,7 +292,11 @@ class ObdServiceTest {
             assertNotNull(status)
             assertTrue(status!!.layoutKnown)
             val incomplete = status.monitors.filter { it.supported && !it.complete }.map { it.name }
-            assertTrue("only one monitor may be incomplete, got $incomplete", incomplete.size <= 1)
+            assertEquals(
+                "only the three continuous monitors may be incomplete, got $incomplete",
+                listOf("Misfire", "Fuel System", "Components"),
+                incomplete,
+            )
             assertTrue("the raw bytes must be kept", status.raw.size == 4)
         }
     }

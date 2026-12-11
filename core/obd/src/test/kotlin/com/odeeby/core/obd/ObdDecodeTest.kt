@@ -42,12 +42,18 @@ class ObdDecodeTest {
     // Test 12: readiness tables.
     @Test
     fun `readiness reports only the incomplete monitor for a spark engine`() {
+        // C=0xE7 supports Catalyst, Heated Catalyst, Evap, O2 Sensor, O2
+        // Sensor Heater and EGR/VVT; D=0x04 marks only Evap incomplete, and
+        // byte B marks the three continuous monitors incomplete.
         val status = ObdDecode.readiness(Hex.decode("0007E704"))!!
         assertTrue(status.layoutKnown)
         assertEquals(0, status.dtcCount)
         assertFalse(status.milOn)
         val incomplete = status.monitors.filter { it.supported && !it.complete }.map { it.name }
-        assertEquals(listOf("Evaporative System"), incomplete)
+        assertEquals(
+            listOf("Misfire", "Fuel System", "Components", "Evaporative System"),
+            incomplete,
+        )
         assertTrue("all four raw bytes are kept", status.raw.size == 4)
     }
 
@@ -56,7 +62,7 @@ class ObdDecodeTest {
         val status = ObdDecode.readiness(Hex.decode("000FEB40"))!!
         assertTrue("diesel bit is set in B", status.layoutKnown)
         val incomplete = status.monitors.filter { it.supported && !it.complete }.map { it.name }
-        assertEquals(listOf("PM Filter"), incomplete)
+        assertEquals(listOf("Misfire", "Fuel System", "Components", "PM Filter"), incomplete)
         assertEquals(
             "spark-only monitors are not listed on a diesel",
             false,
@@ -65,11 +71,42 @@ class ObdDecodeTest {
     }
 
     @Test
-    fun `readiness keeps a contradictory layout raw instead of guessing`() {
-        // A0-A2 set (availability in A) while B2-B0 are clear (unavailable in B).
+    fun `bits 4 to 6 of byte B do not affect completeness`() {
+        val status = ObdDecode.readiness(Hex.decode("00700000"))!!
+        val core = status.monitors.filter { it.name in setOf("Misfire", "Fuel System", "Components") }
+        assertEquals(3, core.size)
+        assertTrue("the three continuous monitors are supported", core.all { it.supported })
+        assertTrue("bits 6-4 of B must not mark them incomplete", core.all { it.complete })
+        assertEquals(emptyList<String>(), status.monitors.filter { it.supported && !it.complete }.map { it.name })
+    }
+
+    @Test
+    fun `B with all three incomplete flags set is not reported ready`() {
+        val status = ObdDecode.readiness(Hex.decode("80070000"))!!
+        assertTrue(status.milOn)
+        assertEquals(0, status.dtcCount)
+        val core = status.monitors.filter { it.name in setOf("Misfire", "Fuel System", "Components") }
+        assertEquals(3, core.size)
+        assertTrue("the three continuous monitors are supported", core.all { it.supported })
+        assertTrue("none of them may be complete", core.none { it.complete })
+    }
+
+    @Test
+    fun `readiness treats a four byte payload as a known layout`() {
+        // B=0x08: compression engine, bits 0-2 clear, so all three continuous
+        // monitors are complete. The heuristic that used to reject this layout
+        // is gone: a four-byte payload is always a known layout.
         val status = ObdDecode.readiness(Hex.decode("07080000"))!!
-        assertFalse(status.layoutKnown)
-        assertTrue("nothing may be claimed complete", status.monitors.none { it.complete })
+        assertTrue(status.layoutKnown)
+        assertFalse(status.milOn)
+        assertEquals(7, status.dtcCount)
+        val core = status.monitors.filter { it.name in setOf("Misfire", "Fuel System", "Components") }
+        assertTrue("B=0x08 has bits 0-2 clear", core.all { it.complete })
+        assertTrue("the compression engine table is in use", core.all { it.supported })
+        assertTrue(
+            "no spark-only Catalyst monitor on a compression engine",
+            status.monitors.none { it.name == "Catalyst" },
+        )
         assertEquals(4, status.raw.size)
     }
 
