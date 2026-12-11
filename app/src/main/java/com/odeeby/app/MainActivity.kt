@@ -10,10 +10,18 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -28,7 +36,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -52,7 +64,7 @@ class MainActivity : ComponentActivity() {
         setContent {
             OdeebyTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    OdeebyApp()
+                    OdeebyRoot()
                 }
             }
         }
@@ -61,9 +73,77 @@ class MainActivity : ComponentActivity() {
 
 private enum class Screen { ADAPTER, VEHICLE, SELF_TEST, TERMINAL, DATABASE }
 
+/**
+ * The first screen the user sees. Shows the last crash report (debug builds
+ * only) so a startup failure is visible instead of a blank screen, then the
+ * normal app.
+ */
+@Composable
+private fun OdeebyRoot() {
+    val context = LocalContext.current
+    var crashReport by remember {
+        mutableStateOf(if (BuildConfig.DEBUG) CrashReporter.lastCrash(context) else null)
+    }
+    val report = crashReport
+    if (report != null) {
+        CrashScreen(
+            report = report,
+            onDismiss = {
+                CrashReporter.clear(context)
+                crashReport = null
+            },
+        )
+    } else {
+        OdeebyShell()
+    }
+}
+
+/** The last crash, shown once so the owner can copy and share it. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun OdeebyApp(viewModel: AdapterViewModel = viewModel()) {
+private fun CrashScreen(report: String, onDismiss: () -> Unit) {
+    val clipboard = LocalClipboardManager.current
+    Scaffold(
+        topBar = { TopAppBar(title = { Text("Odeeby crashed last time") }) },
+    ) { padding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item {
+                Text(
+                    "The app stopped because of an error. The details below were saved so you can share them.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            item {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { clipboard.setText(AnnotatedString(report)) }) {
+                        Text("Copy")
+                    }
+                    Button(onClick = onDismiss) { Text("Dismiss") }
+                }
+            }
+            item {
+                Card(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = report,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun OdeebyShell(viewModel: AdapterViewModel = viewModel()) {
     var screen by remember { mutableStateOf(Screen.ADAPTER) }
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -108,7 +188,7 @@ private fun OdeebyApp(viewModel: AdapterViewModel = viewModel()) {
 /**
  * Draws the current screen.
  *
- * Split out of [OdeebyApp] so the navigation shell stays short; each screen
+ * Split out of [OdeebyShell] so the navigation shell stays short; each screen
  * owns its own layout and this function only routes.
  */
 @Composable
@@ -201,6 +281,9 @@ private val BLUETOOTH_PERMISSIONS: List<String> = buildList {
         add(Manifest.permission.BLUETOOTH_CONNECT)
     } else {
         add(Manifest.permission.ACCESS_FINE_LOCATION)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
     }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         add(Manifest.permission.POST_NOTIFICATIONS)

@@ -101,6 +101,20 @@ private fun LiveRow(pid: Int, value: PidValue?) {
 private fun fallbackName(pid: Int): String =
     ObdPids.mode01[pid]?.name ?: "PID 0x%02X".format(pid)
 
+private fun ecuLine(snapshot: Snapshot): String? {
+    val live = snapshot.liveEcuId
+    val readiness = snapshot.readinessEcuId
+    return when {
+        live != null && readiness != null && live != readiness ->
+            "Live values read from ECU $live; readiness read from ECU $readiness; codes are merged from every ECU."
+        live != null ->
+            "Live values and readiness are read from ECU $live; codes are merged from every ECU."
+        readiness != null ->
+            "Readiness read from ECU $readiness; codes are merged from every ECU."
+        else -> null
+    }
+}
+
 private fun clockText(epochMs: Long): String {
     val seconds = (epochMs / 1000) % 86_400
     val hh = (seconds / 3600).toString().padStart(2, '0')
@@ -141,11 +155,9 @@ private fun VehicleHeader(
         }
         VehicleCard(snapshot)
         StatusCard(snapshot)
-        snapshot.liveEcuId?.let {
-            Text(
-                "Live values and readiness are read from ECU $it; codes are merged from every ECU.",
-                style = MaterialTheme.typography.bodySmall,
-            )
+        val ecuLine = ecuLine(snapshot)
+        if (ecuLine != null) {
+            Text(ecuLine, style = MaterialTheme.typography.bodySmall)
         }
         MonitorsCard(snapshot)
         FreezeFrameCard(snapshot)

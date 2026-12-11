@@ -34,8 +34,10 @@ class DiagnosticsRepository(
             monitors.filter { it.supported && !it.complete }.map { it.name },
         /** False when the ECU's readiness bytes contradict themselves. */
         val readinessLayoutKnown: Boolean = true,
-        /** The ECU live values are read from, 7E8 when it answers. */
+        /** The ECU live values were last read from, or null before the first answer. */
         val liveEcuId: String? = null,
+        /** The ECU the readiness/status table came from (mode 01 PID 01). */
+        val readinessEcuId: String? = null,
         /** Mode 02: the frame behind the stored code, when the car has one. */
         val freezeFrame: FreezeFrameState? = null,
         /** Mode 06: every monitoring test result, merged across ECUs. */
@@ -101,7 +103,7 @@ class DiagnosticsRepository(
             val pending = guarded { service.pendingDtcs().map { CodeEntry(it.code, it.ecuId) } } ?: emptyList()
             val permanent = guarded { service.permanentDtcs().map { CodeEntry(it.code, it.ecuId) } } ?: emptyList()
             val readProblem = service.lastProblem?.let { "${it.request}: ${it.reason}" }
-            val freeze = freezeFrameOf(service)
+            val freeze = if (stored.isEmpty()) null else freezeFrameOf(service)
             val mode06 = mode06Of(service)
             _snapshot.value = _snapshot.value.copy(
                 supported = supported,
@@ -115,7 +117,8 @@ class DiagnosticsRepository(
                     ?.map { MonitorState(it.name, it.supported, it.complete) }
                     .orEmpty(),
                 readinessLayoutKnown = status?.layoutKnown ?: true,
-                liveEcuId = service.preferredEcu,
+                readinessEcuId = status?.ecuId,
+                liveEcuId = service.lastLiveEcuId ?: status?.ecuId ?: _snapshot.value.liveEcuId,
                 freezeFrame = freeze,
                 mode06 = mode06,
                 calibrationIds = info?.calibrationIds.orEmpty(),
@@ -144,6 +147,7 @@ class DiagnosticsRepository(
         if (read.isEmpty()) return
         _snapshot.value = _snapshot.value.copy(
             values = _snapshot.value.values + read,
+            liveEcuId = service.lastLiveEcuId ?: _snapshot.value.liveEcuId,
             lastReadAtMs = System.currentTimeMillis(),
             problem = null,
             lastReadProblem = service.lastProblem?.let { "${it.request}: ${it.reason}" },
@@ -168,18 +172,39 @@ class DiagnosticsRepository(
             if (frame == null) null else FreezeFrameState(frame.dtc?.code, frame.values)
         }
 
-    /** Mode 06 for every MID the car advertises, merged. */
+    /**
+     * Mode 06 for the advertised MIDs, capped to avoid stalling the identity
+     * read (up to 32 MIDs * 2 s each on a slow bus). Only the first bitmap
+     * page (0600) is read, at most [MODE06_MID_LIMIT] MIDs are probed, and
+     * probing stops after [MODE06_MISS_LIMIT] consecutive MIDs with no answer.
+     */
     private suspend fun mode06Of(service: ObdService): List<Mode06State> {
-        val mids = guarded { service.supportedMode06Mids() } ?: return emptyList()
-        return mids.flatMap { mid ->
-            guarded { service.mode06Tests(mid) }.orEmpty().map {
-                Mode06State(it.obdMid, it.tid, it.unitAndScaleId, it.testValue, it.minLimit, it.maxLimit, it.ecuId)
+        val mids = guarded { service.supportedMode06Mids() }?.take(MODE06_MID_LIMIT) ?: return emptyList()
+        val out = mutableListOf<Mode06State>()
+        var consecutiveMisses = 0
+        for (mid in mids) {
+            val results = guarded { service.mode06Tests(mid) }.orEmpty()
+            if (results.isEmpty()) {
+                consecutiveMisses++
+                if (consecutiveMisses >= MODE06_MISS_LIMIT) break
+            } else {
+                consecutiveMisses = 0
+                out += results.map {
+                    Mode06State(it.obdMid, it.tid, it.unitAndScaleId, it.testValue, it.minLimit, it.maxLimit, it.ecuId)
+                }
             }
         }
+        return out
     }
 
     companion object {
         private const val READ_TIMEOUT_MS = 5_000L
+
+        /** Mode 06 probe cap: at most this many MIDs from the 0600 bitmap. */
+        private const val MODE06_MID_LIMIT = 8
+
+        /** Stop probing after this many consecutive MIDs with no answer. */
+        private const val MODE06_MISS_LIMIT = 2
 
         /**
          * The dashboard read set, in the order the screen shows it: rpm,

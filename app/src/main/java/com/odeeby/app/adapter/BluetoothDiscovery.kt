@@ -74,12 +74,14 @@ class BluetoothDiscovery(private val context: Context) {
     }
 
     /** True when Bluetooth exists and is switched on. */
-    fun bluetoothReady(): Boolean = adapter?.isEnabled == true
+    fun bluetoothReady(): Boolean =
+        runCatching { adapter?.isEnabled == true }.getOrDefault(false)
 
     fun bluetoothUnavailableReason(): String? = when {
         adapter == null -> "This phone reports no Bluetooth adapter."
-        adapter?.isEnabled != true -> "Bluetooth is switched off. Turn it on to find the adapter."
         !hasPermissions() -> "Bluetooth permission is needed to list adapters."
+        runCatching { adapter?.isEnabled != true }.getOrDefault(true) ->
+            "Bluetooth is switched off. Turn it on to find the adapter."
         else -> null
     }
 
@@ -117,19 +119,18 @@ class BluetoothDiscovery(private val context: Context) {
     @SuppressLint("MissingPermission")
     fun startBleScan() {
         val bt = adapter
-        if (bt == null || !bt.isEnabled || !hasPermissions()) {
+        if (bt == null || !hasPermissions()) {
             _problem.value = bluetoothUnavailableReason()
             return
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return
-        if (ContextCompat.checkSelfPermission(context, android.Manifest.permission.BLUETOOTH_SCAN) ==
-            PackageManager.PERMISSION_DENIED
-        ) {
-            _problem.value = "Bluetooth scan permission is required to find a BLE adapter."
+        val enabled = runCatching { bt.isEnabled }.getOrDefault(false)
+        if (!enabled) {
+            _problem.value = "Bluetooth is switched off. Turn it on to find the adapter."
             return
         }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return
         stopBleScan()
-        val bleScanner = bt.bluetoothLeScanner
+        val bleScanner = runCatching { bt.bluetoothLeScanner }.getOrNull()
         if (bleScanner == null) {
             _problem.value = "This phone cannot scan for BLE devices."
             return

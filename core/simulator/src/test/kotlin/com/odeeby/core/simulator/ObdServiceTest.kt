@@ -242,6 +242,67 @@ class ObdServiceTest {
         }
     }
 
+    @Test
+    fun `a refused codes answer is reported and a clean read clears it`() = runTest {
+        // One shared ECU: the fake rebuilds its bus on every protocol change,
+        // so the factory must hand back the same object the test flips.
+        val ecu = FlickeringCodesEcu()
+        val fake = FakeAdapter(ecuFactory = { listOf(ecu) })
+        service(fake) { obd, _ ->
+            assertTrue("the malformed answer yields no codes", obd.storedDtcs().isEmpty())
+            val problem = obd.lastProblem
+            assertNotNull("the refusal must be visible", problem)
+            assertEquals("03", problem!!.request)
+            assertTrue("the reason is stated, got ${problem.reason}", problem.reason.contains("count byte"))
+
+            // Reading another mode must not erase a problem it did not find.
+            obd.pendingDtcs()
+            obd.permanentDtcs()
+            assertEquals("an unrelated clean read keeps the problem", problem, obd.lastProblem)
+
+            // The car answering the same request properly is what clears it.
+            ecu.malformed = false
+            assertEquals(listOf("P0301"), obd.storedDtcs().map { it.code })
+            assertNull("a clean read of the same request clears the problem", obd.lastProblem)
+        }
+    }
+
+    /**
+     * An engine ECU whose stored-codes answer is malformed while [malformed] is
+     * set: an even byte count on CAN means the count byte is missing, so the
+     * read path refuses to decode it rather than guessing.
+     */
+    private class FlickeringCodesEcu(
+        override val protocolId: String = "elm-0",
+    ) : SimulatedEcu {
+        var malformed: Boolean = true
+        private val real = ObdEcu(protocolId = protocolId)
+
+        override val name: String get() = real.name
+
+        override fun accepts(header: String?): Boolean = real.accepts(header)
+
+        override fun responseHeader(requestHeader: String?): String = real.responseHeader(requestHeader)
+
+        override fun handle(request: ByteArray, header: String?): ByteArray? =
+            if (malformed && request.firstOrNull()?.toInt()?.and(0xFF) == 0x03) {
+                com.odeeby.core.obd.Hex.decode("430102")
+            } else {
+                real.handle(request, header)
+            }
+    }
+
+    // Phase 3: the screen asks only for the mode 06 MIDs the car advertises.
+    @Test
+    fun `mode 06 advertised mids come from the 0600 bitmap`() = runTest {
+        val fake = car()
+        service(fake) { obd, _ ->
+            // The fixture advertises MID 0x01 only, so that is the only MID the
+            // screen will ask about.
+            assertEquals(setOf(0x01), obd.supportedMode06Mids())
+        }
+    }
+
     /** Two ECUs on the same bus, each with its own answer. */
     private fun twoCars(
         rpmEngine: Int = 1726,
@@ -263,6 +324,35 @@ class ObdServiceTest {
             )
         },
     )
+
+    @Test
+    fun `live read reports the ECU that actually answered when preferred is silent`() = runTest {
+        val fake = FakeAdapter(
+            ecuFactory = { selection ->
+                val id = "elm-${selection.atSp.lowercase()}"
+                listOf(
+                    object : SimulatedEcu {
+                        override val protocolId = id
+                        override val name = "Engine"
+                        override fun accepts(header: String?): Boolean = true
+                        override fun responseHeader(requestHeader: String?): String = "7E8"
+                        override fun handle(request: ByteArray, header: String?): ByteArray? = null
+                    },
+                    ObdEcu(protocolId = id, name = "Transmission", canResponseId = "7E9", rpm = 900),
+                )
+            },
+        )
+        service(fake) { obd, _ ->
+            val rpm = obd.readPid(0x0C)
+            assertNotNull("7E9 must answer when 7E8 is silent", rpm)
+            assertEquals(900.0, rpm!!.value!!, 0.001)
+            assertEquals("preferred stays 7E8", "7E8", obd.preferredEcu)
+            assertEquals("actual live ECU is the one that answered", "7E9", obd.lastLiveEcuId)
+            val status = obd.status()
+            assertNotNull(status)
+            assertEquals("readiness names the ECU that answered", "7E9", status!!.ecuId)
+        }
+    }
 
     // Test 10: live values come from one ECU but codes are merged, tagged.
     @Test

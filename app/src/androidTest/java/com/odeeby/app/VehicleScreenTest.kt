@@ -168,4 +168,20 @@ class VehicleScreenTest {
             "Live values and readiness are read from ECU 7E8; codes are merged from every ECU.",
         ).assertIsDisplayed()
     }
+
+    @Test
+    fun shows_live_and_readiness_ecus_when_they_differ() {
+        compose.setContent {
+            OdeebyTheme {
+                VehicleScreen(
+                    snapshot = DiagnosticsRepository.Snapshot(liveEcuId = "7E9", readinessEcuId = "7E8"),
+                    connected = true,
+                    actions = noActions,
+                )
+            }
+        }
+        compose.onNodeWithText(
+            "Live values read from ECU 7E9; readiness read from ECU 7E8; codes are merged from every ECU.",
+        ).assertIsDisplayed()
+    }
 }
