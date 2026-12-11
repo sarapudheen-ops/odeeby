@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
@@ -30,61 +31,58 @@ import com.odeeby.core.data.vehicle.PidRecord
 import com.odeeby.core.data.vehicle.ProfileSummary
 import com.odeeby.core.data.vehicle.VehicleModel
 
+private sealed interface CatalogDialog {
+    data class Add(val kind: String) : CatalogDialog
+    data class RenameBrand(val brand: Brand) : CatalogDialog
+    data class RenameModel(val model: VehicleModel) : CatalogDialog
+    data class EditPid(val record: PidRecord?) : CatalogDialog
+    data class DeleteBrand(val brand: Brand) : CatalogDialog
+    data class DeleteModel(val model: VehicleModel) : CatalogDialog
+    data class DeleteProfile(val profile: ProfileSummary) : CatalogDialog
+    data class DeletePid(val record: PidRecord) : CatalogDialog
+    data object AddAlias : CatalogDialog
+    data class RemoveAlias(val alias: String) : CatalogDialog
+}
+
 /** Brand → model → profile → PID browser and its edit dialogs. */
 @Composable
 fun CatalogBrowser(state: DatabaseUiState, viewModel: DatabaseViewModel) {
-    var adding by remember { mutableStateOf<String?>(null) }
-    var editingBrand by remember { mutableStateOf<Brand?>(null) }
-    var editingModel by remember { mutableStateOf<VehicleModel?>(null) }
-    var editingPid by remember { mutableStateOf<PidRecord?>(null) }
-    var deletingPid by remember { mutableStateOf<PidRecord?>(null) }
+    var dialog by remember { mutableStateOf<CatalogDialog?>(null) }
     val selection = state.selection
-
     when {
         selection.profile != null -> PidList(
             state = state,
             profile = selection.profile,
             viewModel = viewModel,
-            onAdd = { adding = "pid" },
-            onEdit = { editingPid = it },
-            onDelete = { deletingPid = it },
+            onAdd = { dialog = CatalogDialog.EditPid(null) },
+            onEdit = { dialog = CatalogDialog.EditPid(it) },
+            onDelete = { dialog = CatalogDialog.DeletePid(it) },
+            onAlias = { dialog = it },
         )
         selection.model != null -> ProfileList(
             state = state,
             model = selection.model,
             viewModel = viewModel,
-            onAdd = { adding = "profile" },
+            onAdd = { dialog = CatalogDialog.Add("profile") },
+            onDelete = { dialog = CatalogDialog.DeleteProfile(it) },
         )
         selection.brand != null -> ModelList(
             state = state,
             brand = selection.brand,
             viewModel = viewModel,
-            onAdd = { adding = "model" },
-            onEdit = { editingModel = it },
+            onAdd = { dialog = CatalogDialog.Add("model") },
+            onEdit = { dialog = CatalogDialog.RenameModel(it) },
+            onDelete = { dialog = CatalogDialog.DeleteModel(it) },
         )
         else -> BrandList(
             state = state,
             viewModel = viewModel,
-            onAdd = { adding = "brand" },
-            onEdit = { editingBrand = it },
+            onAdd = { dialog = CatalogDialog.Add("brand") },
+            onEdit = { dialog = CatalogDialog.RenameBrand(it) },
+            onDelete = { dialog = CatalogDialog.DeleteBrand(it) },
         )
     }
-
-    EditorDialogs(
-        adding = adding,
-        editingBrand = editingBrand,
-        editingModel = editingModel,
-        editingPid = editingPid,
-        deletingPid = deletingPid,
-        viewModel = viewModel,
-        dismiss = {
-            adding = null
-            editingBrand = null
-            editingModel = null
-            editingPid = null
-            deletingPid = null
-        },
-    )
+    CatalogEditorDialogs(dialog, viewModel) { dialog = null }
 }
 
 @Composable
@@ -93,13 +91,14 @@ private fun BrandList(
     viewModel: DatabaseViewModel,
     onAdd: () -> Unit,
     onEdit: (Brand) -> Unit,
+    onDelete: (Brand) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     LaunchedEffect(query) { viewModel.filterBrands(query) }
     CatalogListFrame("Brands", null, "Add brand", onAdd, query, { query = it }) {
         items(state.brands, key = { it.id }) { brand ->
-            CatalogRow(brand.name, "Brand ${brand.id}", { viewModel.selectBrand(brand) }) {
-                onEdit(brand)
+            CatalogRow(brand.name, "Brand ${brand.id}", { viewModel.selectBrand(brand) }, { onEdit(brand) }) {
+                onDelete(brand)
             }
         }
     }
@@ -112,13 +111,14 @@ private fun ModelList(
     viewModel: DatabaseViewModel,
     onAdd: () -> Unit,
     onEdit: (VehicleModel) -> Unit,
+    onDelete: (VehicleModel) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     LaunchedEffect(query) { viewModel.filterModels(query) }
     CatalogListFrame(brand.name, viewModel::backToBrands, "Add model", onAdd, query, { query = it }) {
         items(state.models, key = { it.id }) { model ->
-            CatalogRow(model.name, "Model ${model.id}", { viewModel.selectModel(model) }) {
-                onEdit(model)
+            CatalogRow(model.name, "Model ${model.id}", { viewModel.selectModel(model) }, { onEdit(model) }) {
+                onDelete(model)
             }
         }
     }
@@ -130,13 +130,15 @@ private fun ProfileList(
     model: VehicleModel,
     viewModel: DatabaseViewModel,
     onAdd: () -> Unit,
+    onDelete: (ProfileSummary) -> Unit,
 ) {
     CatalogListFrame(model.name, viewModel::backToModels, "Add profile", onAdd, "", null) {
-        items(state.profiles, key = { "${it.shard}/${it.docKey}" }) { profile ->
+        items(state.profiles, key = { it.key }) { profile ->
             CatalogRow(
-                profile.title,
-                "${profile.pidCount} PIDs · ${profile.aliases.firstOrNull().orEmpty()}",
-                { viewModel.selectProfile(profile) },
+                title = profile.title,
+                subtitle = "${profile.pidCount} PIDs · ${profile.aliases.firstOrNull().orEmpty()}",
+                onClick = { viewModel.selectProfile(profile) },
+                onDelete = { onDelete(profile) },
             )
         }
         if (state.profiles.isEmpty()) {
@@ -153,10 +155,26 @@ private fun PidList(
     onAdd: () -> Unit,
     onEdit: (PidRecord) -> Unit,
     onDelete: (PidRecord) -> Unit,
+    onAlias: (CatalogDialog) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     LaunchedEffect(query) { viewModel.filterPids(query) }
     CatalogListFrame(profile.title, viewModel::backToProfiles, "Add PID", onAdd, query, { query = it }) {
+        item {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text("Aliases: ${profile.aliases.joinToString(", ")}", style = MaterialTheme.typography.bodySmall)
+                LazyRow {
+                    item { TextButton(onClick = { onAlias(CatalogDialog.AddAlias) }) { Text("Add alias") } }
+                    if (profile.aliases.size > 1) {
+                        items(profile.aliases, key = { it }) { alias ->
+                            TextButton(onClick = { onAlias(CatalogDialog.RemoveAlias(alias)) }) {
+                                Text("Remove $alias")
+                            }
+                        }
+                    }
+                }
+            }
+        }
         items(state.pids, key = { it.seq }) { pid ->
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(12.dp)) {
@@ -216,6 +234,7 @@ private fun CatalogRow(
     subtitle: String,
     onClick: () -> Unit,
     onEdit: (() -> Unit)? = null,
+    onDelete: (() -> Unit)? = null,
 ) {
     Card(modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)) {
         Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -224,21 +243,70 @@ private fun CatalogRow(
                 if (subtitle.isNotEmpty()) Text(subtitle, style = MaterialTheme.typography.bodySmall)
             }
             onEdit?.let { TextButton(onClick = it) { Text("Rename") } }
+            onDelete?.let { TextButton(onClick = it) { Text("Delete") } }
         }
     }
 }
 
 @Composable
-private fun EditorDialogs(
-    adding: String?,
-    editingBrand: Brand?,
-    editingModel: VehicleModel?,
-    editingPid: PidRecord?,
-    deletingPid: PidRecord?,
+private fun CatalogEditorDialogs(
+    dialog: CatalogDialog?,
     viewModel: DatabaseViewModel,
     dismiss: () -> Unit,
 ) {
-    when (adding) {
+    when (dialog) {
+        null -> Unit
+        is CatalogDialog.Add -> AddCatalogDialog(dialog.kind, viewModel, dismiss)
+        is CatalogDialog.RenameBrand -> CatalogFormDialog(
+            "Rename brand",
+            listOf(FormField("Brand name", dialog.brand.name)),
+            dismiss,
+        ) {
+            viewModel.renameBrand(dialog.brand, it[0])
+            dismiss()
+        }
+        is CatalogDialog.RenameModel -> CatalogFormDialog(
+            "Rename model",
+            listOf(FormField("Model name", dialog.model.name)),
+            dismiss,
+        ) {
+            viewModel.renameModel(dialog.model, it[0])
+            dismiss()
+        }
+        is CatalogDialog.EditPid -> PidEditorDialog(dialog.record, dismiss) {
+            viewModel.savePid(dialog.record, it)
+            dismiss()
+        }
+        is CatalogDialog.DeleteBrand -> DeleteCatalogDialog("brand ${dialog.brand.name}", dismiss) {
+            viewModel.deleteBrand(dialog.brand)
+            dismiss()
+        }
+        is CatalogDialog.DeleteModel -> DeleteCatalogDialog("model ${dialog.model.name}", dismiss) {
+            viewModel.deleteModel(dialog.model)
+            dismiss()
+        }
+        is CatalogDialog.DeleteProfile -> DeleteCatalogDialog("profile ${dialog.profile.title}", dismiss) {
+            viewModel.deleteProfile(dialog.profile)
+            dismiss()
+        }
+        is CatalogDialog.DeletePid -> DeleteCatalogDialog("PID ${dialog.record.displayName}", dismiss) {
+            viewModel.deletePid(dialog.record)
+            dismiss()
+        }
+        CatalogDialog.AddAlias -> CatalogFormDialog("Add alias", listOf(FormField("Alias")), dismiss) {
+            viewModel.addProfileAlias(it[0])
+            dismiss()
+        }
+        is CatalogDialog.RemoveAlias -> DeleteCatalogDialog("alias ${dialog.alias}", dismiss) {
+            viewModel.removeProfileAlias(dialog.alias)
+            dismiss()
+        }
+    }
+}
+
+@Composable
+private fun AddCatalogDialog(kind: String, viewModel: DatabaseViewModel, dismiss: () -> Unit) {
+    when (kind) {
         "brand" -> CatalogFormDialog("Add brand", listOf(FormField("Brand name")), dismiss) {
             viewModel.addBrand(it[0])
             dismiss()
@@ -255,34 +323,13 @@ private fun EditorDialogs(
             viewModel.addProfile(it[0])
             dismiss()
         }
-        "pid" -> PidEditorDialog(null, dismiss) {
-            viewModel.savePid(null, it)
-            dismiss()
-        }
     }
-    editingBrand?.let { brand ->
-        CatalogFormDialog("Rename brand", listOf(FormField("Brand name", brand.name)), dismiss) {
-            viewModel.renameBrand(brand, it[0])
-            dismiss()
-        }
-    }
-    editingModel?.let { model ->
-        CatalogFormDialog("Rename model", listOf(FormField("Model name", model.name)), dismiss) {
-            viewModel.renameModel(model, it[0])
-            dismiss()
-        }
-    }
-    editingPid?.let { pid ->
-        PidEditorDialog(pid, dismiss) {
-            viewModel.savePid(pid, it)
-            dismiss()
-        }
-    }
-    deletingPid?.let { pid ->
-        CatalogFormDialog("Type DELETE to remove ${pid.displayName}", listOf(FormField("Confirmation")), dismiss) {
-            if (it[0] == "DELETE") viewModel.deletePid(pid)
-            dismiss()
-        }
+}
+
+@Composable
+private fun DeleteCatalogDialog(target: String, dismiss: () -> Unit, confirm: () -> Unit) {
+    CatalogFormDialog("Type DELETE to remove $target", listOf(FormField("Confirmation")), dismiss) {
+        if (it[0] == "DELETE") confirm() else dismiss()
     }
 }
 
@@ -300,6 +347,18 @@ private fun PidEditorDialog(record: PidRecord?, onDismiss: () -> Unit, onSave: (
         FormField("Offset", form.offset),
         FormField("Minimum", form.minimum),
         FormField("Maximum", form.maximum),
+        FormField("Data length", form.dataLength),
+        FormField("Bits", form.bits),
+        FormField("Bit index", form.bitIndex),
+        FormField("Function", form.function),
+        FormField("Round", form.round),
+        FormField("Signed (true/false)", form.signed),
+        FormField("Response bytes (true/false)", form.responseBytes),
+        FormField("ABRP role", form.abrpRole),
+        FormField("Text values", form.textValues),
+        FormField("Skip cycles", form.skipCycles),
+        FormField("Before command", form.beforeCommand),
+        FormField("After command", form.afterCommand),
     )
     CatalogFormDialog(if (record == null) "Add PID" else "Edit PID", fields, onDismiss) { values ->
         onSave(
@@ -314,6 +373,18 @@ private fun PidEditorDialog(record: PidRecord?, onDismiss: () -> Unit, onSave: (
                 offset = values[7],
                 minimum = values[8],
                 maximum = values[9],
+                dataLength = values[10],
+                bits = values[11],
+                bitIndex = values[12],
+                function = values[13],
+                round = values[14],
+                signed = values[15],
+                responseBytes = values[16],
+                abrpRole = values[17],
+                textValues = values[18],
+                skipCycles = values[19],
+                beforeCommand = values[20],
+                afterCommand = values[21],
             ),
         )
     }
