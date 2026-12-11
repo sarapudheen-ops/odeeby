@@ -113,9 +113,15 @@ private fun BrandList(
 ) {
     var query by remember { mutableStateOf("") }
     LaunchedEffect(query) { viewModel.filterBrands(query) }
-    CatalogListFrame(0, "Brands", null, "Add brand", onAdd, query) {
-        query = it
-    } {
+    CatalogListFrame(
+        level = "brands",
+        title = "Brands",
+        onBack = null,
+        addLabel = "Add brand",
+        onAdd = onAdd,
+        query = query,
+        onQueryChange = { query = it },
+    ) {
         items(state.brands, key = { it.id }) { brand ->
             CatalogRow(brand.name, "Brand ${brand.id}", { viewModel.selectBrand(brand) }) {
                 onEdit(brand)
@@ -134,9 +140,15 @@ private fun ModelList(
 ) {
     var query by remember { mutableStateOf("") }
     LaunchedEffect(query) { viewModel.filterModels(query) }
-    CatalogListFrame(brand.id, brand.name, viewModel::backToBrands, "Add model", onAdd, query) {
-        query = it
-    } {
+    CatalogListFrame(
+        level = brand.id,
+        title = brand.name,
+        onBack = viewModel::backToBrands,
+        addLabel = "Add model",
+        onAdd = onAdd,
+        query = query,
+        onQueryChange = { query = it },
+    ) {
         items(state.models, key = { it.id }) { model ->
             CatalogRow(model.name, "Model ${model.id}", { viewModel.selectModel(model) }) {
                 onEdit(model)
@@ -152,7 +164,15 @@ private fun ProfileList(
     viewModel: DatabaseViewModel,
     onAdd: () -> Unit,
 ) {
-    CatalogListFrame(model.id, model.name, viewModel::backToModels, "Add profile", onAdd, "", null) {
+    CatalogListFrame(
+        level = model.id,
+        title = model.name,
+        onBack = viewModel::backToModels,
+        addLabel = "Add profile",
+        onAdd = onAdd,
+        query = "",
+        onQueryChange = null,
+    ) {
         items(state.profiles, key = { "${it.shard}/${it.docKey}" }) { profile ->
             CatalogRow(
                 profile.title,
@@ -183,9 +203,15 @@ private fun PidList(
 ) {
     var query by remember { mutableStateOf("") }
     LaunchedEffect(query) { viewModel.filterPids(query) }
-    CatalogListFrame(profile.docKey.hashCode(), profile.title, viewModel::backToProfiles, "Add PID", onAdd, query) {
-        query = it
-    } {
+    CatalogListFrame(
+        level = profile.docKey,
+        title = profile.title,
+        onBack = viewModel::backToProfiles,
+        addLabel = "Add PID",
+        onAdd = onAdd,
+        query = query,
+        onQueryChange = { query = it },
+    ) {
         items(state.pids, key = { it.seq }) { pid ->
             OdeebyCard {
                 Text(pid.displayName, style = OdeebyType.cardTitle, color = Odeeby.colors.text)
@@ -207,7 +233,7 @@ private fun PidList(
 
 @Composable
 private fun CatalogListFrame(
-    level: Int,
+    level: Any,
     title: String,
     onBack: (() -> Unit)?,
     addLabel: String,
@@ -217,7 +243,8 @@ private fun CatalogListFrame(
     content: LazyListScope.() -> Unit,
 ) {
     // One scroll state per level: drilling into a model must not leave the
-    // brand list scrolled halfway down when you come back to it.
+    // brand list scrolled halfway down when you come back to it. The key is
+    // whatever identifies this level (brand id, model id, profile key).
     val listState = rememberLazyListState()
     LaunchedEffect(level) { listState.scrollToItem(0) }
     Column(Modifier.fillMaxSize()) {

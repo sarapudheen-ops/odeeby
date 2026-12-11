@@ -58,7 +58,7 @@ fun OdeebyIconView(
             cap = StrokeCap.Round,
             join = StrokeJoin.Round,
         )
-        fun p(x: Float, y: Float) = Offset(x * unit, y * unit)
+        val p = { x: Float, y: Float -> Offset(x * unit, y * unit) }
         drawIcon(icon, tint, stroke, unit, p)
     }
 }
