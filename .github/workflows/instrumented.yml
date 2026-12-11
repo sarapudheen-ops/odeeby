@@ -100,7 +100,8 @@ jobs:
           # trace and hides the reason.
           interesting = re.compile(
               r"^e: |^w: |error|fail|fatal|denied|refused|timeout|timed out|panic|abort|"
-              r"INSTALL_|exited|not found|cannot|unable|KVM|crash",
+              r"INSTALL_|exited|not found|cannot|unable|KVM|crash|"
+              r"^[A-Za-z0-9_.]+ > .*FAILED$|junit.framework|AssertionError|ComposeTimeout",
               re.IGNORECASE,
           )
 
