@@ -74,7 +74,9 @@ class DtcRepositoryTest {
         assertEquals(
             "one page never returns more than its limit",
             true,
-            catalog.dtcs.searchDescriptions(limit = 2, afterKey = seen[1].key).items.size <= 2,
+            catalog.dtcs
+                .searchDescriptions(limit = 2, afterKey = catalog.dtcs.searchDescriptions(limit = 2).nextKey)
+                .items.size <= 2,
         )
     }
 

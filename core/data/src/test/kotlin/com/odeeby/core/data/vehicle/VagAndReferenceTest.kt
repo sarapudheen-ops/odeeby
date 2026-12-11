@@ -69,7 +69,16 @@ class VagAndReferenceTest {
         assertEquals(listOf(0, 1), first.items.map { it.seq })
         assertEquals(listOf(2), catalog.vag.items(0, limit = 2, afterSeq = first.nextKey?.toInt()).items.map { it.seq })
         assertEquals(2, catalog.vag.items(0, search = "torque").items.size)
-        assertEquals(2, catalog.vag.countItems(0, search = "torque"))
+        assertEquals(
+            "the count and the page are computed from the same predicate",
+            2,
+            catalog.vag.countItems(0, search = "torque"),
+        )
+        assertEquals(
+            "searching by a code finds the one row that uses it",
+            1,
+            catalog.vag.items(0, search = "P133600").items.size,
+        )
         assertEquals(2, catalog.vag.items(0, search = "P14").items.size)
         assertEquals(1, catalog.vag.items(0, search = "Клапан").items.size)
         assertEquals(0, catalog.vag.items(0, search = "nothing-matches").items.size)
