@@ -72,18 +72,18 @@ internal object CatalogAssetInstaller {
      */
     fun ensureInstalled(context: Context, target: File = databaseFile(context)): String {
         target.parentFile?.mkdirs()
-        val assetVersion = readAssetVersion(context)
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val installedVersion = prefs.getInt(KEY_VERSION, 0)
         val installedSha = prefs.getString(KEY_SHA, null)
         val assetSha = assetDigest(context)
+        if (target.exists() && installedVersion > 0 && installedSha == assetSha) {
+            return "asset version $installedVersion already installed"
+        }
+        val assetVersion = readAssetVersion(context)
         if (!target.exists()) {
             installFresh(context, target)
             prefs.edit().putInt(KEY_VERSION, assetVersion).putString(KEY_SHA, assetSha).apply()
             return "installed asset version $assetVersion"
-        }
-        if (installedVersion >= assetVersion && installedSha == assetSha) {
-            return "asset version $assetVersion already installed"
         }
         if (installedVersion <= 0) {
             // A database written by an older build of the app: adopt it rather
@@ -95,6 +95,20 @@ internal object CatalogAssetInstaller {
         prefs.edit().putInt(KEY_VERSION, assetVersion).putString(KEY_SHA, assetSha).apply()
         return "upgraded asset version $installedVersion to $assetVersion"
     }
+
+    /**
+     * The version recorded for the installed asset, or [UNVERSIONED].
+     *
+     * Reading the asset's own metadata means decompressing 139 MB. By the time
+     * [identity] or the database screen asks, [ensureInstalled] has already
+     * compared the asset SHA and recorded the version, so the preference is the
+     * same value without touching the asset again.
+     */
+    fun installedVersion(context: Context): Int =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getInt(KEY_VERSION, 0)
+            .takeIf { it > 0 }
+            ?: UNVERSIONED
 
     /** The version the bundled asset declares, or [UNVERSIONED]. */
     fun readAssetVersion(context: Context): Int = runCatching {

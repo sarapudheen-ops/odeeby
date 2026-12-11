@@ -66,13 +66,18 @@ class VehicleCatalog(context: Context) : Closeable {
         profileAliases = count("profile_aliases"),
     )
 
-    fun identity(): CatalogIdentity = CatalogIdentity(
-        schemaVersion = CatalogAssetInstaller.readInstalledVersion(database),
-        bundledAssetVersion = CatalogAssetInstaller.readAssetVersion(appContext),
-        installedAssetVersion = CatalogAssetInstaller.readInstalledVersion(database),
-        fileSizeBytes = CatalogAssetInstaller.databaseFile(appContext).length(),
-        userEdited = CatalogAssetInstaller.hasUserChanges(database),
-    )
+    fun identity(): CatalogIdentity {
+        // Opening the database runs the install/upgrade check, which records the
+        // asset version. Reading it back avoids decompressing the asset again.
+        val db = database
+        return CatalogIdentity(
+            schemaVersion = CatalogAssetInstaller.readInstalledVersion(db),
+            bundledAssetVersion = CatalogAssetInstaller.installedVersion(appContext),
+            installedAssetVersion = CatalogAssetInstaller.readInstalledVersion(db),
+            fileSizeBytes = CatalogAssetInstaller.databaseFile(appContext).length(),
+            userEdited = CatalogAssetInstaller.hasUserChanges(db),
+        )
+    }
 
     // ------------------------------------------------------------ brands ---
 
