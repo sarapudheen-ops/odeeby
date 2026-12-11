@@ -65,12 +65,45 @@ class ObdDecodeTest {
     }
 
     @Test
-    fun `readiness keeps a contradictory layout raw instead of guessing`() {
-        // A0-A2 set (availability in A) while B2-B0 are clear (unavailable in B).
+    fun `a diesel with stored codes still decodes a known layout`() {
+        // A=0x07 (7 codes). This tripped the removed heuristic: the diesel bit
+        // is set, the support bits are clear, and A carries a non-zero count.
         val status = ObdDecode.readiness(Hex.decode("07080000"))!!
-        assertFalse(status.layoutKnown)
-        assertTrue("nothing may be claimed complete", status.monitors.none { it.complete })
+        assertTrue(status.layoutKnown)
+        assertFalse(status.milOn)
+        assertEquals(7, status.dtcCount)
+        assertTrue("the compression-ignition table is in use", status.monitors.none { it.name == "Catalyst" })
+        assertTrue("no support bits, so nothing is claimed complete", status.monitors.none { it.complete })
         assertEquals(4, status.raw.size)
+    }
+
+    @Test
+    fun `byte B high nibble marks the continuous monitors incomplete`() {
+        // B = 0x77: all three supported in the low nibble, none complete in
+        // the high nibble. A swapped implementation reports all three ready.
+        val status = ObdDecode.readiness(Hex.decode("00770000"))!!
+        val core = status.monitors.take(3)
+        assertEquals(listOf("Misfire", "Fuel System", "Components"), core.map { it.name })
+        assertTrue("all three continuous monitors are supported", core.all { it.supported })
+        val incomplete = status.monitors.filter { it.supported && !it.complete }.map { it.name }
+        assertEquals(listOf("Misfire", "Fuel System", "Components"), incomplete)
+    }
+
+    @Test
+    fun `byte B low nibble marks support and bit 7 is ignored`() {
+        // B = 0x87: reserved bit 7 set, support bits set, ready bits clear.
+        val status = ObdDecode.readiness(Hex.decode("00870000"))!!
+        val core = status.monitors.take(3)
+        assertEquals(listOf("Misfire", "Fuel System", "Components"), core.map { it.name })
+        assertTrue("all three continuous monitors are supported", core.all { it.supported })
+        assertTrue("bits 4-6 clear means complete", core.all { it.complete })
+    }
+
+    @Test
+    fun `unsupported continuous monitors are never claimed complete`() {
+        val status = ObdDecode.readiness(Hex.decode("00000000"))!!
+        assertTrue(status.monitors.none { it.supported })
+        assertTrue(status.monitors.none { it.complete })
     }
 
     @Test
@@ -157,6 +190,27 @@ class ObdDecodeTest {
     @Test
     fun `ecu name trims trailing NULs`() {
         assertEquals("ECM", ObdDecode.ecuName(listOf("ECM".toByteArray() + ByteArray(2))))
+    }
+
+    @Test
+    fun `mode 09 PID 00 keeps all four bitmap bytes`() {
+        // PID 00 reports the supported-information-type bitmap and, unlike the
+        // data PIDs, carries no item-count byte: "49 00" is followed by the
+        // four bitmap bytes directly. Stripping a count byte here left three
+        // bytes, so the caller's ">= 4" check always failed and every vehicle
+        // fell back to the assumed type list.
+        val payload = Hex.decode("49002A000000")
+        val bitmap = ObdDecode.mode09Items(payload, 0x00)
+        assertNotNull(bitmap)
+        assertEquals("2A000000", Hex.encode(bitmap!!))
+    }
+
+    @Test
+    fun `mode 09 data PIDs still strip the item count`() {
+        // VIN carries "<service> <pid> <count> <data>", so the count byte is
+        // not data and the existing behaviour must not change.
+        val payload = Hex.decode("490205314731")
+        assertEquals("314731", Hex.encode(ObdDecode.mode09Items(payload, 0x02)!!))
     }
 
     @Test

@@ -13,6 +13,7 @@ import com.odeeby.core.obd.WriteRequest
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
@@ -33,6 +34,39 @@ class AdapterSessionTest {
         assertEquals("12.6V", caps!!.batteryVoltage)
         assertTrue(caps.supportedVtCommands.contains("VTVERS"))
         assertTrue(caps.unsupportedVtCommands.any { it.startsWith("VTP291") })
+        s.close()
+    }
+
+    @Test
+    fun `init never transmits a factory reset or bootloader macro`() = runTest {
+        val fake = FakeAdapter()
+        fake.connect()
+        val s = session(fake)
+        s.initialize()
+        val sent = fake.written.map { it.trim().uppercase() }
+        assertTrue("VTFACT must never be sent: $sent", sent.none { it == "VTFACT" })
+        assertTrue("VTBOOT must never be sent: $sent", sent.none { it == "VTBOOT" })
+        assertTrue("VTBR must never be sent: $sent", sent.none { it == "VTBR" })
+        // They are still reported, so the handoff document says what was skipped.
+        val unsupported = s.capabilities.value!!.unsupportedVtCommands
+        assertTrue(unsupported.any { it.startsWith("VTFACT") })
+        assertTrue(unsupported.any { it.startsWith("VTBOOT") })
+        s.close()
+    }
+
+    @Test
+    fun `the buffer-size probe sends nothing at all`() = runTest {
+        // STBRR is not an STN command (the read-only report is STPBRR, and
+        // STBRR matches the blocklisted STBR fragment). The previous code sent
+        // it and parsed "no digits" into a silent null, so the "~N bytes"
+        // label never had a real number behind it.
+        val fake = FakeAdapter()
+        fake.connect()
+        val s = session(fake)
+        s.initialize()
+        val sent = fake.written.map { it.trim().uppercase() }
+        assertTrue("STBRR must not be sent: $sent", sent.none { it == "STBRR" })
+        assertNull("the buffer size is deliberately unknown", s.capabilities.value!!.maxLongRequestBytes)
         s.close()
     }
 

@@ -62,6 +62,13 @@ object CommandBlocklist {
         // STN baud-rate / baud-probe commands: STPBR sets the UART speed,
         // STPBRR only reports it, but the pair is safer to block together.
         "STPBR", "STBR", "ATBD", "ATIB", "ATWM", "ATKW", "ATSW",
+        // Flow-control frames the user dictates: ATFCSD sets the DATA bytes the
+        // adapter puts on the bus and ATFCSM2/3 make it transmit frames
+        // unprompted. The app configures flow control itself for multi-frame
+        // reads (AdapterSession.setFlowControl) from known-good constants, and
+        // never routes it through the terminal; a user typing arbitrary bytes
+        // into the terminal is a different thing and is refused.
+        "ATFCS",
         // VT vendor macros that change the adapter's serial or init timing.
         "VTIMSP", "VTIIAP", "VTISOSI", "VTP291", "VTISO", "VTBR",
     )
@@ -74,10 +81,13 @@ object CommandBlocklist {
     private val allowedReadPrefixes = listOf(
         // Show the adapter's own state.
         "ATRV", "ATDP", "ATI", "AT@1", "AT@2",
-        // CAN addressing and flow control: changing these changes routing,
-        // not the vehicle, and a mechanic needs them to talk to one module.
-        "ATSH", "ATCP", "ATCRA", "ATCF", "ATCM", "ATCEA", "ATAR",
-        "ATFCSH", "ATFCSD", "ATFCSM",
+        // CAN addressing: changing these changes routing, not the vehicle, and
+        // a mechanic needs them to talk to one module. What is deliberately not
+        // here: ATFCS* (frame authoring, blocked above), and the ATCF family -
+        // ATCFhhh/ATCFC hhh take arbitrary filter bytes and ATCFC0/1 toggle
+        // automatic flow control, none of which is a read. The session sends
+        // ATCFC1 itself in restoreNeutralState(); the terminal does not need it.
+        "ATSH", "ATCP", "ATCRA", "ATCM", "ATCEA", "ATAR",
         // Timing and formatting that only affects how answers are printed.
         "ATST", "ATAT", "ATAL", "ATCAF",
         // ELM protocol selection (ATSP0..C); the reset forms are blocked above.
@@ -165,6 +175,8 @@ object CommandBlocklist {
                     "a programming session (1002) lets an ECU accept new software."
             cmd.startsWith("32") -> "0x32 stops a running routine and changes the vehicle state."
             cmd.contains("ATBD") -> "ATBD dumps the adapter's buffer and can stall the link."
+            cmd.contains("ATFCS") ->
+                "Flow-control commands set the bytes the adapter transmits. Read-only queries only."
             cmd.contains("STPBR") || cmd.contains("STBR") -> "Baud-rate commands can make the adapter unreachable until a power cycle."
             cmd.contains("ATPP") -> "Programmable parameter writes can change adapter protocol behaviour."
             cmd.contains("STSL") || cmd.contains("STSLEEP") ->
@@ -298,13 +310,19 @@ fun interface PreconditionProvider {
 }
 
 /**
- * The single choke point for write safety. The session layer calls
- * [evaluate] for every non-read request and refuses to put bytes on the bus
- * unless it returns [GateDecision.Allowed].
+ * The single choke point a write must pass: [evaluate] returns a
+ * [GateDecision.Allowed] only after expert mode, fresh and safe preconditions,
+ * an explicit confirmation and a request-bound [WriteGrant].
  *
- * The raw terminal deliberately has no path to obtain a grant: [evaluate]
+ * NOT YET WIRED. No production code calls [evaluate]; the only callers are
+ * tests. The app ships no write feature at all, so nothing can reach the bus
+ * through a missing gate today. M6 is what connects this class to the session
+ * layer, and until that happens this KDoc must not be read as proof that
+ * writes are enforced.
+ *
+ * When it is wired, the raw terminal still has no path to a grant: [evaluate]
  * only accepts a [WriteRequest] built by a named feature with its own
- * preconditions, and the terminal sends read-only payloads only.
+ * preconditions.
  */
 class SafetyGate(
     private val clock: Clock = Clock.systemUTC(),

@@ -71,6 +71,16 @@ class TerminalTest {
     }
 
     @Test
+    fun `refuses flow-control frames from the terminal`() {
+        // The whole point: a read-only terminal cannot put authored bytes on
+        // the CAN bus. ATFCSD alone is enough to send an arbitrary payload in a
+        // flow-control frame once a multi-frame exchange is running.
+        listOf("ATFCSD000000", "ATFCSH7E0", "ATFCSM2").forEach {
+            assertNotNull("$it must be refused", terminal.review(it).refusal)
+        }
+    }
+
+    @Test
     fun `refuses unknown commands and junk`() {
         assertNotNull(terminal.review("HELLO").refusal)
         assertNotNull(terminal.review("ZZZ").refusal)

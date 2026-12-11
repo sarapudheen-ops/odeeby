@@ -34,9 +34,14 @@ in `tools/`; it turns the Gradle XML results into the CI summary.
 
 ## Safety
 
-Read-only by default. Every non-read request must pass `SafetyGate` with a one-shot,
-request-bound `WriteGrant`. Clearing codes, actuator tests and coding are separately gated.
-Identification DIDs are read-only except F198/F199. The raw terminal cannot obtain a grant.
+Read-only, enforced by what the app can do rather than by what it promises. Every data
+service the app sends is a read (mode 01-0A, UDS 0x22/0x19/0x3E, KWP 0x1A/0x21), and the raw
+terminal refuses anything else with a reason.
+
+`SafetyGate` exists and is tested but is **not yet wired**: no write feature ships, so no code
+path can reach a write at all, and nothing in the app mints a `WriteGrant`. Clearing codes,
+actuator tests, coding and ECU resets are unbuilt (M6). The gate becomes load-bearing the day
+the first write feature lands, and not before.
 
 ## Vehicle catalog
 

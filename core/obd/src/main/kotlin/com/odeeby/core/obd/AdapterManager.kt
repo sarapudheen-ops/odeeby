@@ -31,8 +31,9 @@ data class AdapterState(
  * Owns one adapter connection for the whole app.
  *
  * Everything here is read-only: it connects, initialises, reads the battery
- * voltage and can run the protocol self-test. Write paths live behind
- * [SafetyGate] and are not reachable from this class.
+ * voltage and can run the protocol self-test. No write path exists here, and
+ * no [WriteGrant] is ever minted or consumed in this class - the app ships no
+ * write feature, so there is nothing for [SafetyGate] to guard yet.
  *
  * Pure Kotlin on purpose, so the entire connect/init/self-test flow is unit
  * tested against the simulated adapter in :core:simulator.

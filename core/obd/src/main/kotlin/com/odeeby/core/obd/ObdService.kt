@@ -3,8 +3,8 @@ package com.odeeby.core.obd
 /**
  * Read-only OBD-II (SAE J1979) interrogation built on a live [AdapterSession].
  *
- * Every method here is a *read*. Clearing codes is a write and lives behind
- * [SafetyGate]; this class has no code path that can change the car.
+ * Every method here is a *read*. Clearing codes would be a write; it does not
+ * exist yet, and this class has no code path that can change the car.
  *
  * Responses are assembled by [ResponseAssembler] from what the adapter
  * actually prints — CAN frames with ISO-TP framing, STN segments, or legacy
@@ -286,13 +286,24 @@ class ObdService(
 
     private data class Chunk(val ecuId: String?, val chunk: ByteArray)
 
+    /**
+     * The information types the car advertises, from the `0900` bitmap.
+     *
+     * PID 00 carries no item-count byte: `49 00` is followed by the four
+     * bitmap bytes directly, so the bitmap is payload[2..5]. The preferred ECU
+     * is chosen the same way as the live values, because the VIN and the
+     * identity items are read from that module and its bitmap is the one that
+     * describes them.
+     */
     private suspend fun mode09SupportedTypes(): Set<Int> {
-        val answer = request("0900").firstWithService(0x49) ?: return DEFAULT_INFO_TYPES
-        val item = ObdDecode.mode09Items(answer.payload, 0x00) ?: return DEFAULT_INFO_TYPES
-        if (item.size < 4) return DEFAULT_INFO_TYPES
+        val answers = request("0900").answersWithService(0x49)
+            .filter { it.payload.size >= 6 && (it.payload[1].toInt() and 0xFF) == 0x00 }
+        val answer = answers.firstOrNull { it.ecuId == preferredEcu } ?: answers.firstOrNull()
+            ?: return DEFAULT_INFO_TYPES
+        val bitmap = answer.payload.copyOfRange(2, 6)
         val types = sortedSetOf<Int>()
         for (bit in 0 until 32) {
-            if (readInt(item, 0) shr (31 - bit) and 1 == 1) types.add(bit + 1)
+            if (readInt(bitmap, 0) shr (31 - bit) and 1 == 1) types.add(bit + 1)
         }
         return types.ifEmpty { DEFAULT_INFO_TYPES }
     }

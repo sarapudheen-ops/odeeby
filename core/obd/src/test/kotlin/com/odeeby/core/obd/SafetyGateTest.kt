@@ -185,6 +185,35 @@ class SafetyGateTest {
     }
 
     @Test
+    fun `terminal refuses flow-control authoring`() {
+        // ATFCSD sets the data bytes the adapter puts on the bus and ATFCSM2/3
+        // make it transmit without a request. A "read-only" terminal must not
+        // be able to author a frame, whatever the header is.
+        listOf("ATFCSD000000", "ATFCSD300000", "ATFCSH7E0", "ATFCSM1", "ATFCSM2", "ATFCSM3").forEach {
+            assertTrue("$it should be blocked", CommandBlocklist.isBlocked(it))
+        }
+        assertTrue(CommandBlocklist.reasonFor("ATFCSM2").contains("Flow-control"))
+    }
+
+    @Test
+    fun `terminal refuses receive filters and automatic flow-control toggles`() {
+        // ATCF specifies raw filter bytes; ATCFC0/1 toggle automatic flow
+        // control. Neither is a read, so neither belongs in a read-only tool.
+        // The session sends ATCFC1 itself when restoring a neutral bus state.
+        listOf("ATCF7E8", "ATCFC0", "ATCFC1", "ATFCR7E8").forEach {
+            assertTrue("$it should be blocked", CommandBlocklist.isBlocked(it))
+        }
+    }
+
+    @Test
+    fun `terminal still allows the read-only addressing it needs`() {
+        // Dropping ATFCS* must not cost a mechanic the routing commands.
+        listOf("ATSH7E0", "ATCRA7E8", "ATSP6", "ATAL", "ATST64", "ATRV").forEach {
+            assertFalse("$it should be allowed", CommandBlocklist.isBlocked(it))
+        }
+    }
+
+    @Test
     fun `terminal blocks state-changing diagnostic payloads`() {
         // Payload to reason; every entry must be refused by the raw terminal.
         val payloads = mapOf(
