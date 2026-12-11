@@ -196,6 +196,16 @@ class SafetyGateTest {
     }
 
     @Test
+    fun `terminal refuses receive filters and automatic flow-control toggles`() {
+        // ATCF specifies raw filter bytes; ATCFC0/1 toggle automatic flow
+        // control. Neither is a read, so neither belongs in a read-only tool.
+        // The session sends ATCFC1 itself when restoring a neutral bus state.
+        listOf("ATCF7E8", "ATCFC0", "ATCFC1", "ATFCR7E8").forEach {
+            assertTrue("$it should be blocked", CommandBlocklist.isBlocked(it))
+        }
+    }
+
+    @Test
     fun `terminal still allows the read-only addressing it needs`() {
         // Dropping ATFCS* must not cost a mechanic the routing commands.
         listOf("ATSH7E0", "ATCRA7E8", "ATSP6", "ATAL", "ATST64", "ATRV").forEach {

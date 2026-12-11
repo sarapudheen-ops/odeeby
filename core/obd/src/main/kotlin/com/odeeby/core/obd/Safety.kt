@@ -62,10 +62,12 @@ object CommandBlocklist {
         // STN baud-rate / baud-probe commands: STPBR sets the UART speed,
         // STPBRR only reports it, but the pair is safer to block together.
         "STPBR", "STBR", "ATBD", "ATIB", "ATWM", "ATKW", "ATSW",
-        // Flow-control frames: ATFCSD sets the DATA bytes the adapter puts on
-        // the bus, and ATFCSM2/3 make it transmit frames unprompted. A mechanic
-        // needs flow control to talk to one module, but not to author the
-        // frame, so the whole ATFCS family is refused from the terminal.
+        // Flow-control frames the user dictates: ATFCSD sets the DATA bytes the
+        // adapter puts on the bus and ATFCSM2/3 make it transmit frames
+        // unprompted. The app configures flow control itself for multi-frame
+        // reads (AdapterSession.setFlowControl) from known-good constants, and
+        // never routes it through the terminal; a user typing arbitrary bytes
+        // into the terminal is a different thing and is refused.
         "ATFCS",
         // VT vendor macros that change the adapter's serial or init timing.
         "VTIMSP", "VTIIAP", "VTISOSI", "VTP291", "VTISO", "VTBR",
@@ -80,9 +82,11 @@ object CommandBlocklist {
         // Show the adapter's own state.
         "ATRV", "ATDP", "ATI", "AT@1", "AT@2",
         // CAN addressing: changing these changes routing, not the vehicle, and
-        // a mechanic needs them to talk to one module. Flow-control authoring
-        // (ATFCS*) and the broad ATFCR/ATCF receive-filter prefixes are absent
-        // on purpose: their arguments are arbitrary bytes, not read queries.
+        // a mechanic needs them to talk to one module. What is deliberately not
+        // here: ATFCS* (frame authoring, blocked above), and the ATCF family -
+        // ATCFhhh/ATCFC hhh take arbitrary filter bytes and ATCFC0/1 toggle
+        // automatic flow control, none of which is a read. The session sends
+        // ATCFC1 itself in restoreNeutralState(); the terminal does not need it.
         "ATSH", "ATCP", "ATCRA", "ATCM", "ATCEA", "ATAR",
         // Timing and formatting that only affects how answers are printed.
         "ATST", "ATAT", "ATAL", "ATCAF",
