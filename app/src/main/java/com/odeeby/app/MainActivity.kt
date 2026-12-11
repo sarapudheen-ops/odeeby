@@ -9,39 +9,58 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.odeeby.app.ui.adapter.AdapterActions
 import com.odeeby.app.ui.adapter.AdapterList
 import com.odeeby.app.ui.adapter.AdapterScreen
+import com.odeeby.app.ui.adapter.AdapterUiState
 import com.odeeby.app.ui.adapter.AdapterViewModel
 import com.odeeby.app.ui.adapter.SelfTestScreen
+import com.odeeby.app.ui.components.AppTab
+import com.odeeby.app.ui.components.AppTabBar
+import com.odeeby.app.ui.components.StatusChip
+import com.odeeby.app.ui.components.Tone
 import com.odeeby.app.ui.database.DatabaseScreen
 import com.odeeby.app.ui.diagnostics.VehicleActions
 import com.odeeby.app.ui.diagnostics.VehicleScreen
 import com.odeeby.app.ui.terminal.TerminalActions
 import com.odeeby.app.ui.terminal.TerminalScreen
+import com.odeeby.app.ui.theme.Odeeby
+import com.odeeby.app.ui.theme.OdeebyTheme
+import com.odeeby.app.ui.theme.OdeebyType
+import com.odeeby.app.ui.theme.Space
 import com.odeeby.core.obd.LinkState
 import kotlinx.coroutines.delay
 
@@ -51,7 +70,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             OdeebyTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
+                Surface(modifier = Modifier.fillMaxSize(), color = Odeeby.colors.background) {
                     OdeebyApp()
                 }
             }
@@ -59,17 +78,22 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-private enum class Screen { ADAPTER, VEHICLE, SELF_TEST, TERMINAL, DATABASE }
-
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * The app shell.
+ *
+ * Five destinations, always present in the tab bar, so nothing this app can do
+ * is more than one tap away. The current tab survives configuration changes
+ * because losing your place in a live diagnostic session is worse than a
+ * slightly stale screen.
+ */
 @Composable
 private fun OdeebyApp(viewModel: AdapterViewModel = viewModel()) {
-    var screen by remember { mutableStateOf(Screen.ADAPTER) }
+    var tab by rememberSaveable { mutableStateOf(AppTab.Adapter) }
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
     // Android 12+ needs BLUETOOTH_SCAN/CONNECT; older versions need location
-    // to enumerate nearby devices. Ask once when the screen opens.
+    // to enumerate nearby devices. Ask once, then refresh the list.
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
@@ -82,45 +106,110 @@ private fun OdeebyApp(viewModel: AdapterViewModel = viewModel()) {
         if (missing.isNotEmpty()) permissionLauncher.launch(missing.toTypedArray())
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        when (screen) {
-                            Screen.ADAPTER -> "Odeeby"
-                            Screen.VEHICLE -> "Vehicle"
-                            Screen.SELF_TEST -> "Self-test"
-                            Screen.TERMINAL -> "Raw terminal"
-                            Screen.DATABASE -> "Vehicle database"
-                        },
-                    )
+    val connected = ui.adapter.link == LinkState.CONNECTED
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Odeeby.colors.background),
+    ) {
+        OdeebyHeader(
+            tab = tab,
+            connected = connected,
+            adapterName = ui.adapter.identity?.name,
+        )
+        Box(Modifier.weight(1f)) {
+            AnimatedContent(
+                targetState = tab,
+                transitionSpec = {
+                    fadeIn(tween(180)) togetherWith fadeOut(tween(120))
                 },
-            )
-        },
-    ) { padding ->
-        ScreenBody(screen = screen, viewModel = viewModel, modifier = Modifier.padding(padding)) {
-            screen = it
+                label = "screen",
+            ) { current ->
+                TabContent(
+                    tab = current,
+                    viewModel = viewModel,
+                    ui = ui,
+                    onNavigate = { tab = it },
+                )
+            }
         }
+        AppTabBar(current = tab, onSelect = { tab = it })
     }
 }
 
 /**
- * Draws the current screen.
- *
- * Split out of [OdeebyApp] so the navigation shell stays short; each screen
- * owns its own layout and this function only routes.
+ * The header is the one piece of chrome every screen shares: where you are,
+ * and whether the car is currently talking. It replaces five duplicated
+ * titles and five duplicated Back buttons.
  */
 @Composable
-private fun ScreenBody(
-    screen: Screen,
-    viewModel: AdapterViewModel,
-    modifier: Modifier,
-    onNavigate: (Screen) -> Unit,
+private fun OdeebyHeader(
+    tab: AppTab,
+    connected: Boolean,
+    adapterName: String?,
 ) {
-    val ui by viewModel.ui.collectAsStateWithLifecycle()
-    when (screen) {
-        Screen.ADAPTER -> AdapterScreen(
+    val statusPadding = WindowInsets.statusBars.asPaddingValues()
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = statusPadding.calculateTopPadding()),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = Space.gutter, end = Space.gutter, top = 10.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = "ODEEBY",
+                    style = OdeebyType.wordmark,
+                    color = Odeeby.colors.primary,
+                )
+                Text(
+                    text = tab.label,
+                    style = OdeebyType.screenTitle,
+                    color = Odeeby.colors.text,
+                )
+            }
+            Spacer(Modifier.width(Space.card))
+            StatusChip(
+                label = when {
+                    connected -> adapterName ?: "Connected"
+                    else -> "No adapter"
+                },
+                tone = if (connected) Tone.Ok else Tone.Neutral,
+                dot = connected,
+            )
+        }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Space.gutter)
+                .height(1.dp)
+                .background(Odeeby.colors.outlineSoft),
+        )
+    }
+}
+
+/**
+ * Routes the current tab to its screen.
+ *
+ * Each screen owns its own layout and scrolling; this function only wires
+ * state in and callbacks out, so a screen can be exercised in a test without
+ * the shell.
+ */
+@Composable
+private fun TabContent(
+    tab: AppTab,
+    viewModel: AdapterViewModel,
+    ui: AdapterUiState,
+    onNavigate: (AppTab) -> Unit,
+) {
+    val connected = ui.adapter.link == LinkState.CONNECTED
+    when (tab) {
+        AppTab.Adapter -> AdapterScreen(
             state = ui.adapter,
             list = AdapterList(
                 candidates = ui.candidates,
@@ -134,66 +223,57 @@ private fun ScreenBody(
                 onScan = viewModel::scan,
                 onConnect = viewModel::connect,
                 onDisconnect = viewModel::disconnect,
-                onSelfTest = {
-                    onNavigate(Screen.SELF_TEST)
-                    viewModel.runSelfTest()
-                },
-                onTerminal = { onNavigate(Screen.TERMINAL) },
-                onVehicle = {
-                    onNavigate(Screen.VEHICLE)
-                    viewModel.readVehicle()
-                },
-                onDatabase = { onNavigate(Screen.DATABASE) },
+                onSelfTest = viewModel::runSelfTest,
+                onTerminal = { onNavigate(AppTab.Terminal) },
+                onVehicle = { onNavigate(AppTab.Vehicle) },
+                onDatabase = { onNavigate(AppTab.Database) },
             ),
-            modifier = modifier,
         )
-        Screen.VEHICLE -> {
+        AppTab.Vehicle -> {
             val snapshot by viewModel.diagnostics.collectAsStateWithLifecycle()
-            val live = ui.adapter.link == LinkState.CONNECTED
             // Refresh the fast values every two seconds while the screen is
             // actually in front of the mechanic.
-            LaunchedEffect(screen, live) {
-                while (live) {
-                    delay(2_000)
-                    viewModel.pollLive()
+            LaunchedEffect(tab, connected) {
+                if (connected) {
+                    while (true) {
+                        delay(POLL_INTERVAL_MS)
+                        viewModel.pollLive()
+                    }
                 }
             }
             VehicleScreen(
                 snapshot = snapshot,
-                connected = live,
+                connected = connected,
                 actions = VehicleActions(
-                    onRefresh = viewModel::readVehicle,
-                    onBack = { onNavigate(Screen.ADAPTER) },
+                    onRefresh = { viewModel.readVehicle() },
+                    onBack = { onNavigate(AppTab.Adapter) },
                 ),
-                modifier = modifier,
+                busLabel = ui.adapter.protocol?.displayName,
             )
         }
-        Screen.TERMINAL -> {
+        AppTab.Terminal -> {
             val lines by viewModel.terminal.collectAsStateWithLifecycle()
             TerminalScreen(
                 lines = lines,
-                connected = ui.adapter.link == LinkState.CONNECTED,
+                connected = connected,
                 actions = TerminalActions(
                     onSend = viewModel::sendTerminalLine,
                     onClear = viewModel::clearTerminal,
                 ),
-                modifier = modifier,
             )
         }
-        Screen.SELF_TEST -> SelfTestScreen(
+        AppTab.SelfTest -> SelfTestScreen(
             report = ui.report,
             running = ui.selfTestRunning,
             progress = ui.selfTestProgress,
             onRun = viewModel::runSelfTest,
-            onBack = { onNavigate(Screen.ADAPTER) },
-            modifier = modifier,
+            onBack = { onNavigate(AppTab.Adapter) },
         )
-        Screen.DATABASE -> DatabaseScreen(
-            onBack = { onNavigate(Screen.ADAPTER) },
-            modifier = modifier,
-        )
+        AppTab.Database -> DatabaseScreen(onBack = { onNavigate(AppTab.Adapter) })
     }
 }
+
+private const val POLL_INTERVAL_MS = 2_000L
 
 private val BLUETOOTH_PERMISSIONS: List<String> = buildList {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -205,24 +285,4 @@ private val BLUETOOTH_PERMISSIONS: List<String> = buildList {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         add(Manifest.permission.POST_NOTIFICATIONS)
     }
-}
-
-private val OdeebyDark = darkColorScheme(
-    primary = Color(0xFF8FD3FF),
-    secondary = Color(0xFFB7C9D9),
-    tertiary = Color(0xFFFFB59A),
-)
-
-private val OdeebyLight = lightColorScheme(
-    primary = Color(0xFF00658E),
-    secondary = Color(0xFF4F616E),
-    tertiary = Color(0xFF9A4522),
-)
-
-@Composable
-fun OdeebyTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = if (isSystemInDarkTheme()) OdeebyDark else OdeebyLight,
-        content = content,
-    )
 }

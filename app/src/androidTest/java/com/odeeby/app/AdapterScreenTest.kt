@@ -1,9 +1,12 @@
 package com.odeeby.app
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import com.odeeby.app.ui.adapter.AdapterActions
 import com.odeeby.app.ui.adapter.AdapterList
 import com.odeeby.app.ui.adapter.AdapterScreen
@@ -20,6 +23,10 @@ class AdapterScreenTest {
 
     @get:Rule
     val compose = createComposeRule()
+
+    private fun scrollTo(text: String) {
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText(text))
+    }
 
     @Test
     fun shows_no_adapter_and_offers_refresh() {
@@ -49,6 +56,7 @@ class AdapterScreenTest {
             }
         }
         compose.onNodeWithText("No adapter connected").assertIsDisplayed()
+        scrollTo("Refresh list")
         compose.onNodeWithText("Refresh list").performClick()
         assert(refreshed) { "Refresh list must call the refresh action" }
     }
@@ -65,6 +73,49 @@ class AdapterScreenTest {
                 )
             }
         }
+        scrollTo("Battery 11.4 V — low. Readings may be unreliable.")
         compose.onNodeWithText("Battery 11.4 V — low. Readings may be unreliable.").assertIsDisplayed()
+    }
+
+    @Test
+    fun offers_action_buttons_only_for_the_selected_adapter() {
+        var connectedTo: String? = null
+        compose.setContent {
+            OdeebyTheme {
+                AdapterScreen(
+                    state = AdapterState(link = LinkState.DISCONNECTED),
+                    list = AdapterList(
+                        candidates = listOf(
+                            com.odeeby.app.adapter.AdapterCandidate(
+                                name = "vLinker MC-Android",
+                                address = "00:1D:A5:68:98:8B",
+                                transport = com.odeeby.core.obd.Transport.SPP,
+                                vgate = true,
+                                bonded = true,
+                            ),
+                        ),
+                        scanning = false,
+                        problem = null,
+                        bluetoothReady = true,
+                    ),
+                    busy = false,
+                    actions = AdapterActions(
+                        onRefresh = {},
+                        onScan = {},
+                        onConnect = { connectedTo = it.address },
+                        onDisconnect = {},
+                        onSelfTest = {},
+                        onTerminal = {},
+                        onVehicle = {},
+                        onDatabase = {},
+                    ),
+                )
+            }
+        }
+        scrollTo("vLinker MC-Android")
+        compose.onNodeWithText("vLinker MC-Android").assertIsDisplayed()
+        scrollTo("Connect")
+        compose.onNodeWithText("Connect").performClick()
+        assert(connectedTo == "00:1D:A5:68:98:8B") { "Connect must pass the chosen address" }
     }
 }
