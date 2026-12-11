@@ -48,6 +48,8 @@ data class DatabaseUiState(
     val pids: List<PidRecord> = emptyList(),
     val dtcResults: List<DtcRecord> = emptyList(),
     val selection: CatalogSelection = CatalogSelection(),
+    val dashboardProfileKey: String? = null,
+    val dashboardPidSequences: Set<Int> = emptySet(),
     val dtcQuery: String = "",
     val dtcSource: String? = null,
     val dtcLanguage: String? = null,

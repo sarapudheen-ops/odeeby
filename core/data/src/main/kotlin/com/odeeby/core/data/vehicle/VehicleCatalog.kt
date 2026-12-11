@@ -344,6 +344,22 @@ class VehicleCatalog(context: Context) : Closeable {
         ).toInt()
     }
 
+    /** Explicitly selected dashboard PIDs, bounded so a poll can never sweep the whole profile. */
+    fun dashboardPids(shard: Int, docKey: String, sequences: Set<Int>): List<PidRecord> {
+        if (sequences.isEmpty()) return emptyList()
+        require(sequences.size <= CatalogDashboardStore.MAX_DASHBOARD_PIDS) {
+            "Choose at most ${CatalogDashboardStore.MAX_DASHBOARD_PIDS} live PIDs at a time."
+        }
+        val placeholders = sequences.joinToString(",") { "?" }
+        val args = listOf(shard.toString(), docKey) + sequences.sorted().map(Int::toString)
+        return CatalogSql.query(
+            database,
+            "SELECT $PID_COLUMNS FROM pids WHERE shard = ? AND doc_key = ? AND seq IN ($placeholders) " +
+                "ORDER BY seq LIMIT ${CatalogDashboardStore.MAX_DASHBOARD_PIDS}",
+            args.toTypedArray(),
+        ) { readPid(it, shard, docKey) }
+    }
+
     /** The first page of a profile's PIDs, kept for the callers that want one page. */
     fun pids(shard: Int, docKey: String, filter: String = ""): List<PidRecord> =
         pidPage(shard, docKey, filter, MAX_LEGACY_PIDS).items

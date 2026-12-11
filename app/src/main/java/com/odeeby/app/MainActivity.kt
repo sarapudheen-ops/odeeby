@@ -164,6 +164,7 @@ private fun ScreenBody(
                 actions = VehicleActions(
                     onRefresh = viewModel::readVehicle,
                     onBack = { onNavigate(Screen.ADAPTER) },
+                    onDatabase = { onNavigate(Screen.DATABASE) },
                 ),
                 modifier = modifier,
             )

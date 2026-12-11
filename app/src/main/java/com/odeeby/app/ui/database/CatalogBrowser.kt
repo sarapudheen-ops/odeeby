@@ -42,6 +42,8 @@ private sealed interface CatalogDialog {
     data class DeletePid(val record: PidRecord) : CatalogDialog
     data object AddAlias : CatalogDialog
     data class RemoveAlias(val alias: String) : CatalogDialog
+    data class LinkProfile(val profile: ProfileSummary) : CatalogDialog
+    data class UnlinkProfile(val profile: ProfileSummary) : CatalogDialog
 }
 
 /** Brand → model → profile → PID browser and its edit dialogs. */
@@ -64,6 +66,7 @@ fun CatalogBrowser(state: DatabaseUiState, viewModel: DatabaseViewModel) {
             model = selection.model,
             viewModel = viewModel,
             onAdd = { dialog = CatalogDialog.Add("profile") },
+            onActivate = viewModel::activateProfile,
             onDelete = { dialog = CatalogDialog.DeleteProfile(it) },
         )
         selection.brand != null -> ModelList(
@@ -130,6 +133,7 @@ private fun ProfileList(
     model: VehicleModel,
     viewModel: DatabaseViewModel,
     onAdd: () -> Unit,
+    onActivate: (ProfileSummary) -> Unit,
     onDelete: (ProfileSummary) -> Unit,
 ) {
     CatalogListFrame(model.name, viewModel::backToModels, "Add profile", onAdd, "", null) {
@@ -138,6 +142,8 @@ private fun ProfileList(
                 title = profile.title,
                 subtitle = "${profile.pidCount} PIDs · ${profile.aliases.firstOrNull().orEmpty()}",
                 onClick = { viewModel.selectProfile(profile) },
+                onEdit = { onActivate(profile) },
+                editLabel = if (state.dashboardProfileKey == profile.key) "Active" else "Use",
                 onDelete = { onDelete(profile) },
             )
         }
@@ -172,6 +178,8 @@ private fun PidList(
                             }
                         }
                     }
+                    item { TextButton(onClick = { onAlias(CatalogDialog.LinkProfile(profile)) }) { Text("Link model") } }
+                    item { TextButton(onClick = { onAlias(CatalogDialog.UnlinkProfile(profile)) }) { Text("Unlink model") } }
                 }
             }
         }
@@ -187,6 +195,10 @@ private fun PidList(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = { onEdit(pid) }) { Text("Edit") }
                         TextButton(onClick = { onDelete(pid) }) { Text("Delete") }
+                        val watched = state.dashboardProfileKey == profile.key && pid.seq in state.dashboardPidSequences
+                        TextButton(onClick = { viewModel.toggleDashboardPid(pid) }) {
+                            Text(if (watched) "Unwatch" else "Watch")
+                        }
                     }
                 }
             }
@@ -234,6 +246,7 @@ private fun CatalogRow(
     subtitle: String,
     onClick: () -> Unit,
     onEdit: (() -> Unit)? = null,
+    editLabel: String = "Rename",
     onDelete: (() -> Unit)? = null,
 ) {
     Card(modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)) {
@@ -242,7 +255,7 @@ private fun CatalogRow(
                 Text(title, style = MaterialTheme.typography.titleSmall)
                 if (subtitle.isNotEmpty()) Text(subtitle, style = MaterialTheme.typography.bodySmall)
             }
-            onEdit?.let { TextButton(onClick = it) { Text("Rename") } }
+            onEdit?.let { TextButton(onClick = it) { Text(editLabel) } }
             onDelete?.let { TextButton(onClick = it) { Text("Delete") } }
         }
     }
@@ -299,6 +312,21 @@ private fun CatalogEditorDialogs(
         }
         is CatalogDialog.RemoveAlias -> DeleteCatalogDialog("alias ${dialog.alias}", dismiss) {
             viewModel.removeProfileAlias(dialog.alias)
+            dismiss()
+        }
+        is CatalogDialog.LinkProfile -> CatalogFormDialog(
+            "Link ${dialog.profile.title} to another model",
+            listOf(FormField("Target model ID"), FormField("New alias for the link")),
+            dismiss,
+        ) {
+            viewModel.linkProfile(dialog.profile, it[0], it[1])
+            dismiss()
+        }
+        is CatalogDialog.UnlinkProfile -> DeleteCatalogDialog(
+            "this model's link to ${dialog.profile.title}",
+            dismiss,
+        ) {
+            viewModel.unlinkProfile(dialog.profile)
             dismiss()
         }
     }

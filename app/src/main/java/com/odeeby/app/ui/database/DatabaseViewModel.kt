@@ -39,6 +39,8 @@ class DatabaseViewModel(application: Application) : AndroidViewModel(application
             stats = catalog.stats(),
             identity = catalog.identity(),
             brands = catalog.brands(),
+            dashboardProfileKey = app.dashboardStore.activeProfileKey(),
+            dashboardPidSequences = app.dashboardStore.selectedSequences(),
         )
     }
 
@@ -94,6 +96,11 @@ class DatabaseViewModel(application: Application) : AndroidViewModel(application
         _ui.value = _ui.value.copy(
             selection = selection.copy(profile = profile),
             pids = catalog.pids(profile.shard, profile.docKey),
+            dashboardPidSequences = if (app.dashboardStore.activeProfileKey() == profile.key) {
+                app.dashboardStore.selectedSequences()
+            } else {
+                emptySet()
+            },
         )
     }
 
@@ -160,6 +167,47 @@ class DatabaseViewModel(application: Application) : AndroidViewModel(application
             selection = _ui.value.selection.copy(profile = null),
             profiles = model?.let { catalog.profilesForModel(it.id) }.orEmpty(),
             stats = catalog.stats(),
+        )
+    }
+
+    /** Makes this the diagnostic profile without selecting any live PIDs yet. */
+    fun activateProfile(profile: ProfileSummary) = edit {
+        app.dashboardStore.activate(profile)
+        _ui.value = _ui.value.copy(
+            dashboardProfileKey = profile.key,
+            dashboardPidSequences = emptySet(),
+            maintenanceMessage = "${profile.title} is active for diagnostics. Choose PIDs to watch.",
+        )
+    }
+
+    /** Adds or removes one PID from the bounded custom live dashboard. */
+    fun toggleDashboardPid(record: PidRecord) = edit {
+        val profile = _ui.value.selection.profile ?: return@edit
+        val selected = app.dashboardStore.toggle(profile, record.seq)
+        _ui.value = _ui.value.copy(
+            dashboardProfileKey = profile.key,
+            dashboardPidSequences = selected,
+            maintenanceMessage = "${selected.size} live PIDs selected for ${profile.title}.",
+        )
+    }
+
+    fun linkProfile(profile: ProfileSummary, targetModel: String, alias: String) = edit {
+        val modelId = requireNotNull(targetModel.trim().toLongOrNull()) { "Enter a numeric target model ID." }
+        catalog.linkProfileToModel(modelId, profile.shard, profile.docKey, alias)
+        refreshSelectedProfile(profile.shard, profile.docKey)
+        _ui.value = _ui.value.copy(maintenanceMessage = "Linked ${profile.title} to model $modelId.")
+    }
+
+    fun unlinkProfile(profile: ProfileSummary) = edit {
+        val model = _ui.value.selection.model ?: return@edit
+        catalog.unlinkProfileFromModel(model.id, profile.shard, profile.docKey)
+        val surviving = catalog.profile(profile.shard, profile.docKey)
+        _ui.value = _ui.value.copy(
+            selection = _ui.value.selection.copy(profile = surviving),
+            profiles = catalog.profilesForModel(model.id),
+            pids = surviving?.let { catalog.pids(it.shard, it.docKey) }.orEmpty(),
+            stats = catalog.stats(),
+            maintenanceMessage = if (surviving == null) "The unlinked profile had no other model and was removed." else "Model unlinked.",
         )
     }
 
@@ -555,6 +603,8 @@ class DatabaseViewModel(application: Application) : AndroidViewModel(application
             stats = catalog.stats(),
             identity = catalog.identity(),
             brands = catalog.brands(),
+            dashboardProfileKey = app.dashboardStore.activeProfileKey(),
+            dashboardPidSequences = app.dashboardStore.selectedSequences(),
         )
     }
 

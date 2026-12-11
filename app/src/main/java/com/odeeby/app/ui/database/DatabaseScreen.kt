@@ -58,6 +58,9 @@ fun DatabaseScreen(
         state.message?.let {
             Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
         }
+        state.maintenanceMessage?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall)
+        }
         Box(modifier = Modifier.weight(1f)) {
             when (state.tab) {
                 DatabaseTab.CATALOG -> CatalogBrowser(state = state, viewModel = viewModel)

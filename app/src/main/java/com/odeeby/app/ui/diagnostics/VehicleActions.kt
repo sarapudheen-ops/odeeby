@@ -4,6 +4,7 @@ package com.odeeby.app.ui.diagnostics
 data class VehicleActions(
     val onRefresh: () -> Unit,
     val onBack: () -> Unit,
+    val onDatabase: () -> Unit = {},
 )
 
 /**
