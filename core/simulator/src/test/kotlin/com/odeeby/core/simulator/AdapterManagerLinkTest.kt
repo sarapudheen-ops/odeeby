@@ -4,7 +4,7 @@ import com.odeeby.core.obd.AdapterIdentity
 import com.odeeby.core.obd.AdapterManager
 import com.odeeby.core.obd.LinkState
 import com.odeeby.core.obd.Transport
-import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -17,17 +17,17 @@ class AdapterManagerLinkTest {
     fun `physical link drop clears the active session`() = runTest {
         val fake = FakeAdapter()
         fake.connect()
-        val manager = AdapterManager(this)
+        val manager = AdapterManager(backgroundScope)
 
         manager.connect(
             fake,
             AdapterIdentity(transport = Transport.SPP, name = "vLinker MC+", address = "00:11:22:33:44:55"),
         )
-        advanceUntilIdle()
+        runCurrent()
         assertEquals(LinkState.CONNECTED, manager.state.value.link)
 
         fake.dropLink()
-        advanceUntilIdle()
+        runCurrent()
 
         assertEquals(LinkState.DISCONNECTED, manager.state.value.link)
         assertNull("the dropped session must not stay reachable", manager.currentSession)
