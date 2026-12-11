@@ -33,7 +33,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,7 +50,6 @@ import com.odeeby.app.ui.adapter.AdapterViewModel
 import com.odeeby.app.ui.adapter.SelfTestScreen
 import com.odeeby.app.ui.components.AppTab
 import com.odeeby.app.ui.components.AppTabBar
-import com.odeeby.app.ui.components.CrashBanner
 import com.odeeby.app.ui.components.StatusChip
 import com.odeeby.app.ui.components.Tone
 import com.odeeby.app.ui.database.DatabaseScreen
@@ -94,11 +92,6 @@ private fun OdeebyApp(viewModel: AdapterViewModel = viewModel()) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
-    // A crash during the previous launch is on disk; say so, rather than
-    // letting the app look fine while whatever broke is still broken.
-    var crash by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(Unit) { crash = CrashReporter.lastCrash(context) }
-
     // Android 12+ needs BLUETOOTH_SCAN/CONNECT; older versions need location
     // to enumerate nearby devices. Ask once, then refresh the list.
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -125,16 +118,6 @@ private fun OdeebyApp(viewModel: AdapterViewModel = viewModel()) {
             connected = connected,
             adapterName = ui.adapter.identity?.name,
         )
-        crash?.let { trace ->
-            CrashBanner(
-                trace = trace,
-                onDismiss = {
-                    CrashReporter.clear(context)
-                    crash = null
-                },
-                modifier = Modifier.padding(horizontal = Space.gutter, vertical = Space.snug),
-            )
-        }
         Box(Modifier.weight(1f)) {
             AnimatedContent(
                 targetState = tab,

@@ -66,40 +66,25 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
                 _ui.value = _ui.value.copy(busy = working)
             }
         }
-        // Nothing above may be allowed to escape: this runs while the activity
-        // is still composing, so a throw here kills the process before the
-        // first frame and the user sees an empty window with no explanation.
         refresh()
     }
 
     fun refresh() {
-        runCatching {
-            val ready = discovery.bluetoothReady() && discovery.hasPermissions()
-            _ui.value = _ui.value.copy(bluetoothReady = ready)
-            if (discovery.hasPermissions()) {
-                discovery.refreshBonded()
-            }
-            _ui.value = _ui.value.copy(
-                candidates = discovery.candidates.value,
-                problem = discovery.problem.value,
-                bluetoothReady = ready,
-            )
-        }.onFailure { error ->
-            // A failed refresh is a screen that says why, not a dead app.
-            _ui.value = _ui.value.copy(
-                bluetoothReady = false,
-                problem = error.message ?: "Could not read the Bluetooth state.",
-            )
+        val ready = discovery.bluetoothReady() && discovery.hasPermissions()
+        _ui.value = _ui.value.copy(bluetoothReady = ready)
+        if (discovery.hasPermissions()) {
+            discovery.refreshBonded()
         }
+        _ui.value = _ui.value.copy(
+            candidates = discovery.candidates.value,
+            problem = discovery.problem.value,
+            bluetoothReady = ready,
+        )
     }
 
     fun scan() {
-        runCatching {
-            discovery.startBleScan()
-            _ui.value = _ui.value.copy(scanning = discovery.scanning.value, problem = discovery.problem.value)
-        }.onFailure { error ->
-            _ui.value = _ui.value.copy(problem = error.message ?: "Could not start a scan.")
-        }
+        discovery.startBleScan()
+        _ui.value = _ui.value.copy(scanning = discovery.scanning.value, problem = discovery.problem.value)
     }
 
     fun stopScan() = discovery.stopBleScan()

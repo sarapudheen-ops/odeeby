@@ -392,32 +392,6 @@ fun PrimaryButton(
 }
 
 /**
- * The last startup crash, shown at the top of the app.
- *
- * A crash during composition leaves the launch window on screen and nothing
- * else. This turns the stored trace into a sentence the person holding the
- * phone can read and copy, instead of an empty screen they have to guess at.
- */
-@Composable
-fun CrashBanner(trace: String, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
-    val firstLine = trace.lineSequence()
-        .map { it.trim() }
-        .firstOrNull { it.isNotEmpty() && !it.startsWith("Odeeby stopped") }
-        ?: "no detail was recorded"
-    OdeebyCard(modifier = modifier, tone = Tone.Danger) {
-        SectionLabel("Last launch failed", color = toneColors(Tone.Danger).content)
-        Spacer(Modifier.height(Space.snug))
-        Text(
-            text = firstLine.take(300),
-            style = OdeebyType.caption,
-            color = toneColors(Tone.Danger).content,
-        )
-        Spacer(Modifier.height(Space.card))
-        PrimaryButton(label = "Dismiss", onClick = onDismiss, compact = true)
-    }
-}
-
-/**
  * The quiet action: outlined-on-surface, used when a filled button would
  * compete with [PrimaryButton] or when the action is secondary.
  */
