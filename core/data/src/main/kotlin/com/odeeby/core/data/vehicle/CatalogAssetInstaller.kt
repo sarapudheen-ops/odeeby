@@ -199,28 +199,28 @@ internal object CatalogAssetInstaller {
     /** True when the file opens, passes integrity_check and has the required tables. */
     fun verify(file: File): List<String> {
         if (!file.isFile) return listOf("not a readable SQLite database: the file does not exist")
-        val problems = mutableListOf<String>()
         val database = try {
             SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY)
         } catch (error: Exception) {
             return listOf("not a readable SQLite database: ${error.message}")
         }
-        database.use {
-            try {
-                val integrity = it.rawQuery("PRAGMA integrity_check", null).use { cursor ->
-                    when {
-                        cursor.moveToFirst() -> cursor.getString(0)
-                        else -> "no result"
-                    }
-                }
-                if (!integrity.equals("ok", ignoreCase = true)) problems += "integrity_check said: $integrity"
-                val present = tableNames(it)
-                CatalogTables.required.filterNot(present::contains).forEach { problems += "missing table $it" }
-            } catch (error: Exception) {
-                problems += "not a readable SQLite database: ${error.message}"
+        return database.use { inspectDatabase(it) }
+    }
+
+    private fun inspectDatabase(database: SQLiteDatabase): List<String> = try {
+        val problems = mutableListOf<String>()
+        val integrity = database.rawQuery("PRAGMA integrity_check", null).use { cursor ->
+            when {
+                cursor.moveToFirst() -> cursor.getString(0)
+                else -> "no result"
             }
         }
-        return problems
+        if (!integrity.equals("ok", ignoreCase = true)) problems += "integrity_check said: $integrity"
+        val present = tableNames(database)
+        CatalogTables.required.filterNot(present::contains).forEach { problems += "missing table $it" }
+        problems
+    } catch (error: Exception) {
+        listOf("not a readable SQLite database: ${error.message}")
     }
 
     fun tableNames(database: SQLiteDatabase): Set<String> = CatalogSql.query(
