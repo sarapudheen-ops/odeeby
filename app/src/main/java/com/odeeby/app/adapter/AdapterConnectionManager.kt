@@ -42,6 +42,20 @@ class AdapterConnectionManager(private val context: Context) {
 
     private var activeLink: AdapterLink? = null
 
+    init {
+        // The link is owned here, while the session/protocol state is owned by
+        // AdapterManager. Mirror a reported link loss into the transport so a
+        // dropped socket does not stay open until the next connect.
+        scope.launch {
+            adapter.state.collect { state ->
+                if (state.link == LinkState.DISCONNECTED || state.link == LinkState.FAILED) {
+                    activeLink?.let { link -> runCatching { link.close() } }
+                    activeLink = null
+                }
+            }
+        }
+    }
+
     /**
      * Connects to a Bluetooth address. Returns true only when the adapter
      * answered init. Any failure leaves the manager disconnected with a plain
