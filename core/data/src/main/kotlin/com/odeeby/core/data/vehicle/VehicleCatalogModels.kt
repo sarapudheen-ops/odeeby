@@ -81,7 +81,7 @@ data class DtcRecord(
     val description: String,
     val type: Int = 0,
 ) {
-    val key: String get() = "$source/$seq"
+    val key: String get() = CatalogSql.encodeKey(source, seq)
 }
 
 /** One translated DTC description, keyed by source, language and sequence. */
@@ -93,7 +93,7 @@ data class DtcTranslation(
     val code: String,
     val description: String,
 ) {
-    val key: String get() = "$source/$lang/$seq"
+    val key: String get() = CatalogSql.encodeKey(source, lang, seq)
 }
 
 /** A DTC database (one manufacturer or supplier) with its record count. */
@@ -205,7 +205,7 @@ data class EmbeddedEntry(
     val responseHeader: String?,
     val rawJson: String,
 ) {
-    val key: String get() = "$database/$seq"
+    val key: String get() = CatalogSql.encodeKey(database, seq)
 
     val displayName: String get() = name ?: "Entry $seq"
 }

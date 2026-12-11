@@ -15,6 +15,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
+import java.util.zip.GZIPOutputStream
 
 /**
  * Backup, import, reset and the upgrade merge.
@@ -29,18 +30,30 @@ class CatalogBackupTest {
     private lateinit var file: File
     private lateinit var catalog: VehicleCatalog
     private lateinit var scratch: File
+    private var previousAssetPath: String? = null
 
     @Before
     fun setUp() {
         context = RuntimeEnvironment.getApplication()
         file = CatalogTestSchema.install(context)
-        catalog = VehicleCatalog(context)
         scratch = File(context.cacheDir, "backup-tests").apply { mkdirs() }
+        val fixtureAsset = File(scratch, "fixture-asset.db.gz")
+        GZIPOutputStream(fixtureAsset.outputStream()).use { compressed ->
+            file.inputStream().use { input -> input.copyTo(compressed) }
+        }
+        previousAssetPath = System.getProperty("odeeby.catalog.asset")
+        System.setProperty("odeeby.catalog.asset", fixtureAsset.absolutePath)
+        catalog = VehicleCatalog(context)
     }
 
     @After
     fun tearDown() {
         catalog.close()
+        if (previousAssetPath == null) {
+            System.clearProperty("odeeby.catalog.asset")
+        } else {
+            System.setProperty("odeeby.catalog.asset", previousAssetPath!!)
+        }
         file.delete()
         scratch.deleteRecursively()
     }
@@ -132,6 +145,9 @@ class CatalogBackupTest {
 
     @Test
     fun `a merge keeps user records and renames while taking the new bundled rows`() {
+        // Start from a pristine asset, not a copy that already contains user rows.
+        val newer = File(scratch, "newer-asset.db")
+        file.copyTo(newer, overwrite = true)
         val brandId = userBrand()
         catalog.renameBrand(1, "Acura (renamed)")
         val profile = catalog.createProfile(2, "workshop-profile")
@@ -141,8 +157,6 @@ class CatalogBackupTest {
         catalog.addDtc("BMW", "P0420", "Catalyst efficiency below threshold")
 
         // A newer asset: one extra brand and one extra DTC source.
-        val newer = File(scratch, "newer-asset.db")
-        file.copyTo(newer, overwrite = true)
         SQLiteDatabase.openDatabase(newer.path, null, SQLiteDatabase.OPEN_READWRITE).use { database ->
             database.execSQL("INSERT INTO brands (id, name) VALUES (4, 'Volvo')")
             database.execSQL("INSERT INTO dtc_sources (id, name, count) VALUES ('NewSource', 'NewSource', 0)")
@@ -199,9 +213,8 @@ class CatalogBackupTest {
 
     @Test
     fun `after a merge no alias or catalog row is orphaned`() {
-        catalog.createProfile(3, "orphan-check")
         val asset = file.copyTo(File(scratch, "asset.db"), overwrite = true)
-        File(scratch, "newer.db").copyTo(file, overwrite = true)
+        catalog.createProfile(3, "orphan-check")
         val merged = SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE)
         try {
             CatalogMerge.merge(merged, asset)

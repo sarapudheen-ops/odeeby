@@ -80,7 +80,7 @@ class CatalogEditingTest {
         val audi = catalog.brands().first { it.name == "Audi" }
         val dependencies = catalog.brandDependencies(audi.id)
         assertEquals(2, dependencies.models)
-        assertEquals(2, dependencies.profiles)
+        assertEquals(1, dependencies.profiles)
 
         catalog.deleteBrand(audi.id)
         val reopened = reopen()
@@ -89,8 +89,8 @@ class CatalogEditingTest {
         assertNull(reopened.profile(0, "1"))
         assertTrue(reopened.profileAliases(0, "1").isEmpty())
         assertEquals("the other brand's profile is untouched", 1, reopened.profile(2, "8")?.pidCount)
-        assertEquals("profile 0/0 lost its only model and went with it", 2, reopened.stats().profiles)
-        assertEquals("the other brand's catalog link survives", 1, reopened.stats().catalogRows)
+        assertEquals("only the Audi profile was removed", 2, reopened.stats().profiles)
+        assertEquals("the Acura and BMW catalog links survive", 2, reopened.stats().catalogRows)
     }
 
     @Test
@@ -99,8 +99,8 @@ class CatalogEditingTest {
         val audi = catalog.brands().first { it.name == "Audi" }
         catalog.deleteBrand(audi.id)
         val reopened = reopen()
-        assertEquals("shared through alias", 1, reopened.profilesForModel(4).size)
-        assertEquals(1, reopened.pidPage(0, "0").items.size)
+        assertEquals("the BMW profile and the shared profile both remain", 2, reopened.profilesForModel(4).size)
+        assertEquals(2, reopened.pidPage(0, "0").items.size)
     }
 
     // ---------------------------------------------------------- models ---
@@ -124,10 +124,17 @@ class CatalogEditingTest {
             )
             assertEquals(
                 0,
-                CatalogSql.scalarLong(database, "SELECT count(*) FROM profile_aliases WHERE alias = 'alias-b'"),
+                CatalogSql.scalarLong(
+                    database,
+                    "SELECT count(*) FROM catalog WHERE alias NOT IN (SELECT alias FROM profile_aliases)",
+                ),
             )
         }
-        assertNull(reopen().profile(0, "1"))
+        val reopened = reopen()
+        // alias-c still links this profile to the A6, so the profile and both
+        // of its aliases remain valid; only the deleted model's link is gone.
+        assertTrue(reopened.profile(0, "1") != null)
+        assertEquals(1, reopened.profilesForModel(3).count { it.shard == 0 && it.docKey == "1" })
     }
 
     // -------------------------------------------------------- profiles ---
@@ -263,7 +270,11 @@ class CatalogEditingTest {
             ),
         )
         val raw = SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { database ->
-            CatalogSql.first(database, "SELECT raw_json FROM pids") { it.getString(0) }
+            CatalogSql.first(
+                database,
+                "SELECT raw_json FROM pids WHERE shard = ? AND doc_key = ?",
+                arrayOf(profile.shard.toString(), profile.docKey),
+            ) { it.getString(0) }
         }
         val json = JSONObject(raw!!)
         assertEquals("3A", json.getString("~"))

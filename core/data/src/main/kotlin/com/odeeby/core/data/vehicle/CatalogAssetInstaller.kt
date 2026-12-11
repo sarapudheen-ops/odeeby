@@ -198,6 +198,7 @@ internal object CatalogAssetInstaller {
 
     /** True when the file opens, passes integrity_check and has the required tables. */
     fun verify(file: File): List<String> {
+        if (!file.isFile) return listOf("not a readable SQLite database: the file does not exist")
         val problems = mutableListOf<String>()
         val database = try {
             SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY)
@@ -205,15 +206,19 @@ internal object CatalogAssetInstaller {
             return listOf("not a readable SQLite database: ${error.message}")
         }
         database.use {
-            val integrity = it.rawQuery("PRAGMA integrity_check", null).use { cursor ->
-                when {
-                    cursor.moveToFirst() -> cursor.getString(0)
-                    else -> "no result"
+            try {
+                val integrity = it.rawQuery("PRAGMA integrity_check", null).use { cursor ->
+                    when {
+                        cursor.moveToFirst() -> cursor.getString(0)
+                        else -> "no result"
+                    }
                 }
+                if (!integrity.equals("ok", ignoreCase = true)) problems += "integrity_check said: $integrity"
+                val present = tableNames(it)
+                CatalogTables.required.filterNot(present::contains).forEach { problems += "missing table $it" }
+            } catch (error: Exception) {
+                problems += "not a readable SQLite database: ${error.message}"
             }
-            if (!integrity.equals("ok", ignoreCase = true)) problems += "integrity_check said: $integrity"
-            val present = tableNames(it)
-            CatalogTables.required.filterNot(present::contains).forEach { problems += "missing table $it" }
         }
         return problems
     }

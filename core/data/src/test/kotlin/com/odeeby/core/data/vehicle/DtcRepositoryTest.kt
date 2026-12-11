@@ -57,7 +57,7 @@ class DtcRepositoryTest {
         val bmw = catalog.dtcs.searchDescriptions("P", source = "BMW")
         assertEquals(2, bmw.items.size)
         assertEquals(2, catalog.dtcs.countDescriptions("P", source = "BMW"))
-        assertEquals(1, catalog.dtcs.countDescriptions("P4031", source = "VAG"))
+        assertEquals(1, catalog.dtcs.countDescriptions("P1501", source = "VAG"))
     }
 
     @Test
@@ -83,7 +83,7 @@ class DtcRepositoryTest {
         assertNotNull(firstPage.nextKey)
         val secondPage = catalog.dtcs.translations(limit = 1, afterKey = firstPage.nextKey)
         assertEquals("BMW", secondPage.items.single().source)
-        assertEquals("de", secondPage.items.single().lang)
+        assertEquals("ru", secondPage.items.single().lang)
     }
 
     @Test
