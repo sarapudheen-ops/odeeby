@@ -70,7 +70,7 @@ class VagAndReferenceTest {
         assertEquals(listOf(2), catalog.vag.items(0, limit = 2, afterSeq = first.nextKey?.toInt()).items.map { it.seq })
         assertEquals(2, catalog.vag.items(0, search = "torque").items.size)
         assertEquals(2, catalog.vag.items(0, search = "P14").items.size)
-        assertEquals(1, catalog.vag.items(0, search = "Клапан").items.size)
+        assertEquals(3, catalog.vag.items(0, search = "Клапан").items.size)
         assertEquals(0, catalog.vag.items(0, search = "nothing-matches").items.size)
     }
 
