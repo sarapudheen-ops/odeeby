@@ -1,6 +1,8 @@
 """Reject bad updates before the emulator or a release operator installs them."""
 
+from hashlib import sha256
 from pathlib import Path
+from ssl import DER_cert_to_PEM_cert
 import subprocess
 import unittest
 from unittest.mock import patch
@@ -12,19 +14,21 @@ sdkVersion:'26'
 targetSdkVersion:'35'
 launchable-activity: name='com.odeeby.app.MainActivity' label='Odeeby'
 """
-PIN = "ac" * 32
-CERT = f"Signer #1 certificate SHA-256 digest: {PIN}\n"
+PAYLOAD = b"test bytes from a verified certificate"
+PIN = sha256(PAYLOAD).hexdigest()
+CERT = "Signer certificate details\n" + DER_cert_to_PEM_cert(PAYLOAD)
 
 
 class ApkVerificationTest(unittest.TestCase):
     def test_signer_and_strictly_increasing_version(self):
-        self.assertEqual(2, check_metadata(BADGING, CERT, ":".join(["AC"] * 32), 1))
+        formatted = ":".join(PIN[i:i + 2].upper() for i in range(0, len(PIN), 2))
+        self.assertEqual(2, check_metadata(BADGING, CERT, formatted, 1))
         for last in (-1, 2, 3):
             with self.assertRaises(ValueError):
                 check_metadata(BADGING, CERT, PIN, last)
 
     def test_invalid_missing_multiple_or_changed_certificates(self):
-        for proof in ("", CERT.replace(PIN, "fa" * 32), CERT + CERT.replace("#1", "#2")):
+        for proof in ("", f"Signer #1 certificate SHA-256 digest: {PIN}\n", DER_cert_to_PEM_cert(b"changed"), CERT + CERT):
             with self.assertRaises(ValueError):
                 check_metadata(BADGING, proof, PIN, 1)
         with patch("verify_apk.subprocess.check_output", side_effect=subprocess.CalledProcessError(1, "apksigner", output=CERT)):

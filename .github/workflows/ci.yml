@@ -112,9 +112,10 @@ jobs:
           emulator: "true"
       - name: Select SDK build tools
         run: |
-          tools=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
-          test -x "$tools"
-          dirname "$tools" >> "$GITHUB_PATH"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          test -x "$tools/apksigner"
+          test -x "$tools/aapt"
+          echo "$tools" >> "$GITHUB_PATH"
       - name: Build, shrink and sign two versions with one disposable key
         run: tools/ci_upgrade.sh
       - name: Launch, edit, update in place and reopen the database

@@ -8,6 +8,7 @@ import argparse
 from hashlib import sha256
 from pathlib import Path
 import re
+from ssl import PEM_cert_to_DER_cert
 import subprocess
 
 PACKAGE = "com.odeeby.app"
@@ -15,9 +16,16 @@ PACKAGE = "com.odeeby.app"
 
 def check_metadata(badging: str, certificates: str, expected_signer: str, last_code: int, *, fixture=False) -> int:
     signer = expected_signer.strip().lower().replace(":", "")
-    digests = re.findall(r"^Signer #\d+ certificate SHA-256 digest: (\S+)$", certificates, re.MULTILINE)
-    if not re.fullmatch(r"[0-9a-f]{64}", signer) or [s.lower() for s in digests] != [signer]:
-        raise ValueError("Expected exactly one signature from the pinned certificate")
+    if not re.fullmatch(r"[0-9a-f]{64}", signer):
+        raise ValueError("Invalid pinned certificate SHA-256")
+    # SDK tools vary their human-readable signer labels and SDK ranges. Hash
+    # the verified certificate bytes, just as keytool -exportcert does.
+    blocks = re.findall(r"^-----BEGIN CERTIFICATE-----$.*?^-----END CERTIFICATE-----$", certificates, re.MULTILINE | re.DOTALL)
+    if len(blocks) != 1:
+        raise ValueError(f"Expected exactly one verified certificate; received {len(blocks)}")
+    actual = sha256(PEM_cert_to_DER_cert(blocks[0])).hexdigest()
+    if actual != signer:
+        raise ValueError("APK signing certificate does not match the pinned certificate")
     package = re.search(r"^package: name='([^']+)' versionCode='(\d+)' versionName='([^']+)'", badging, re.MULTILINE)
     if not package or package[1] != PACKAGE or f"launchable-activity: name='{PACKAGE}.MainActivity'" not in badging:
         raise ValueError("Wrong package or launcher")
@@ -35,7 +43,7 @@ def check_metadata(badging: str, certificates: str, expected_signer: str, last_c
 
 def verify(apk: Path, expected_signer: str, last_code: int, *, fixture=False) -> int:
     # Do not parse the certificate output unless the signature itself verified.
-    certificates = subprocess.check_output(["apksigner", "verify", "--print-certs", apk], text=True)
+    certificates = subprocess.check_output(["apksigner", "verify", "--print-certs-pem", apk], text=True)
     badging = subprocess.check_output(["aapt", "dump", "badging", apk], text=True)
     code = check_metadata(badging, certificates, expected_signer, last_code, fixture=fixture)
     digest = sha256()

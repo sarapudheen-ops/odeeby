@@ -36,7 +36,7 @@ any third-party data or establish compatibility with a physical adapter.
    `app/build/outputs/mapping/release/mapping.txt` privately with that revision. Transfer only
    the approved unsigned binary to the protected signer. Use the owner's established signer,
    not the CI script. For a local keystore the following prompts for passwords interactively;
-   point the path and alias at the existing key. Put Android SDK build-tools on `PATH`.
+   point the path and alias at the existing key. Put Android SDK build-tools 35.0.0 on `PATH`.
 
    ```sh
    apksigner sign --ks "$KEYSTORE_PATH" --ks-key-alias "$RELEASE_ALIAS" \
@@ -52,8 +52,8 @@ any third-party data or establish compatibility with a physical adapter.
    alter the file after signing. Compare checksums after transfer.
 4. On a **spare** device first install the previous approved APK, create representative
    offline edits (brand, model, model-local PID and DTC), record expected results and
-   confirm a cold reopen. Check the installed version and signer. Run `adb install -r
-   odeeby.apk` without downgrade or reset flags. Reopen and compare all records, aliases,
+   confirm a cold reopen. Check the installed version and signer. Run
+   `adb install -r odeeby.apk` without downgrade or reset flags. Reopen and compare all records, aliases,
    counts, navigation and read-only behavior. Test a clean install as well. If it fails,
    stop and retain the old app and data for recovery. Do not clear storage or uninstall.
    Do not risk the only copy of real workshop data: a tested backup/restore procedure
