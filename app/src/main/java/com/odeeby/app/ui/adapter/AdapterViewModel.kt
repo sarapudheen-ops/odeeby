@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.odeeby.app.OdeebyApp
 import com.odeeby.app.adapter.AdapterCandidate
 import com.odeeby.app.adapter.AdapterConnectionManager
+import com.odeeby.app.adapter.AndroidBluetoothRadio
 import com.odeeby.app.adapter.BluetoothDiscovery
 import com.odeeby.app.diagnostics.DiagnosticsRepository
 import com.odeeby.app.ui.terminal.TerminalLine
@@ -38,7 +39,7 @@ data class AdapterUiState(
  */
 class AdapterViewModel(application: Application) : AndroidViewModel(application) {
 
-    private val discovery = BluetoothDiscovery(application)
+    private val discovery = BluetoothDiscovery(AndroidBluetoothRadio(application), viewModelScope)
     private val app = application as OdeebyApp
     private val connections: AdapterConnectionManager = app.connections
 
@@ -65,13 +66,15 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         viewModelScope.launch {
-            discovery.candidates.collect { list ->
-                _ui.value = _ui.value.copy(candidates = list)
-            }
-        }
-        viewModelScope.launch {
-            discovery.scanning.collect { waiting ->
-                _ui.value = _ui.value.copy(scanning = waiting)
+            discovery.state.collect { result ->
+                _ui.value = _ui.value.copy(
+                    bluetoothReady = result.ready,
+                    candidates = result.candidates,
+                    scanning = result.scanning,
+                    problem = result.problem,
+                )
+                val unavailable = !result.ready && result.problem != null
+                if (unavailable && (connections.busy.value || connections.adapter.currentSession != null)) disconnect()
             }
         }
         viewModelScope.launch {
@@ -82,32 +85,31 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun refresh() {
-        val unavailable = discovery.bluetoothUnavailableReason()
-        if (unavailable == null) {
-            discovery.refreshBonded()
-        }
-        _ui.value = _ui.value.copy(
-            candidates = if (unavailable == null) discovery.candidates.value else emptyList(),
-            problem = unavailable ?: discovery.problem.value,
-            bluetoothReady = unavailable == null,
-        )
+        discovery.refresh()
     }
 
     fun scan() {
-        discovery.startBleScan()
-        _ui.value = _ui.value.copy(scanning = discovery.scanning.value, problem = discovery.problem.value)
+        if (discovery.state.value.scanning) {
+            stopScan()
+        } else if (!connections.busy.value && connections.adapter.currentSession == null) {
+            discovery.startBleScan()
+        }
     }
 
-    fun stopScan() = discovery.stopBleScan()
+    fun leaveAdapter() = discovery.leave()
+
+    private fun stopScan() = discovery.stopBleScan()
 
     fun connect(candidate: AdapterCandidate) {
         if (connections.busy.value || connections.adapter.currentSession != null) return
         stopScan()
+        if (!candidate.vgate || !discovery.refresh() || candidate !in discovery.state.value.candidates) return
+        discovery.leave()
         viewModelScope.launch {
             _ui.value = _ui.value.copy(problem = null)
             val ok = connections.connect(candidate.address, candidate.name, candidate.transport)
             _ui.value = _ui.value.copy(
-                problem = if (ok) null else connections.adapter.state.value.lastError,
+                problem = if (ok) null else discovery.state.value.problem,
                 adapter = connections.adapter.state.value,
             )
         }

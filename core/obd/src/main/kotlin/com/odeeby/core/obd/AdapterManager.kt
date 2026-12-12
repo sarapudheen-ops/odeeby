@@ -83,7 +83,7 @@ class AdapterManager(
                 _state.value = AdapterState(LinkState.CONNECTING, sessionId = created.id, identity = identity, initialising = true)
                 watcher = scope.launch(start = CoroutineStart.UNDISPATCHED) {
                     val terminal = link.connectionState.first { it == LinkState.DISCONNECTED || it == LinkState.FAILED }
-                    retire(created, terminal, "Adapter connection lost. Reconnect before reading.")
+                    retire(created, terminal, link.failureReason ?: "Adapter connection lost. Reconnect before reading.")
                 }
             }
             val initialized = created.isOpen && created.initialize()

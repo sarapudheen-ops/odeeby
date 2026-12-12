@@ -122,4 +122,52 @@ class AdapterScreenTest {
         compose.onNodeWithText("Connect").performClick()
         assertEquals("Connect must pass the chosen address", "00:1D:A5:68:98:8B", connectedTo)
     }
+
+    @Test
+    fun recovery_is_available_even_without_bluetooth_access() {
+        var refreshed = false
+        var settings = false
+        compose.setContent {
+            OdeebyTheme {
+                AdapterScreen(
+                    state = AdapterState(),
+                    list = AdapterList(emptyList(), false, "Bluetooth unavailable", false),
+                    busy = false,
+                    actions = AdapterActions(
+                        onRefresh = { refreshed = true },
+                        onScan = { error("Not allowed to scan") },
+                        onConnect = {},
+                        onDisconnect = {},
+                        onSelfTest = {},
+                        onTerminal = {},
+                        onVehicle = {},
+                        onDatabase = {},
+                        onSettings = { settings = true },
+                    ),
+                )
+            }
+        }
+        scrollTo("Refresh list")
+        compose.onNodeWithText("Refresh list").performClick()
+        compose.onNodeWithText("Settings").performClick()
+        assertTrue(refreshed && settings)
+    }
+
+    @Test
+    fun a_running_scan_can_be_stopped() {
+        var stopped = false
+        compose.setContent {
+            OdeebyTheme {
+                AdapterScreen(
+                    state = AdapterState(),
+                    list = AdapterList(emptyList(), true, null, true),
+                    busy = false,
+                    actions = AdapterActions({}, { stopped = true }, {}, {}, {}, {}, {}, {}),
+                )
+            }
+        }
+        scrollTo("Stop scan")
+        compose.onNodeWithText("Stop scan").performClick()
+        assertTrue(stopped)
+    }
 }

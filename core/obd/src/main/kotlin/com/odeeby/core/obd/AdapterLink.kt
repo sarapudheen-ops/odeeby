@@ -12,6 +12,9 @@ interface AdapterLink {
     /** True while the underlying socket/GATT connection is usable. */
     val isConnected: Boolean
 
+    /** Specific transport failure, if known, published before the terminal state. */
+    val failureReason: String? get() = null
+
     /** Emits connection state changes. */
     val connectionState: Flow<LinkState>
 

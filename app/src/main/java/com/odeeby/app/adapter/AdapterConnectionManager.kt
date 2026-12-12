@@ -9,7 +9,9 @@ import com.odeeby.core.obd.SelfTestEntry
 import com.odeeby.core.obd.SelfTestReport
 import com.odeeby.core.obd.Transport
 import com.odeeby.core.transportbt.BleTransport
+import com.odeeby.core.transportbt.BluetoothSupport
 import com.odeeby.core.transportbt.SppTransport
+import com.odeeby.core.transportbt.VgateNames
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,10 +50,11 @@ class AdapterConnectionManager(private val context: Context, onSessionEnd: (Long
             _busy.value = true
             var pending: AdapterLink? = null
             try {
-                val link = createLink(address, transport)
+                val link = withContext(Dispatchers.IO) { createLink(address, name, transport) }
                 pending = link
                 if (link == null || !open(link)) {
-                    adapter.reportError("Could not open the ${transport.name} link to $name. Check Bluetooth, permissions and pairing.")
+                    val cause = link?.failureReason
+                    adapter.reportError(cause ?: "Could not open ${transport.name} to $name. Check Bluetooth, permissions and pairing.")
                     return@coroutineScope false
                 }
                 pending = null
@@ -65,6 +68,9 @@ class AdapterConnectionManager(private val context: Context, onSessionEnd: (Long
                 adapter.currentSession === session
             } catch (cancelled: CancellationException) {
                 throw cancelled
+            } catch (_: SecurityException) {
+                adapter.reportError("Bluetooth access was denied. Check app permissions and refresh the list.")
+                false
             } catch (e: Exception) {
                 adapter.reportError(e.message ?: "Bluetooth connection failed. Check permissions and try again.")
                 false
@@ -84,8 +90,9 @@ class AdapterConnectionManager(private val context: Context, onSessionEnd: (Long
         }
     }
 
-    private fun createLink(address: String, transport: Transport): AdapterLink? {
-        val device = BluetoothDiscovery(context).device(address) ?: return null
+    private fun createLink(address: String, name: String, transport: Transport): AdapterLink? {
+        if (transport == Transport.BLE && !VgateNames.isVgateBle(name)) return null
+        val device = BluetoothSupport.device(context, address, classic = transport == Transport.SPP) ?: return null
         return when (transport) {
             Transport.SPP -> SppTransport(device, scope)
             Transport.BLE -> BleTransport(context, device)

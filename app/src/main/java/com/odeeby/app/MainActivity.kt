@@ -1,9 +1,17 @@
 package com.odeeby.app
 
 import android.Manifest
+import android.bluetooth.BluetoothAdapter
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -44,11 +52,11 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.odeeby.app.adapter.BLUETOOTH_PERMISSIONS
 import com.odeeby.app.diagnostics.DiagnosticsRepository.Snapshot
 import com.odeeby.app.ui.adapter.AdapterActions
 import com.odeeby.app.ui.adapter.AdapterList
@@ -70,6 +78,7 @@ import com.odeeby.app.ui.theme.OdeebyTheme
 import com.odeeby.app.ui.theme.OdeebyType
 import com.odeeby.app.ui.theme.Space
 import com.odeeby.core.obd.LinkState
+import com.odeeby.core.transportbt.BluetoothSupport
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -104,6 +113,10 @@ private fun OdeebyRoot(viewModel: AdapterViewModel) {
 
     // Check on first display and when returning from Bluetooth or permission settings.
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refresh() }
+    ObserveBluetooth(viewModel)
+    LaunchedEffect(tab) {
+        if (tab != AppTab.Adapter) viewModel.leaveAdapter()
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -141,11 +154,55 @@ private fun OdeebyRoot(viewModel: AdapterViewModel) {
                     tab = current,
                     viewModel = viewModel,
                     ui = ui,
+                    onAdapterRefresh = {
+                        viewModel.refresh()
+                        if (!BluetoothSupport.hasPermissions(context)) {
+                            permissionLauncher.launch(BluetoothSupport.requiredPermissions().toTypedArray())
+                        }
+                    },
                     onNavigate = { tab = it },
                 )
             }
         }
         AppTabBar(current = tab, onSelect = { tab = it })
+    }
+}
+
+/** Bluetooth broadcasts can originate from a privileged process outside the system UID. */
+@Composable
+private fun ObserveBluetooth(viewModel: AdapterViewModel) {
+    val context = LocalContext.current
+    LifecycleStartEffect(context, viewModel) {
+        val changes = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                // Never use extras from a broadcast as permission, device or radio state.
+                if (intent.action == BluetoothAdapter.ACTION_STATE_CHANGED) viewModel.refresh()
+            }
+        }
+        val filter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
+        val listening = try {
+            ContextCompat.registerReceiver(context, changes, filter, ContextCompat.RECEIVER_EXPORTED)
+            true
+        } catch (_: SecurityException) {
+            false // Refresh and the resume check remain available.
+        }
+        onStopOrDispose {
+            viewModel.leaveAdapter()
+            if (listening) context.unregisterReceiver(changes)
+        }
+    }
+}
+
+private fun openBluetoothSettings(context: Context) {
+    val intent = if (BluetoothSupport.hasPermissions(context)) {
+        Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+    } else {
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+    }
+    try {
+        context.startActivity(intent)
+    } catch (_: RuntimeException) {
+        Toast.makeText(context, "Check Bluetooth and app permissions in Android settings.", Toast.LENGTH_LONG).show()
     }
 }
 
@@ -216,8 +273,10 @@ private fun TabContent(
     tab: AppTab,
     viewModel: AdapterViewModel,
     ui: AdapterUiState,
+    onAdapterRefresh: () -> Unit,
     onNavigate: (AppTab) -> Unit,
 ) {
+    val context = LocalContext.current
     val connected = ui.adapter.link == LinkState.CONNECTED
     when (tab) {
         AppTab.Adapter -> AdapterScreen(
@@ -230,8 +289,9 @@ private fun TabContent(
             ),
             busy = ui.busy,
             actions = AdapterActions(
-                onRefresh = viewModel::refresh,
+                onRefresh = onAdapterRefresh,
                 onScan = viewModel::scan,
+                onSettings = { openBluetoothSettings(context) },
                 onConnect = viewModel::connect,
                 onDisconnect = viewModel::disconnect,
                 onSelfTest = {
@@ -315,7 +375,7 @@ private fun VehicleTab(viewModel: AdapterViewModel, ui: AdapterUiState, onNaviga
 private const val POLL_INTERVAL_MS = 2_000L
 
 internal val LAUNCH_PERMISSIONS: List<String> = buildList {
-    addAll(BLUETOOTH_PERMISSIONS)
+    addAll(BluetoothSupport.requiredPermissions())
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         add(Manifest.permission.POST_NOTIFICATIONS)
     }

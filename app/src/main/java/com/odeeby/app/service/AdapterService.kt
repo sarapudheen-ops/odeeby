@@ -80,7 +80,7 @@ class AdapterService : Service() {
         }.collect { state ->
             try {
                 notify(AdapterNotificationText.describe(state), sessionId)
-            } catch (_: SecurityException) {
+            } catch (_: RuntimeException) {
                 connections.adapter.reportBackgroundFailure(sessionId)
             }
         }

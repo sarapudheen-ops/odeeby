@@ -91,9 +91,15 @@ and persistence against a real SQLite database. The raw extraction artifacts und
 
 ## What works today
 
-- **Connection (M1).** Bonded Bluetooth Classic adapters and BLE Vgate adapters are listed,
-  the app waits for permissions, and one connection is shared by every screen and by the
-  foreground adapter service.
+- **Connection (M1).** Pair the vLinker in Android settings for Classic SPP. For BLE,
+  **Scan for BLE** keeps paired adapters visible. Scans last up to 12 seconds and stop
+  on command, on leaving Adapter or when connecting. **Refresh list** retries permission
+  requests; **Settings** is available if access is denied or the radio is off. Android 8–11
+  use location permission for discovery; Android 12+ use Nearby devices.
+- **BLE limits.** Only the configured Vgate and Feasycom endpoint layouts are eligible.
+  The connection waits for subscription, then each write callback, using chunks of at
+  most 20 bytes. Failed or interrupted exchanges require a new connection. Tests use
+  simulated callbacks and blocking sockets; hardware/firmware compatibility is unverified.
 - **Adapter self-test (M1).** The app runs the full read-only preset sweep, shows progress,
   and exports the report as text or JSON for the first garage visit. The JSON carries the raw
   adapter lines of the standard reads (`schemaVersion` 1.1), which is what makes it usable as

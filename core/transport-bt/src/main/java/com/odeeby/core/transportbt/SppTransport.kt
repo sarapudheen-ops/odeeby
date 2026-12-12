@@ -5,115 +5,185 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothSocket
 import com.odeeby.core.obd.AdapterLink
 import com.odeeby.core.obd.LinkState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
 import java.util.UUID
 
+internal interface SerialSocket {
+    fun connect()
+    fun read(buffer: ByteArray): Int
+    fun write(bytes: ByteArray)
+    fun close()
+}
+
+@SuppressLint("MissingPermission")
+private class AndroidSerialSocket(private val socket: BluetoothSocket) : SerialSocket {
+    override fun connect() = socket.connect()
+    override fun read(buffer: ByteArray): Int = socket.inputStream.read(buffer)
+
+    override fun write(bytes: ByteArray) {
+        socket.outputStream.apply {
+            write(bytes)
+            flush()
+        }
+    }
+
+    override fun close() = socket.close()
+}
+
 /**
- * Bluetooth Classic SPP transport for the vLinker MC+.
- *
- * SPP is the preferred Android transport: higher throughput and no GATT
- * connection-interval surprises. The socket is created with the well-known
- * SPP UUID; pairing is done by the user in system settings (PIN 1234).
+ * Single-use Classic link. Android's blocking RFCOMM calls do not observe
+ * coroutine cancellation. The process scope runs the actual IO; cancelling
+ * the bounded wait closes that same socket without waiting on the IO mutex.
  */
-class SppTransport(
-    private val device: BluetoothDevice,
+class SppTransport internal constructor(
+    private val createSocket: () -> SerialSocket,
     private val scope: CoroutineScope,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : AdapterLink {
-
-    private val linkStateFlow = MutableStateFlow(LinkState.DISCONNECTED)
-    override val connectionState: Flow<LinkState> = linkStateFlow.asStateFlow()
-
-    private val incomingFlow = MutableSharedFlow<ByteArray>(
-        extraBufferCapacity = 256,
-        onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST,
+    @SuppressLint("MissingPermission")
+    constructor(device: BluetoothDevice, scope: CoroutineScope) : this(
+        { AndroidSerialSocket(device.createRfcommSocketToServiceRecord(SPP_UUID)) },
+        scope,
     )
 
-    private val writeMutex = Mutex()
-    private var socket: BluetoothSocket? = null
-    private var readerJob: Job? = null
+    private val state = MutableStateFlow(LinkState.DISCONNECTED)
+    override val connectionState = state.asStateFlow()
+    override val isConnected: Boolean get() = state.value == LinkState.CONNECTED
+    private val input = Channel<ByteArray>(64)
+    private val operations = Mutex()
+    private var stopped = false
+    private var socket: SerialSocket? = null
+    private var reader: Job? = null
 
-    override val isConnected: Boolean
-        get() = socket?.isConnected == true && linkStateFlow.value == LinkState.CONNECTED
-
-    @SuppressLint("MissingPermission")
-    suspend fun connect(): Boolean = withContext(Dispatchers.IO) {
-        if (isConnected) return@withContext true
-        linkStateFlow.value = LinkState.CONNECTING
+    suspend fun connect(): Boolean = operations.withLock {
+        if (isConnected) return@withLock true
+        synchronized(this) {
+            if (stopped) return@withLock false
+            state.value = LinkState.CONNECTING
+        }
         try {
-            val s = device.createRfcommSocketToServiceRecord(SPP_UUID)
-            socket = s
-            s.connect()
-            linkStateFlow.value = LinkState.CONNECTED
-            readerJob = scope.launch(Dispatchers.IO) { readLoop(s) }
-            true
-        } catch (e: IOException) {
-            linkStateFlow.value = LinkState.FAILED
+            blocking(CONNECT_TIMEOUT_MS) { openSocket() }
+            currentCoroutineContext().ensureActive()
+            synchronized(this) {
+                val connected = socket ?: return@withLock false
+                state.value = LinkState.CONNECTED
+                reader = scope.launch(io) { readLoop(connected) }
+                isConnected
+            }
+        } catch (cancelled: CancellationException) {
             close()
+            throw cancelled
+        } catch (_: Exception) {
+            withContext(NonCancellable + io) { stop(LinkState.FAILED) }
             false
         }
     }
 
-    private suspend fun readLoop(s: BluetoothSocket) {
+    private fun openSocket() {
+        val candidate = createSocket()
+        val accepted = synchronized(this) {
+            if (!stopped) socket = candidate
+            !stopped
+        }
+        // Closing while the platform was creating the socket must not leak it.
+        if (accepted) candidate.connect() else dispose(candidate)
+    }
+
+    private suspend fun readLoop(connected: SerialSocket) {
         val buffer = ByteArray(2048)
         try {
-            val input = s.inputStream
-            var keepReading = scope.isActive && s.isConnected
-            while (keepReading) {
-                val read = try {
-                    input.read(buffer)
-                } catch (_: IOException) {
-                    -1
-                }
-                if (read <= 0) {
-                    keepReading = false
-                } else {
-                    incomingFlow.emit(buffer.copyOf(read))
-                }
+            while (currentCoroutineContext().isActive) {
+                val read = connected.read(buffer)
+                if (read <= 0) break
+                // Backpressure, not DROP_OLDEST: losing bytes can change the reply.
+                input.send(buffer.copyOf(read))
             }
-        } finally {
-            if (linkStateFlow.value == LinkState.CONNECTED) linkStateFlow.value = LinkState.DISCONNECTED
+            stop(LinkState.DISCONNECTED)
+        } catch (cancelled: CancellationException) {
+            stop(LinkState.DISCONNECTED)
+            throw cancelled
+        } catch (_: Exception) {
+            stop(LinkState.FAILED)
         }
     }
 
-    override suspend fun write(bytes: ByteArray) {
-        val s = socket ?: throw IOException("Not connected")
-        writeMutex.withLock {
-            withContext(Dispatchers.IO) {
-                s.outputStream.write(bytes)
-                s.outputStream.flush()
-            }
+    override suspend fun write(bytes: ByteArray) = operations.withLock {
+        val connected = synchronized(this) { socket?.takeIf { isConnected } } ?: throw IOException("SPP adapter disconnected")
+        try {
+            blocking(WRITE_TIMEOUT_MS) { connected.write(bytes) }
+        } catch (e: Exception) {
+            withContext(NonCancellable + io) { stop(LinkState.FAILED) }
+            throw e
         }
     }
 
-    override fun incoming(): Flow<ByteArray> = incomingFlow.asSharedFlow()
-
-    override suspend fun close() {
-        readerJob?.cancel()
-        readerJob = null
-        withContext(Dispatchers.IO) {
+    // Do not use withContext(IO) for the blocking call itself: cancellation
+    // would wait for the call to finish before reaching the close path.
+    private suspend fun blocking(timeout: Long, block: () -> Unit) {
+        currentCoroutineContext().ensureActive()
+        val worker = scope.async(io) {
             try {
-                socket?.close()
-            } catch (_: IOException) {
+                block()
+                Result.success(Unit)
+            } catch (e: Exception) {
+                Result.failure(e)
             }
         }
-        socket = null
-        linkStateFlow.value = LinkState.DISCONNECTED
+        try {
+            val outcome = withTimeoutOrNull(timeout) { worker.await() } ?: throw IOException("SPP operation timed out")
+            outcome.getOrThrow()
+        } finally {
+            worker.cancel()
+        }
+    }
+
+    override fun incoming() = input.receiveAsFlow()
+
+    override suspend fun close() = withContext(NonCancellable + io) { stop(LinkState.DISCONNECTED) }
+
+    private fun stop(terminal: LinkState) {
+        val previous = synchronized(this) {
+            if (stopped) return
+            stopped = true
+            state.value = terminal
+            reader?.cancel()
+            reader = null
+            socket.also { socket = null }
+        }
+        input.cancel()
+        previous?.let(::dispose)
+    }
+
+    private fun dispose(previous: SerialSocket) {
+        try {
+            previous.close()
+        } catch (_: Exception) {
+            // The socket is no longer reusable even if Android refuses close.
+        }
     }
 
     companion object {
         val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
+        private const val CONNECT_TIMEOUT_MS = 15_000L
+        private const val WRITE_TIMEOUT_MS = 2_000L
     }
 }

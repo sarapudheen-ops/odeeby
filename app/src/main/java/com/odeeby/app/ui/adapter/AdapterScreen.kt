@@ -57,6 +57,7 @@ data class AdapterActions(
     val onTerminal: () -> Unit,
     val onVehicle: () -> Unit,
     val onDatabase: () -> Unit,
+    val onSettings: () -> Unit = {},
 )
 
 /** One immutable snapshot of everything the adapter screen draws. */
@@ -107,10 +108,12 @@ fun AdapterScreen(
             item { NoCandidates(scanning = list.scanning) }
         }
 
+        val idle = !busy && !connected && state.link != LinkState.CONNECTING
+        val connectable = idle && list.bluetoothReady
         items(list.candidates, key = { "${it.transport.name}:${it.address}" }) { candidate ->
             CandidateRow(
                 candidate = candidate,
-                enabled = !connected && !busy && state.link != LinkState.CONNECTING,
+                enabled = connectable && candidate.vgate,
                 onConnect = { actions.onConnect(candidate) },
                 modifier = Modifier.animateItem(),
             )
@@ -297,14 +300,18 @@ private fun ConnectionActions(
         PrimaryButton(
             label = "Refresh list",
             onClick = actions.onRefresh,
-            enabled = list.bluetoothReady && !busy,
+            enabled = !busy,
             icon = OdeebyIcon.Refresh,
             modifier = Modifier.weight(1f),
         )
         GhostButton(
-            label = if (list.scanning) "Scanning…" else "Scan for BLE",
-            onClick = actions.onScan,
-            enabled = list.bluetoothReady && !busy && !list.scanning,
+            label = when {
+                list.scanning -> "Stop scan"
+                list.bluetoothReady -> "Scan for BLE"
+                else -> "Settings"
+            },
+            onClick = if (list.bluetoothReady) actions.onScan else actions.onSettings,
+            enabled = !busy,
             icon = OdeebyIcon.Signal,
             modifier = Modifier.weight(1f),
         )
@@ -407,13 +414,11 @@ private fun CandidateRow(
             Spacer(Modifier.height(Space.card))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "Not recognised as a vLinker. It may still work, but it is not supported.",
+                    "Not recognised as a vLinker. Connection unavailable.",
                     style = OdeebyType.micro,
                     color = colors.faint,
                     modifier = Modifier.weight(1f),
                 )
-                Spacer(Modifier.width(Space.snug))
-                GhostButton(label = "Connect", onClick = onConnect, enabled = enabled, compact = true)
             }
         }
     }

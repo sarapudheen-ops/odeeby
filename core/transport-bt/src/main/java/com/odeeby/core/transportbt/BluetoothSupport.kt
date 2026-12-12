@@ -1,83 +1,51 @@
 package com.odeeby.core.transportbt
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
-import androidx.core.content.ContextCompat
 
-/** Runtime permission and adapter checks for Bluetooth Classic and BLE. */
+/** Use the same runtime policy for permission prompts, discovery and opening a device. */
 object BluetoothSupport {
-
-    fun requiredPermissions(): Array<String> = buildList {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            add(Manifest.permission.BLUETOOTH_SCAN)
-            add(Manifest.permission.BLUETOOTH_CONNECT)
-        } else {
-            add(Manifest.permission.ACCESS_FINE_LOCATION)
-            add(Manifest.permission.ACCESS_COARSE_LOCATION)
-        }
-    }.toTypedArray()
-
-    fun hasPermissions(context: Context): Boolean = requiredPermissions().all { permission ->
-        ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+    fun requiredPermissions(sdk: Int = Build.VERSION.SDK_INT, scan: Boolean = true): List<String> = when {
+        sdk >= Build.VERSION_CODES.S && scan -> listOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+        sdk >= Build.VERSION_CODES.S -> listOf(Manifest.permission.BLUETOOTH_CONNECT)
+        scan -> listOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        else -> emptyList() // BLUETOOTH and BLUETOOTH_ADMIN are install-time permissions up to API 30.
     }
 
-    fun adapter(context: Context): BluetoothAdapter? = (context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
+    fun hasPermissions(context: Context, scan: Boolean = true): Boolean = requiredPermissions(scan = scan).all { permission ->
+        context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+    }
 
-    fun isBluetoothEnabled(context: Context): Boolean = adapter(context)?.isEnabled == true
+    fun adapter(context: Context): BluetoothAdapter? = context.getSystemService(BluetoothManager::class.java)?.adapter
 
-    fun hasBle(context: Context): Boolean = context.packageManager.hasSystemFeature(PackageManager.FEATURE_BLUETOOTH_LE)
+    /** Recheck the address and pairing at the point of use, not just when the list was drawn. */
+    @SuppressLint("MissingPermission")
+    fun device(context: Context, address: String, classic: Boolean): BluetoothDevice? {
+        if (!hasPermissions(context, scan = false)) return null
+        val bt = adapter(context)?.takeIf { it.isEnabled } ?: return null
+        if (!classic) return bt.getRemoteDevice(address)
+        return bt.bondedDevices.firstOrNull { it.address == address && VgateNames.isVgateClassic(it.name) }
+    }
 }
 
-/** SPP is the preferred transport on Android: it is faster and more stable. */
-enum class TransportPreference {
-    SPP_PREFERRED,
-    BLE_PREFERRED,
-    SPP_ONLY,
-    BLE_ONLY,
-}
-
-/**
- * A discovered adapter candidate. BLE addresses can rotate every power cycle,
- * so identity is the advertised name/service, never the MAC.
- */
-data class AdapterCandidate(
-    val name: String,
-    val address: String,
-    val transport: TransportKind,
-    val bonded: Boolean,
-    val rssi: Int? = null,
-)
-
-enum class TransportKind {
-    SPP,
-    BLE,
-}
-
-/**
- * The vLinker MC+ advertises as "vLinker MC-IOS" / "vLinker MC+" over BLE and
- * pairs as "vLinker MC-Android" / "vLinker MC" over Classic. Matching is by
- * name prefix so firmware suffix changes do not break discovery.
- */
+/** A name narrows discovery, not proof of identity. BLE also requires a known GATT layout. */
 object VgateNames {
-    private val classic = listOf("vLinker MC-Android", "vLinker MC", "V_Link", "Vgate")
+    private val classic = listOf("vLinker MC-Android", "vLinker MC", "V_Link", "Vgate iCar")
     private val ble = listOf("vLinker MC-IOS", "vLinker MC+", "vLinker MC")
 
     fun isVgateClassic(name: String?): Boolean = name?.let { n -> classic.any { n.startsWith(it, true) } } == true
 
     fun isVgateBle(name: String?): Boolean = name?.let { n -> ble.any { n.startsWith(it, true) } } == true
-
-    fun isVgate(name: String?): Boolean = isVgateClassic(name) || isVgateBle(name)
 }
 
-/**
- * Known Vgate BLE GATT layouts. These are *hints only*: the transport must
- * discover services at runtime and choose a notify+write pair, never hardcode
- * one UUID.
- */
+/** Only a matching service AND its documented endpoints can receive adapter setup. */
 object VgateGatt {
     const val VGATE_SERVICE = "e7810a71-73ae-499d-8c15-faa9aef0c3f2"
     const val VGATE_CHARACTERISTIC = "bef8d6c9-9c21-4c9e-b632-bd58c1009f9f"
@@ -85,4 +53,18 @@ object VgateGatt {
     const val FEASYCOM_NOTIFY = "00002af0-0000-1000-8000-00805f9b34fb"
     const val FEASYCOM_WRITE = "00002af1-0000-1000-8000-00805f9b34fb"
     const val CLIENT_CHARACTERISTIC_CONFIG = "00002902-0000-1000-8000-00805f9b34fb"
+
+    internal data class Layout(val notifications: String, val writes: String)
+
+    internal fun layout(service: String): Layout? = when (service.lowercase()) {
+        VGATE_SERVICE -> Layout(VGATE_CHARACTERISTIC, VGATE_CHARACTERISTIC)
+        FEASYCOM_SERVICE -> Layout(FEASYCOM_NOTIFY, FEASYCOM_WRITE)
+        else -> null
+    }
+
+    internal fun writeType(properties: Int): Int? = when {
+        properties and BluetoothGattCharacteristic.PROPERTY_WRITE != 0 -> BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE != 0 -> BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE
+        else -> null
+    }
 }

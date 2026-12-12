@@ -1,35 +1,13 @@
 package com.odeeby.app.adapter
 
-import android.Manifest
-import android.annotation.SuppressLint
-import android.bluetooth.BluetoothAdapter
-import android.bluetooth.BluetoothDevice
-import android.bluetooth.BluetoothManager
-import android.bluetooth.le.ScanCallback
-import android.bluetooth.le.ScanResult
-import android.content.Context
-import android.content.pm.PackageManager
-import android.os.Build
-import androidx.core.content.ContextCompat
-import com.odeeby.core.obd.AdapterIdentity
 import com.odeeby.core.obd.Transport
 import com.odeeby.core.transportbt.VgateNames
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-
-/** The launcher must request the same permissions that discovery checks. */
-internal val BLUETOOTH_PERMISSIONS: List<String> = buildList {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        add(Manifest.permission.BLUETOOTH_SCAN)
-        add(Manifest.permission.BLUETOOTH_CONNECT)
-    } else {
-        add(Manifest.permission.ACCESS_FINE_LOCATION)
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            add(Manifest.permission.ACCESS_COARSE_LOCATION)
-        }
-    }
-}
+import kotlinx.coroutines.launch
 
 /** A Bluetooth device the user can try to connect to. */
 data class AdapterCandidate(
@@ -40,142 +18,159 @@ data class AdapterCandidate(
     val bonded: Boolean,
 )
 
+internal enum class RadioStatus(val reason: String?) {
+    READY(null),
+    NO_PERMISSION("Bluetooth permission is needed to list adapters."),
+    ABSENT("This phone reports no Bluetooth adapter."),
+    OFF("Bluetooth is switched off. Turn it on to find the adapter."),
+    UNAVAILABLE("Bluetooth is unavailable. Check settings and refresh the list."),
+}
+
+internal data class DiscoveredDevice(val name: String, val address: String)
+
+internal fun interface ActiveScan {
+    fun stop()
+}
+
+internal interface ScanEvents {
+    fun found(device: DiscoveredDevice)
+    fun failed(reason: String)
+    fun permissionLost()
+}
+
+internal interface DiscoveryRadio {
+    fun status(): RadioStatus
+    fun bonded(): List<DiscoveredDevice>
+    fun scan(events: ScanEvents): ActiveScan
+}
+
+internal data class DiscoveryState(
+    val candidates: List<AdapterCandidate> = emptyList(),
+    val scanning: Boolean = false,
+    val problem: String? = null,
+    val ready: Boolean = false,
+)
+
 /**
- * Bluetooth discovery for the vLinker MC+.
- *
- * SPP: the adapter must be paired in system settings first, so bonded devices
- * are listed directly. BLE: the adapter is never paired, and its address can
- * change on every power cycle, so a scan is required and devices are matched
- * by name, never by MAC address.
- *
- * Nothing here talks to the adapter; it only lists and scans.
+ * UI-thread discovery, including Android scan callbacks. Bonded and nearby
+ * devices have independent lifetimes. A stopped callback can never change a
+ * replacement scan, even if the platform calls back during start or stop.
  */
-class BluetoothDiscovery(private val context: Context) {
+internal class BluetoothDiscovery(private val radio: DiscoveryRadio, private val scope: CoroutineScope) {
+    private val current = MutableStateFlow(DiscoveryState())
+    val state = current.asStateFlow()
+    private var bonded = emptyList<AdapterCandidate>()
+    private val nearby = linkedMapOf<String, AdapterCandidate>()
+    private var active: Scan? = null
 
-    private val _candidates = MutableStateFlow<List<AdapterCandidate>>(emptyList())
-    val candidates: StateFlow<List<AdapterCandidate>> = _candidates.asStateFlow()
+    private inner class Scan : ScanEvents {
+        var handle: ActiveScan? = null
+        var timer: Job? = null
 
-    private val _scanning = MutableStateFlow(false)
-    val scanning: StateFlow<Boolean> = _scanning.asStateFlow()
-
-    private val _problem = MutableStateFlow<String?>(null)
-    val problem: StateFlow<String?> = _problem.asStateFlow()
-
-    private var scanner: android.bluetooth.le.BluetoothLeScanner? = null
-    private var scanCallback: ScanCallback? = null
-
-    private val bluetoothManager: BluetoothManager?
-        get() = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-
-    private val adapter: BluetoothAdapter?
-        get() = bluetoothManager?.adapter
-
-    fun hasPermissions(): Boolean = BLUETOOTH_PERMISSIONS.all {
-        ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
-    }
-
-    fun bluetoothUnavailableReason(): String? = when {
-        !hasPermissions() -> "Bluetooth permission is needed to list adapters."
-        adapter == null -> "This phone reports no Bluetooth adapter."
-        adapter?.isEnabled != true -> "Bluetooth is switched off. Turn it on to find the adapter."
-        else -> null
-    }
-
-    /** Lists already-paired SPP adapters and, if allowed, every bonded device. */
-    @SuppressLint("MissingPermission")
-    fun refreshBonded() {
-        val bt = adapter
-        if (bt == null || !hasPermissions()) {
-            _problem.value = bluetoothUnavailableReason()
-            return
+        override fun found(device: DiscoveredDevice) {
+            if (active !== this || !VgateNames.isVgateBle(device.name)) return
+            nearby[device.address] = AdapterCandidate(device.name, device.address, Transport.BLE, vgate = true, bonded = false)
+            publish()
         }
-        val bonded = runCatching { bt.bondedDevices ?: emptySet() }.getOrDefault(emptySet())
-        val known = bonded
-            .filter { it.name != null }
-            .map {
-                AdapterCandidate(
-                    name = it.name,
-                    address = it.address,
-                    transport = Transport.SPP,
-                    vgate = VgateNames.isVgateClassic(it.name),
-                    bonded = true,
-                )
+
+        override fun failed(reason: String) {
+            if (active === this) stopBleScan(reason)
+        }
+
+        override fun permissionLost() {
+            if (active === this) unavailable(RadioStatus.NO_PERMISSION)
+        }
+    }
+
+    /** Always retry, even if permission, radio presence or enabled state failed last time. */
+    fun refresh(): Boolean {
+        val status = try {
+            val availability = radio.status()
+            if (availability == RadioStatus.READY) {
+                bonded = radio.bonded().filter { VgateNames.isVgateClassic(it.name) }.distinctBy { it.address }.map {
+                    AdapterCandidate(it.name, it.address, Transport.SPP, vgate = true, bonded = true)
+                }.sortedBy { it.name }
             }
-            .sortedWith(compareByDescending<AdapterCandidate> { it.vgate }.thenBy { it.name })
-        _candidates.value = known
-        _problem.value = if (known.isEmpty()) {
-            "No paired devices yet. Pair the adapter in Android Bluetooth settings first: " +
-                "hold the adapter button, choose \"vLinker MC-Android\", PIN 1234."
-        } else {
-            null
+            availability
+        } catch (_: SecurityException) {
+            RadioStatus.NO_PERMISSION
+        } catch (_: RuntimeException) {
+            RadioStatus.UNAVAILABLE
         }
+        if (status == RadioStatus.READY) publish() else unavailable(status)
+        return status == RadioStatus.READY
     }
 
-    /** Starts a BLE scan. The user must accept the runtime permission first. */
-    @SuppressLint("MissingPermission")
+    private fun unavailable(status: RadioStatus) {
+        releaseScan()
+        bonded = emptyList()
+        nearby.clear()
+        current.value = DiscoveryState(problem = status.reason)
+    }
+
+    private fun publish(problem: String? = null) {
+        val candidates = bonded + nearby.values.sortedBy { it.name }
+        current.value = DiscoveryState(candidates, scanning = active != null, problem = problem, ready = true)
+    }
+
     fun startBleScan() {
-        val bt = adapter
-        if (bt == null || !bt.isEnabled || !hasPermissions()) {
-            _problem.value = bluetoothUnavailableReason()
-            return
+        if (active != null || !refresh()) return
+        nearby.clear()
+        val attempt = Scan()
+        active = attempt
+        publish()
+        try {
+            val handle = radio.scan(attempt)
+            if (active !== attempt) {
+                // A platform failure may already have ended this attempt.
+                handle.stop()
+                return
+            }
+            attempt.handle = handle
+            attempt.timer = scope.launch {
+                delay(SCAN_MS)
+                if (active === attempt) {
+                    val note = if (nearby.isEmpty()) "No vLinker BLE adapter found. Check adapter power and scan again." else null
+                    stopBleScan(note)
+                }
+            }
+        } catch (_: SecurityException) {
+            unavailable(RadioStatus.NO_PERMISSION)
+        } catch (_: RuntimeException) {
+            attempt.failed("Could not start BLE scanning. Check Bluetooth settings and try again.")
         }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return
-        if (ContextCompat.checkSelfPermission(context, android.Manifest.permission.BLUETOOTH_SCAN) ==
-            PackageManager.PERMISSION_DENIED
-        ) {
-            _problem.value = "Bluetooth scan permission is required to find a BLE adapter."
-            return
+    }
+
+    fun stopBleScan(problem: String? = null) {
+        if (active == null) return
+        val error = releaseScan()
+        when (error) {
+            is SecurityException -> unavailable(RadioStatus.NO_PERMISSION)
+            null -> publish(problem)
+            else -> publish(problem ?: "Could not stop BLE scanning. Check Bluetooth settings.")
         }
+    }
+
+    /** A BLE address can rotate. Leaving this list requires a fresh scan. */
+    fun leave() {
         stopBleScan()
-        val bleScanner = bt.bluetoothLeScanner
-        if (bleScanner == null) {
-            _problem.value = "This phone cannot scan for BLE devices."
-            return
-        }
-        val found = linkedMapOf<String, AdapterCandidate>()
-        val callback = object : ScanCallback() {
-            override fun onScanResult(callbackType: Int, result: ScanResult) {
-                val label = result.scanRecord?.deviceName ?: result.device?.name ?: return
-                val device = result.device ?: return
-                found[device.address] = AdapterCandidate(
-                    name = label,
-                    address = device.address,
-                    transport = Transport.BLE,
-                    vgate = VgateNames.isVgateBle(label),
-                    bonded = false,
-                )
-                _candidates.value = found.values.sortedWith(
-                    compareByDescending<AdapterCandidate> { it.vgate }.thenBy { it.name },
-                )
-            }
-
-            override fun onScanFailed(errorCode: Int) {
-                _problem.value = "BLE scan failed (code $errorCode). Try once more, then restart Bluetooth."
-                _scanning.value = false
-            }
-        }
-        bleScanner.startScan(callback)
-        scanner = bleScanner
-        scanCallback = callback
-        _scanning.value = true
+        nearby.clear()
+        if (current.value.ready) publish(current.value.problem)
     }
 
-    @SuppressLint("MissingPermission")
-    fun stopBleScan() {
-        val bleScanner = scanner
-        val callback = scanCallback
-        scanner = null
-        scanCallback = null
-        _scanning.value = false
-        if (bleScanner != null && callback != null && hasPermissions()) {
-            runCatching { bleScanner.stopScan(callback) }
+    private fun releaseScan(): RuntimeException? {
+        val attempt = active ?: return null
+        active = null
+        attempt.timer?.cancel()
+        return try {
+            attempt.handle?.stop()
+            null
+        } catch (e: RuntimeException) {
+            e
         }
     }
 
-    /** The BluetoothDevice for an address, or null if it is gone. */
-    @SuppressLint("MissingPermission")
-    fun device(address: String): BluetoothDevice? = runCatching { adapter?.getRemoteDevice(address) }.getOrNull()
-
-    fun identityOf(candidate: AdapterCandidate): AdapterIdentity =
-        AdapterIdentity(transport = candidate.transport, name = candidate.name, address = candidate.address)
+    private companion object {
+        const val SCAN_MS = 12_000L
+    }
 }

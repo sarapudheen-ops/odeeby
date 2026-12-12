@@ -1,216 +1,155 @@
 package com.odeeby.core.transportbt
 
-import android.annotation.SuppressLint
 import android.bluetooth.BluetoothDevice
-import android.bluetooth.BluetoothGatt
-import android.bluetooth.BluetoothGattCallback
-import android.bluetooth.BluetoothGattCharacteristic
-import android.bluetooth.BluetoothGattDescriptor
-import android.bluetooth.BluetoothProfile
 import android.content.Context
-import android.os.Build
 import com.odeeby.core.obd.AdapterLink
 import com.odeeby.core.obd.LinkState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.UUID
+import java.io.IOException
+
+internal enum class GattStep(val label: String, val timeoutMs: Long) {
+    CONNECT("connection", 15_000),
+    SERVICES("service discovery", 10_000),
+    SUBSCRIBE("notification subscription", 5_000),
+    WRITE("write", 2_000),
+}
+
+internal interface GattEvents {
+    fun complete(step: GattStep, success: Boolean)
+    fun disconnected()
+    fun received(data: ByteArray)
+}
+
+/** The return value means accepted for processing, not completed successfully. */
+internal interface GattPort {
+    fun connect(events: GattEvents): Boolean
+    fun discover(): Boolean
+    fun subscribe(): Boolean
+    fun write(bytes: ByteArray): Boolean
+    fun close()
+}
 
 /**
- * BLE transport for the vLinker MC+.
- *
- * No system pairing: connect, discover services, then pick a notify+write
- * characteristic pair at runtime. The known Vgate UUIDs are used only to
- * prefer a pair when several exist; any suitable pair is accepted. BLE
- * addresses can rotate, so callers must scan by name/service, never MAC.
+ * A single GATT handle, never reused after a fault. There is at most one
+ * outstanding operation, including the CCC descriptor and each write chunk.
+ * The Android boundary filters callbacks by handle and exact endpoint first.
  */
-class BleTransport(
-    private val context: Context,
-    private val device: BluetoothDevice,
-) : AdapterLink {
+class BleTransport internal constructor(private val port: GattPort) : AdapterLink {
+    constructor(context: Context, device: BluetoothDevice) : this(AndroidGattPort(context, device))
 
-    private val linkStateFlow = MutableStateFlow(LinkState.DISCONNECTED)
-    override val connectionState: Flow<LinkState> = linkStateFlow.asStateFlow()
-
-    private val incomingFlow = MutableSharedFlow<ByteArray>(
-        extraBufferCapacity = 256,
-        onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST,
-    )
-
-    private val writeMutex = Mutex()
-    private var gatt: BluetoothGatt? = null
-    private var writeCharacteristic: BluetoothGattCharacteristic? = null
-    private var connected = CompletableDeferred<Boolean>()
-    private var servicesDiscovered = CompletableDeferred<Boolean>()
-    private var mtu = 23
-
-    override val isConnected: Boolean
-        get() = linkStateFlow.value == LinkState.CONNECTED && writeCharacteristic != null
-
-    @SuppressLint("MissingPermission")
-    suspend fun connect(): Boolean {
-        if (isConnected) return true
-        linkStateFlow.value = LinkState.CONNECTING
-        connected = CompletableDeferred()
-        servicesDiscovered = CompletableDeferred()
-        gatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE)
-        } else {
-            device.connectGatt(context, false, callback)
-        }
-        val result = linkAndDiscover()
-        if (!result) {
-            close()
-            return false
-        }
-        linkStateFlow.value = LinkState.CONNECTED
-        return true
+    private class Pending(val step: GattStep) {
+        val done = CompletableDeferred<Boolean>()
     }
 
-    private suspend fun linkAndDiscover(): Boolean {
-        val linked = withTimeoutOrNull(CONNECT_TIMEOUT_MS) { connected.await() } ?: false
-        if (!linked) return false
-        val discovered = withTimeoutOrNull(SERVICE_TIMEOUT_MS) { servicesDiscovered.await() } ?: false
-        if (!discovered) return false
-        val pair = gatt?.let { selectNotifyWritePair(it) } ?: return false
-        writeCharacteristic = pair.write
-        enableNotifications(pair.notify)
-        requestMtu()
-        return true
-    }
+    private val state = MutableStateFlow(LinkState.DISCONNECTED)
+    override val connectionState = state.asStateFlow()
+    override val isConnected: Boolean get() = state.value == LinkState.CONNECTED
+    private val input = Channel<ByteArray>(256)
+    private val operations = Mutex()
+    private var stopped = false
+    private var pending: Pending? = null
 
-    private data class CharacteristicPair(val notify: BluetoothGattCharacteristic, val write: BluetoothGattCharacteristic)
+    @Volatile
+    override var failureReason: String? = null
+        private set
 
-    private fun selectNotifyWritePair(gatt: BluetoothGatt): CharacteristicPair? {
-        var fallback: CharacteristicPair? = null
-        for (service in gatt.services) {
-            val notify = service.characteristics.firstOrNull { c ->
-                c.properties and BluetoothGattCharacteristic.PROPERTY_NOTIFY != 0
-            }
-            val write = service.characteristics.firstOrNull { c ->
-                c.properties and (BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0
-            }
-            if (notify != null && write != null) {
-                val pair = CharacteristicPair(notify, write)
-                val isKnownVgate = service.uuid.toString().equals(VgateGatt.VGATE_SERVICE, true) ||
-                    service.uuid.toString().equals(VgateGatt.FEASYCOM_SERVICE, true)
-                if (isKnownVgate) return pair
-                if (fallback == null) fallback = pair
-            }
+    private val events = object : GattEvents {
+        override fun complete(step: GattStep, success: Boolean) {
+            val operation = synchronized(this@BleTransport) { pending?.takeIf { it.step == step } }
+            operation?.done?.complete(success)
         }
-        return fallback
-    }
 
-    @SuppressLint("MissingPermission")
-    private fun enableNotifications(characteristic: BluetoothGattCharacteristic) {
-        val g = gatt ?: return
-        g.setCharacteristicNotification(characteristic, true)
-        val descriptor = characteristic.getDescriptor(UUID.fromString(VgateGatt.CLIENT_CHARACTERISTIC_CONFIG))
-        if (descriptor != null) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                g.writeDescriptor(descriptor, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
-            } else {
-                @Suppress("DEPRECATION")
-                descriptor.value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
-                @Suppress("DEPRECATION")
-                g.writeDescriptor(descriptor)
-            }
+        override fun disconnected() = stop("BLE device disconnected.")
+
+        override fun received(data: ByteArray) {
+            if (isConnected && input.trySend(data.copyOf()).isFailure) stop("BLE receive buffer overflow.")
         }
     }
 
-    @SuppressLint("MissingPermission")
-    private fun requestMtu() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            gatt?.requestMtu(REQUESTED_MTU)
-        }
-    }
-
-    private val callback = object : BluetoothGattCallback() {
-        @SuppressLint("MissingPermission")
-        override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
-            when (newState) {
-                BluetoothProfile.STATE_CONNECTED -> {
-                    gatt.discoverServices()
-                }
-                BluetoothProfile.STATE_DISCONNECTED -> {
-                    linkStateFlow.value = LinkState.DISCONNECTED
-                    if (!connected.isCompleted) connected.complete(false)
-                }
-            }
-        }
-
-        override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
-            servicesDiscovered.complete(status == BluetoothGatt.GATT_SUCCESS)
-            if (status == BluetoothGatt.GATT_SUCCESS && !connected.isCompleted) connected.complete(true)
-        }
-
-        override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
-            if (status == BluetoothGatt.GATT_SUCCESS) this@BleTransport.mtu = mtu
-        }
-
-        @Deprecated("Deprecated in API 33")
-        override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
-            @Suppress("DEPRECATION")
-            val value = characteristic.value ?: return
-            incomingFlow.tryEmit(value)
-        }
-
-        override fun onCharacteristicChanged(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
-            incomingFlow.tryEmit(value)
-        }
-    }
-
-    @SuppressLint("MissingPermission")
-    override suspend fun write(bytes: ByteArray) {
-        val g = gatt ?: error("Not connected")
-        val c = writeCharacteristic ?: error("No write characteristic")
-        writeMutex.withLock {
-            // BLE writes must fit the negotiated MTU. The queue sends short
-            // commands, but long requests are chunked defensively.
-            val payloadSize = (mtu - 3).coerceAtLeast(20)
-            var offset = 0
-            while (offset < bytes.size) {
-                val end = minOf(offset + payloadSize, bytes.size)
-                val chunk = bytes.copyOfRange(offset, end)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    g.writeCharacteristic(c, chunk, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
-                } else {
-                    @Suppress("DEPRECATION")
-                    c.value = chunk
-                    @Suppress("DEPRECATION")
-                    g.writeCharacteristic(c)
-                }
-                offset = end
-            }
-        }
-    }
-
-    override fun incoming(): Flow<ByteArray> = incomingFlow.asSharedFlow()
-
-    @SuppressLint("MissingPermission")
-    override suspend fun close() {
-        try {
-            gatt?.disconnect()
-        } catch (_: Throwable) {
+    suspend fun connect(): Boolean = operations.withLock {
+        if (isConnected) return@withLock true
+        synchronized(this) {
+            if (stopped) return@withLock false
+            state.value = LinkState.CONNECTING
         }
         try {
-            gatt?.close()
-        } catch (_: Throwable) {
+            perform(GattStep.CONNECT) { port.connect(events) }
+            perform(GattStep.SERVICES, port::discover)
+            perform(GattStep.SUBSCRIBE, port::subscribe)
+            currentCoroutineContext().ensureActive()
+            synchronized(this) {
+                if (!stopped) state.value = LinkState.CONNECTED
+                !stopped
+            }
+        } catch (cancelled: CancellationException) {
+            stop(null)
+            throw cancelled
+        } catch (e: Exception) {
+            stop(e.message ?: "Could not open the BLE adapter.")
+            false
         }
-        gatt = null
-        writeCharacteristic = null
-        linkStateFlow.value = LinkState.DISCONNECTED
     }
 
-    companion object {
-        private const val CONNECT_TIMEOUT_MS = 15_000L
-        private const val SERVICE_TIMEOUT_MS = 15_000L
-        private const val REQUESTED_MTU = 247
+    override fun incoming() = input.receiveAsFlow()
+
+    override suspend fun write(bytes: ByteArray) = operations.withLock {
+        check(isConnected) { "BLE adapter is not connected" }
+        try {
+            // 20 bytes fit the default ATT MTU of 23. No MTU transaction is
+            // necessary and none can race subscription or the first request.
+            for (offset in bytes.indices step CHUNK_BYTES) {
+                val chunk = bytes.copyOfRange(offset, minOf(bytes.size, offset + CHUNK_BYTES))
+                perform(GattStep.WRITE) { port.write(chunk) }
+            }
+        } catch (e: Exception) {
+            stop(e.message ?: "BLE write interrupted.")
+            throw e
+        }
+    }
+
+    private suspend fun perform(step: GattStep, start: () -> Boolean) {
+        currentCoroutineContext().ensureActive()
+        val operation = Pending(step)
+        synchronized(this) {
+            check(!stopped && pending == null) { "BLE link unavailable" }
+            pending = operation
+        }
+        try {
+            if (!start()) throw IOException("BLE ${step.label} rejected or unsupported.")
+            val success = withTimeoutOrNull(step.timeoutMs) { operation.done.await() }
+                ?: throw IOException("BLE ${step.label} timed out.")
+            if (!success) throw IOException("BLE ${step.label} failed.")
+        } finally {
+            synchronized(this) { pending = null }
+        }
+    }
+
+    override suspend fun close() = stop(null)
+
+    private fun stop(reason: String?) {
+        val waiting = synchronized(this) {
+            if (stopped) return
+            stopped = true
+            failureReason = reason
+            state.value = if (reason == null) LinkState.DISCONNECTED else LinkState.FAILED
+            pending
+        }
+        input.cancel()
+        waiting?.done?.complete(false)
+        port.close()
+    }
+
+    private companion object {
+        const val CHUNK_BYTES = 20
     }
 }
