@@ -57,7 +57,11 @@ class ObdEcu(
      * transmission. The adapter, not the ECU, turns it into a legacy header.
      */
     private val canResponseId: String = "7E8",
+    private val mode06MoreMids: Boolean = false,
 ) : SimulatedEcu {
+
+    /** Allows a test to vary fixed-field ECU-name responses without widening the constructor. */
+    var reportedEcuName: String = "ECM"
 
     /**
      * Shorthand for the common case of naming only the stored codes, which most
@@ -98,12 +102,16 @@ class ObdEcu(
             0x0A -> encodeDtcs(0x4A, codes.permanent)
             0x09 -> handleMode09(request)
             0x04 -> byteArrayOf(0x44)
-            // 0600 advertises MID 0x01 (bit 31 of the first page); any other
-            // MID is answered with one test record for MID 0x01.
-            0x06 -> if (request.getOrNull(1)?.toInt()?.and(0xFF) == 0x00) {
-                byteArrayOf(0x46, 0x00, 0x80.toByte(), 0x00, 0x00, 0x00)
-            } else {
-                byteArrayOf(0x46, 0x01, 0x01, 0x09, 0x00, 0x64, 0x00, 0x50, 0x00, 0xC8.toByte())
+            // 0600 advertises MID 0x01; the optional next page advertises
+            // MID 0x21 so tests can prove per-ECU bitmap walking.
+            0x06 -> when (request.getOrNull(1)?.toInt()?.and(0xFF)) {
+                0x00 -> byteArrayOf(0x46, 0x00, 0x80.toByte(), 0x00, 0x00, if (mode06MoreMids) 1 else 0)
+                0x20 -> if (mode06MoreMids) {
+                    byteArrayOf(0x46, 0x20, 0x80.toByte(), 0x00, 0x00, 0x00)
+                } else {
+                    null
+                }
+                else -> byteArrayOf(0x46, 0x01, 0x01, 0x09, 0x00, 0x64, 0x00, 0x50, 0x00, 0xC8.toByte())
             }
             else -> null
         }
@@ -159,9 +167,8 @@ class ObdEcu(
         return when (pid) {
             0x00 -> byteArrayOf(0x49, 0x00, 0x55, 0x55, 0x55, 0x55)
             0x02 -> {
-                val count = 5
                 val vinBytes = vin.toByteArray(Charsets.US_ASCII)
-                byteArrayOf(0x49, 0x02, count.toByte()) + vinBytes
+                byteArrayOf(0x49, 0x02, 0x01) + vinBytes
             }
             0x04 -> {
                 val cal = "CAL-001".toByteArray(Charsets.US_ASCII)
@@ -169,7 +176,7 @@ class ObdEcu(
             }
             0x06 -> byteArrayOf(0x49, 0x06, 0x01, 0x12, 0x34, 0x56, 0x78)
             0x0A -> {
-                val name = "ECM".toByteArray(Charsets.US_ASCII)
+                val name = reportedEcuName.toByteArray(Charsets.US_ASCII)
                 byteArrayOf(0x49, 0x0A, 0x01) + name
             }
             else -> null
