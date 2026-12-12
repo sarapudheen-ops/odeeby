@@ -22,9 +22,11 @@ class MainActivitySmokeTest {
         arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
     }
 
+    private val compose = createAndroidComposeRule<MainActivity>()
+
     @get:Rule
     val rules: RuleChain = RuleChain.outerRule(GrantPermissionRule.grant(*runtimePermissions))
-        .around(createAndroidComposeRule<MainActivity>())
+        .around(compose)
 
     @Test
     fun app_shell_renders_content_instead_of_only_a_background() {
