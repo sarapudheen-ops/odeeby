@@ -113,14 +113,20 @@ problem. The reference artifacts under
   most 20 bytes. Failed or interrupted exchanges require a new connection. Tests use
   simulated callbacks and blocking sockets; hardware/firmware compatibility is unverified.
 - **Adapter self-test (M1).** The app runs the full read-only preset sweep, shows progress,
-  and exports the report as text or JSON for the first garage visit. The JSON carries the raw
-  adapter lines of the standard reads (`schemaVersion` 1.1), which is what makes it usable as
-  a handoff.
+  and offers a text or JSON preview (`schemaVersion` 1.1). The summary omits adapter identity,
+  raw replies and captures. **Include raw replies** adds the adapter data and standard reads.
+  They may contain the VIN. Review the preview before copying to a trusted destination.
 - **Headers.** `ATH1` is on for the whole session and is not changed per read. ECU ids are
   needed to keep two modules apart and to merge their codes, and ISO-TP reassembly needs the
   frames grouped by ECU. Some headerless shapes are recognized, but conflicting values
   without a source are rejected, not attributed to an assumed engine ECU.
-- **Raw terminal (M1).** The same read-only restrictions apply to direct session calls.
+- **Raw terminal (M1).** One exchange at a time, with read-only restrictions also applied to
+  direct session calls. Clear and disconnect discard pending replies. The transcript retains
+  at most 400 lines from the current session. Drag to pause scrolling, or tap **Follow latest**
+  to resume. Copying defaults to commands and refusals only.
+- **Clipboard.** Both previews require a separate **Copy now** action and flag copied text
+  as sensitive. Older Android versions and other apps may not honor the flag. Do not share
+  unredacted customer data without authorization.
 - **Vehicle (M3).** Opening the tab starts a scan for the current connection. **Read again**
   starts another scan. Only a verified reply can show zero stored, pending or permanent
   codes. Unread, rejected, unanswered and partial results are identified separately;
@@ -158,7 +164,7 @@ tests also inject malformed, conflicting, timed-out and cross-session replies.
 any screen content. It checks the five selectable tabs, offline navigation with Bluetooth
 permissions denied, returning to the app after granting permissions, launching again with
 permissions granted and retaining a selection across activity recreation. The other Compose
-tests exercise the Adapter, Self-test, Vehicle and Database screens in isolation. `BundledCatalogTest`
+tests exercise the Adapter, Self-test, Terminal, Vehicle and Database screens in isolation. `BundledCatalogTest`
 installs the asset from the target APK into an isolated directory, edits a workshop copy and
 reopens it. Robolectric tests cover migration rollback, low space and partial extraction.
 

@@ -25,13 +25,15 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import com.odeeby.app.ui.components.CardHeading
+import com.odeeby.app.ui.components.CopyReviewDialog
 import com.odeeby.app.ui.components.GhostButton
 import com.odeeby.app.ui.components.HairLine
 import com.odeeby.app.ui.components.MeterBar
@@ -71,7 +73,19 @@ fun SelfTestScreen(
     problem: String?,
     modifier: Modifier = Modifier,
 ) {
-    val clipboard = LocalClipboardManager.current
+    val visible = report.takeIf { connected && !running }
+    var export by remember(visible) { mutableStateOf<ReportFormat?>(null) }
+    val selected = export
+    if (visible != null && selected != null) {
+        CopyReviewDialog(
+            title = if (selected == ReportFormat.JSON) "Review JSON" else "Review report",
+            summary = "Summary only. Adapter identity, raw replies and captures are excluded.",
+            onDismiss = { export = null },
+        ) { includeReplies ->
+            val document = if (includeReplies) visible else visible.withoutRawData()
+            if (selected == ReportFormat.JSON) document.toJson() else document.toText()
+        }
+    }
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(
@@ -87,11 +101,11 @@ fun SelfTestScreen(
                 RunningCard(progress = progress)
             } else {
                 SummaryCard(
-                    report = report,
+                    report = visible,
                     connected = connected,
                     onRun = onRun,
-                    onCopyText = { report?.let { clipboard.setText(AnnotatedString(it.toText())) } },
-                    onCopyJson = { report?.let { clipboard.setText(AnnotatedString(it.toJson())) } },
+                    onCopyText = { export = ReportFormat.TEXT },
+                    onCopyJson = { export = ReportFormat.JSON },
                 )
             }
         }
@@ -99,30 +113,32 @@ fun SelfTestScreen(
         if (!running && problem != null) {
             item { Text(problem, style = OdeebyType.caption, color = toneColors(Tone.Danger).content) }
         }
-        if (!running && report == null) {
+        if (!running && visible == null) {
             item { ExplainerCard() }
         }
 
-        if (!running && report != null) {
+        if (visible != null) {
             item {
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         SectionLabel("Protocol results", modifier = Modifier.weight(1f))
                         Text(
-                            "${report.entries.size} entries · read-only",
+                            "${visible.entries.size} entries · read-only",
                             style = OdeebyType.micro,
                             color = Odeeby.colors.faint,
                         )
                     }
                 }
             }
-            items(report.entries, key = { it.protocolId }) { entry ->
+            items(visible.entries, key = { it.protocolId }) { entry ->
                 EntryCard(entry)
             }
         }
         item { Spacer(Modifier.height(Space.tight)) }
     }
 }
+
+private enum class ReportFormat { TEXT, JSON }
 
 @Composable
 private fun SummaryCard(
@@ -167,7 +183,7 @@ private fun SummaryCard(
             icon = OdeebyIcon.Checklist,
             modifier = Modifier.fillMaxWidth(),
         )
-        if (report != null) {
+        if (report != null && connected) {
             Spacer(Modifier.height(Space.snug))
             CopyRow(onCopyText = onCopyText, onCopyJson = onCopyJson)
         }

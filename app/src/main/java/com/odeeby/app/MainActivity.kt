@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -73,6 +74,7 @@ import com.odeeby.app.ui.diagnostics.VehicleActions
 import com.odeeby.app.ui.diagnostics.VehicleScreen
 import com.odeeby.app.ui.terminal.TerminalActions
 import com.odeeby.app.ui.terminal.TerminalScreen
+import com.odeeby.app.ui.terminal.TerminalState
 import com.odeeby.app.ui.theme.Odeeby
 import com.odeeby.app.ui.theme.OdeebyTheme
 import com.odeeby.app.ui.theme.OdeebyType
@@ -243,6 +245,7 @@ private fun OdeebyHeader(
             }
             Spacer(Modifier.width(Space.card))
             StatusChip(
+                modifier = Modifier.widthIn(max = 140.dp),
                 label = when {
                     connected -> adapterName ?: "Connected"
                     else -> "No adapter"
@@ -305,12 +308,13 @@ private fun TabContent(
         )
         AppTab.Vehicle -> VehicleTab(viewModel, ui, onNavigate)
         AppTab.Terminal -> {
-            val lines by viewModel.terminal.collectAsStateWithLifecycle()
+            val transcript by viewModel.terminal.collectAsStateWithLifecycle()
+            val sessionId = ui.adapter.sessionId.takeIf { connected }
             TerminalScreen(
-                lines = lines,
-                connected = connected,
+                state = transcript.takeIf { sessionId != null && it.sessionId == sessionId } ?: TerminalState(),
+                testing = ui.selfTestRunning,
                 actions = TerminalActions(
-                    onSend = viewModel::sendTerminalLine,
+                    onSend = { viewModel.sendTerminalLine(sessionId, it) },
                     onClear = viewModel::clearTerminal,
                 ),
             )

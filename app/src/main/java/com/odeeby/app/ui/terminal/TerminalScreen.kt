@@ -3,6 +3,7 @@ package com.odeeby.app.ui.terminal
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,7 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -35,11 +36,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import com.odeeby.app.ui.components.CopyReviewDialog
 import com.odeeby.app.ui.components.OdeebyIcon
 import com.odeeby.app.ui.components.OdeebyIconView
 import com.odeeby.app.ui.components.SectionLabel
@@ -49,14 +52,6 @@ import com.odeeby.app.ui.theme.Corners
 import com.odeeby.app.ui.theme.Odeeby
 import com.odeeby.app.ui.theme.OdeebyType
 import com.odeeby.app.ui.theme.Space
-
-/** One line in the terminal transcript. */
-data class TerminalLine(
-    val text: String,
-    val kind: Kind,
-) {
-    enum class Kind { SENT, RECEIVED, REFUSED, NOTE }
-}
 
 /** Everything the terminal screen can ask the app to do. */
 data class TerminalActions(
@@ -74,17 +69,34 @@ data class TerminalActions(
  */
 @Composable
 fun TerminalScreen(
-    lines: List<TerminalLine>,
-    connected: Boolean,
+    state: TerminalState,
     actions: TerminalActions,
+    testing: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    var input by remember { mutableStateOf("") }
+    val connected = state.sessionId != null
+    val ready = connected && !state.waiting && !testing
+    var input by remember(state.sessionId) { mutableStateOf("") }
     val listState = rememberLazyListState()
-    val clipboard = LocalClipboardManager.current
+    val dragging by listState.interactionSource.collectIsDraggedAsState()
+    var follow by remember(state.sessionId) { mutableStateOf(true) }
+    val tail = state.lines.lastOrNull()?.id
+    var copying by remember(state.sessionId, tail) { mutableStateOf(false) }
 
-    LaunchedEffect(lines.size) {
-        if (lines.isNotEmpty()) listState.animateScrollToItem(lines.lastIndex)
+    LaunchedEffect(dragging) {
+        if (dragging) follow = false
+    }
+    LaunchedEffect(tail, follow) {
+        // Index 0 is the heading. New keys keep following even at the line cap.
+        if (follow) listState.scrollToItem(state.lines.size)
+    }
+    if (copying && state.canCopy) {
+        CopyReviewDialog(
+            title = "Review transcript",
+            summary = "Commands and refusals only. Adapter replies and notes are excluded.",
+            onDismiss = { copying = false },
+            format = state::export,
+        )
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -95,17 +107,17 @@ fun TerminalScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Space.snug),
         ) {
-            StatusChip(
-                label = if (connected) "Connected" else "Not connected",
-                tone = if (connected) Tone.Ok else Tone.Neutral,
-                dot = connected,
-            )
-            StatusChip(label = "Read-only", tone = Tone.Accent, icon = OdeebyIcon.Check)
-            Spacer(Modifier.weight(1f))
-            Text(
-                "${lines.size} lines",
-                style = OdeebyType.micro,
-                color = Odeeby.colors.faint,
+            Box(Modifier.weight(1f)) {
+                StatusChip(
+                    label = if (connected) "Connected · read-only" else "Not connected",
+                    tone = if (connected) Tone.Ok else Tone.Neutral,
+                    dot = connected,
+                )
+            }
+            TerminalLink(
+                label = if (follow) "Pause scroll" else "Follow latest",
+                enabled = connected,
+                onClick = { follow = !follow },
             )
         }
 
@@ -122,27 +134,30 @@ fun TerminalScreen(
             contentPadding = PaddingValues(bottom = Space.card),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            item { TranscriptFrameTop() }
-            itemsIndexed(lines) { _, line ->
+            item { TranscriptFrameTop(state.lines.size) }
+            items(state.lines, key = { it.id }) { line ->
                 TranscriptLine(line)
             }
         }
 
         Composer(
             input = input,
-            onInputChange = { input = it.uppercase() },
-            connected = connected,
+            // Preserve the actual input until the ASCII and single-command checks run.
+            onInputChange = { input = it },
+            ready = ready,
+            state = state,
             onSend = {
-                if (input.isNotBlank()) {
+                if (ready && input.isNotBlank()) {
                     actions.onSend(input)
                     input = ""
                 }
             },
-            onClear = actions.onClear,
-            onCopy = {
-                val text = lines.joinToString("\n") { it.text }
-                if (text.isNotBlank()) clipboard.setText(AnnotatedString(text))
+            onClear = {
+                follow = true
+                input = ""
+                actions.onClear()
             },
+            onCopy = { copying = true },
         )
     }
 }
@@ -170,13 +185,16 @@ private fun DisconnectedBanner() {
 }
 
 @Composable
-private fun TranscriptFrameTop() {
+private fun TranscriptFrameTop(count: Int) {
     Column(
         Modifier
             .fillMaxWidth()
             .padding(bottom = 6.dp),
     ) {
-        SectionLabel("Transcript")
+        SectionLabel(if (count == 0) "Transcript" else "Transcript · $count lines")
+        if (count == 0) {
+            Text("Adapter queries and supported reads only.", style = OdeebyType.caption, color = Odeeby.colors.dim)
+        }
     }
 }
 
@@ -212,11 +230,19 @@ private fun TranscriptLine(line: TerminalLine) {
 private fun Composer(
     input: String,
     onInputChange: (String) -> Unit,
-    connected: Boolean,
+    ready: Boolean,
+    state: TerminalState,
     onSend: () -> Unit,
     onClear: () -> Unit,
     onCopy: () -> Unit,
 ) {
+    val canSend = ready && input.isNotBlank()
+    val hint = when {
+        state.sessionId == null -> "Connect first"
+        state.waiting -> "Waiting for reply…"
+        !ready -> "Self-test running"
+        else -> "ATRV, 0100 …"
+    }
     Column(
         Modifier
             .fillMaxWidth()
@@ -231,11 +257,12 @@ private fun Composer(
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
+                    .semantics { contentDescription = "Terminal command" }
                     .clip(RoundedCornerShape(Corners.pill))
                     .background(Odeeby.colors.surfaceRaised)
                     .border(1.dp, Odeeby.colors.outline, RoundedCornerShape(Corners.pill))
                     .padding(horizontal = Space.body),
-                enabled = connected,
+                enabled = ready,
                 singleLine = true,
                 textStyle = OdeebyType.mono.copy(color = Odeeby.colors.text),
                 cursorBrush = SolidColor(Odeeby.colors.primary),
@@ -245,7 +272,7 @@ private fun Composer(
                     Box(contentAlignment = Alignment.CenterStart) {
                         if (input.isEmpty()) {
                             Text(
-                                text = if (connected) "ATRV, 0100 …" else "Connect first",
+                                text = hint,
                                 style = OdeebyType.mono,
                                 color = Odeeby.colors.faint,
                             )
@@ -260,18 +287,19 @@ private fun Composer(
                     .size(48.dp)
                     .clip(RoundedCornerShape(Corners.pill))
                     .background(
-                        if (connected && input.isNotBlank()) {
+                        if (canSend) {
                             Odeeby.colors.primary
                         } else {
                             Odeeby.colors.surfaceRaised
                         },
                     )
-                    .clickableIf(connected && input.isNotBlank(), onSend),
+                    .semantics { contentDescription = "Send command" }
+                    .clickable(enabled = canSend, role = Role.Button, onClick = onSend),
                 contentAlignment = Alignment.Center,
             ) {
                 OdeebyIconView(
                     icon = OdeebyIcon.Send,
-                    tint = if (connected && input.isNotBlank()) Odeeby.colors.onPrimary else Odeeby.colors.faint,
+                    tint = if (canSend) Odeeby.colors.onPrimary else Odeeby.colors.faint,
                     size = 19.dp,
                     strokeWidth = 2.1.dp,
                 )
@@ -279,8 +307,8 @@ private fun Composer(
         }
         Spacer(Modifier.height(Space.card))
         Row(horizontalArrangement = Arrangement.spacedBy(Space.body)) {
-            TerminalLink(label = "Clear", enabled = true, onClick = onClear)
-            TerminalLink(label = "Copy transcript", enabled = true, onClick = onCopy)
+            TerminalLink(label = "Clear", enabled = state.lines.isNotEmpty() || input.isNotEmpty(), onClick = onClear)
+            TerminalLink(label = "Copy transcript", enabled = state.canCopy, onClick = onCopy)
         }
     }
 }
@@ -288,17 +316,13 @@ private fun Composer(
 /** A small text-only action inside the terminal dock. */
 @Composable
 private fun TerminalLink(label: String, enabled: Boolean, onClick: () -> Unit) {
-    // Protocol text: adapter commands are upper case on the wire.
     Text(
-        text = label.uppercase(),
+        text = label,
         style = OdeebyType.sectionLabel,
         color = if (enabled) Odeeby.colors.primary else Odeeby.colors.faint,
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
-            .clickableIf(enabled, onClick)
-            .padding(vertical = 6.dp, horizontal = 2.dp),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(vertical = 12.dp, horizontal = 4.dp),
     )
 }
-
-private fun Modifier.clickableIf(enabled: Boolean, onClick: () -> Unit): Modifier =
-    if (enabled) clickable(onClick = onClick) else this

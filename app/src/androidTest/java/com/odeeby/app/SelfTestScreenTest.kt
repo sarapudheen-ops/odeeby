@@ -1,11 +1,14 @@
 package com.odeeby.app
 
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import com.odeeby.app.ui.adapter.SelfTestScreen
 import com.odeeby.app.ui.theme.OdeebyTheme
@@ -29,6 +32,28 @@ class SelfTestScreenTest {
         }
         compose.onNodeWithText("Start self-test").assertIsNotEnabled()
         compose.onNodeWithText("Connection lost.").assertIsDisplayed()
+        compose.onNodeWithText("Copy JSON").assertDoesNotExist()
+    }
+
+    @Test
+    fun both_report_formats_preview_a_summary_and_disconnect_invalidates_the_dialog() {
+        val report = SelfTestReport("Adapter", null, "12.6V", 0, 1, emptyList(), emptyList())
+        val connected = mutableStateOf(true)
+        compose.setContent {
+            OdeebyTheme {
+                SelfTestScreen(report, false, 0 to 0, {}, connected = connected.value, problem = null)
+            }
+        }
+        compose.onNodeWithText("Copy report").performClick()
+        compose.onNodeWithText("Review report").assertIsDisplayed()
+        compose.onNodeWithText("Include raw replies").assertIsOff()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithText("Copy JSON").performClick()
+        compose.onNodeWithText("Review JSON").assertIsDisplayed()
+        compose.onNodeWithText("Include raw replies").assertIsOff()
+        compose.runOnIdle { connected.value = false }
+        compose.onNodeWithText("Review JSON").assertDoesNotExist()
+        compose.onNodeWithText("Copy report").assertDoesNotExist()
         compose.onNodeWithText("Copy JSON").assertDoesNotExist()
     }
 

@@ -2,7 +2,6 @@ package com.odeeby.app.ui.components
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,6 +24,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.odeeby.app.ui.theme.Corners
 import com.odeeby.app.ui.theme.Odeeby
@@ -104,7 +104,6 @@ private fun TabItem(
                 onClick = onClick,
                 role = Role.Tab,
             )
-            .clickable(onClick = onClick)
             .padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -125,6 +124,8 @@ private fun TabItem(
         }
         Text(
             text = tab.label,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             style = OdeebyType.micro.copy(fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium),
             color = tint,
         )

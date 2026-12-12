@@ -9,10 +9,11 @@ import com.odeeby.app.adapter.AdapterConnectionManager
 import com.odeeby.app.adapter.AndroidBluetoothRadio
 import com.odeeby.app.adapter.BluetoothDiscovery
 import com.odeeby.app.diagnostics.DiagnosticsRepository
-import com.odeeby.app.ui.terminal.TerminalLine
+import com.odeeby.app.ui.terminal.TerminalTranscript
 import com.odeeby.core.obd.AdapterState
+import com.odeeby.core.obd.LinkState
 import com.odeeby.core.obd.SelfTestReport
-import com.odeeby.core.obd.Terminal
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,17 +47,16 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
     private val _ui = MutableStateFlow(AdapterUiState())
     val ui: StateFlow<AdapterUiState> = _ui.asStateFlow()
 
-    /** Transcript for the expert raw terminal. */
-    private val _terminal = MutableStateFlow<List<TerminalLine>>(listOf(EMPTY_TERMINAL_HINT))
-    val terminal: StateFlow<List<TerminalLine>> = _terminal.asStateFlow()
-
-    private var terminalGate = Terminal()
+    private val transcript = TerminalTranscript()
+    val terminal = transcript.state
+    private var terminalJob: Job? = null
 
     init {
         viewModelScope.launch {
             connections.adapter.state.collect { adapterState ->
                 val changed = adapterState.sessionId != _ui.value.adapter.sessionId
-                if (changed) clearTerminal()
+                if (changed) terminalJob?.cancel()
+                transcript.bind(adapterState.sessionId.takeIf { adapterState.link == LinkState.CONNECTED })
                 _ui.value = _ui.value.copy(
                     adapter = adapterState,
                     selfTestRunning = adapterState.selfTestRunning,
@@ -108,69 +108,32 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _ui.value = _ui.value.copy(problem = null)
             val ok = connections.connect(candidate.address, candidate.name, candidate.transport)
-            _ui.value = _ui.value.copy(
-                problem = if (ok) null else discovery.state.value.problem,
-                adapter = connections.adapter.state.value,
-            )
+            // The state collector must be the sole writer of the adapter generation.
+            _ui.value = _ui.value.copy(problem = if (ok) null else discovery.state.value.problem)
         }
     }
 
     fun disconnect() {
-        viewModelScope.launch {
-            connections.disconnect()
-            _ui.value = _ui.value.copy(adapter = connections.adapter.state.value)
-        }
+        viewModelScope.launch { connections.disconnect() }
     }
 
     private fun selfTestProgress(done: Int, total: Int) {
         _ui.value = _ui.value.copy(selfTestProgress = done to total)
     }
 
-    /**
-     * Reviews the line with [Terminal] and, only if it is allowed, sends it.
-     * Refusals are printed in the transcript with the reason and never reach
-     * the adapter.
-     */
-    fun sendTerminalLine(raw: String) {
-        val session = connections.adapter.currentSession
-        val submission = terminalGate.review(raw)
-        val refusal = submission.refusal
-        if (refusal != null) {
-            appendTerminal(TerminalLine("refused: $refusal", TerminalLine.Kind.REFUSED))
-            return
-        }
-        if (session == null) {
-            appendTerminal(TerminalLine("not connected", TerminalLine.Kind.NOTE))
-            return
-        }
-        viewModelScope.launch {
-            appendTerminal(TerminalLine("> ${submission.command}", TerminalLine.Kind.SENT))
-            appendTerminal(TerminalLine(terminalGate.describe(submission.command), TerminalLine.Kind.NOTE))
-            val result = session.sendRaw(submission.command)
-            if (connections.adapter.currentSession !== session) return@launch
-            if (!result.completed) {
-                appendTerminal(TerminalLine(result.error ?: "no answer", TerminalLine.Kind.NOTE))
-                return@launch
-            }
-            val answers = result.lines.filter { it.isNotBlank() }
-            if (answers.isEmpty()) {
-                appendTerminal(
-                    TerminalLine(if (result.timedOut) "timed out" else "no answer", TerminalLine.Kind.NOTE),
-                )
-            } else {
-                answers.forEach { appendTerminal(TerminalLine("< $it", TerminalLine.Kind.RECEIVED)) }
-            }
+    fun sendTerminalLine(sessionId: Long?, raw: String) {
+        val session = connections.adapter.currentSession ?: return
+        if (session.id != sessionId || connections.adapter.state.value.selfTestRunning) return
+        val exchange = transcript.begin(session.id, raw) ?: return
+        terminalJob = viewModelScope.launch {
+            val result = session.sendRaw(exchange.command)
+            if (connections.adapter.currentSession === session) transcript.complete(exchange, result)
         }
     }
 
     fun clearTerminal() {
-        terminalGate = Terminal()
-        _terminal.value = listOf(EMPTY_TERMINAL_HINT)
-    }
-
-    private fun appendTerminal(line: TerminalLine) {
-        val current = _terminal.value
-        _terminal.value = (current + line).takeLast(TERMINAL_LINES)
+        terminalJob?.cancel()
+        transcript.clear()
     }
 
     /** State of the last read of the car, for the vehicle screen. */
@@ -202,12 +165,6 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
     }
 
     companion object {
-        private const val TERMINAL_LINES = 400
-        private val EMPTY_TERMINAL_HINT = TerminalLine(
-            "Read-only terminal. Adapter commands and read-only messages only.",
-            TerminalLine.Kind.NOTE,
-        )
-
         /** Plain-language checklist shown before the first connection. */
         val FIRST_RUN_STEPS = listOf(
             "Plug the vLinker MC+ into the OBD socket, ignition on.",

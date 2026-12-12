@@ -35,6 +35,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -187,7 +188,13 @@ fun StatusChip(
         if (icon != null) {
             OdeebyIconView(icon, colors.content, size = 13.dp, strokeWidth = 2.dp)
         }
-        Text(label, style = OdeebyType.micro.copy(fontWeight = FontWeight.Bold), color = colors.content)
+        Text(
+            label,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = OdeebyType.micro.copy(fontWeight = FontWeight.Bold),
+            color = colors.content,
+        )
     }
 }
 
