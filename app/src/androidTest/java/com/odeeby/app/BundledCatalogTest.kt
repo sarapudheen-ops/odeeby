@@ -1,30 +1,35 @@
-package com.odeeby.core.data.vehicle
+package com.odeeby.app
 
 import android.content.Context
+import android.content.ContextWrapper
 import android.database.sqlite.SQLiteDatabase
+import androidx.test.platform.app.InstrumentationRegistry
+import com.odeeby.core.data.vehicle.CatalogStats
+import com.odeeby.core.data.vehicle.VehicleCatalog
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
-import org.robolectric.RuntimeEnvironment
-import org.robolectric.annotation.Config
 import java.io.File
 
-/** Actual compressed app asset, including the 23-model profile used in the audit. */
-@RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+/** Install from the target APK, not the library test harness's asset directory. */
 class BundledCatalogTest {
     @Test
     fun a_model_local_copy_preserves_the_bundled_profile_every_alias_and_hidden_metadata() {
-        val context: Context = RuntimeEnvironment.getApplication()
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val assets = app.assets.list("").orEmpty()
+        assertTrue("Missing catalog in target APK: ${assets.joinToString()}", "vehicle_catalog.db.gz" in assets)
+        // Never open or delete the app's database, even when run on a nonempty installation.
+        val folder = File(app.cacheDir, "catalog-install-test")
+        folder.deleteRecursively()
+        check(folder.mkdirs())
+        val context = object : ContextWrapper(app) {
+            override fun getDatabasePath(name: String): File = File(folder, name)
+        }
         val file = context.getDatabasePath("vehicle_catalog.db")
-        context.deleteDatabase(file.name)
-        file.parentFile?.mkdirs()
-        val interrupted = File(file.parentFile, "${file.name}.installing")
+        val interrupted = File(folder, "${file.name}.installing")
         interrupted.writeText("partial")
         try {
             exercise(context, file)
@@ -36,14 +41,20 @@ class BundledCatalogTest {
                 assertEquals(179, reopened.pids(1, "51").size)
             }
         } finally {
-            context.deleteDatabase(file.name)
-            interrupted.delete()
+            folder.deleteRecursively()
         }
     }
 
     private fun exercise(context: Context, file: File) {
         VehicleCatalog(context).use { catalog ->
             assertEquals(CatalogStats(189, 2863, 1338, 128915, 51294), catalog.stats())
+            SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+                assertEquals(1, db.version)
+                db.rawQuery("SELECT value FROM odeeby_metadata WHERE key = 'base_sha256'", null).use { cursor ->
+                    assertTrue(cursor.moveToFirst())
+                    assertEquals("fbdeb4b5ed8112d739793ee523a5995743873d1ac90d4b7459f4843f5347e2c6", cursor.getString(0))
+                }
+            }
             val source = catalog.profilesForModel(JUNIOR).single { it.shard == 1 && it.docKey == "51" }
             assertTrue(source in catalog.profilesForModel(JUMPY))
             val original = catalog.pids(source.shard, source.docKey).first()

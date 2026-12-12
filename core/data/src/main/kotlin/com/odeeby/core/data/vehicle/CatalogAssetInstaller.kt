@@ -5,6 +5,7 @@ import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteDatabaseCorruptException
 import java.io.File
+import java.io.InputStream
 import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.zip.GZIPInputStream
@@ -28,7 +29,7 @@ internal object CatalogAssetInstaller {
     fun openWritable(context: Context): SQLiteDatabase {
         val target = context.getDatabasePath(DATABASE_NAME)
         val firstInstall = !target.exists()
-        if (firstInstall) install(target, context)
+        if (firstInstall) install(target) { context.assets.open(ASSET_NAME) }
         val db = SQLiteDatabase.openDatabase(target.path, null, SQLiteDatabase.OPEN_READWRITE, preserve)
         try {
             db.setForeignKeyConstraintsEnabled(true)
@@ -59,14 +60,15 @@ internal object CatalogAssetInstaller {
         }
     }
 
-    private fun install(target: File, context: Context) {
+    internal fun install(target: File, space: (File) -> Long = { it.usableSpace }, asset: () -> InputStream) {
+        check(!target.exists()) { "A catalog already exists." }
         val folder = requireNotNull(target.parentFile)
         folder.mkdirs()
         val temporary = File(folder, "$DATABASE_NAME.installing")
         temporary.delete()
-        check(folder.usableSpace >= UNPACKED_BYTES) { "Free at least 140 MB of storage, then retry opening the catalog." }
+        check(space(folder) >= UNPACKED_BYTES) { "Free at least 140 MB of storage, then retry opening the catalog." }
         try {
-            copyAsset(context, temporary)
+            asset().use { compressed -> copyAsset(compressed, temporary) }
             verify(temporary)
             check(!target.exists() && temporary.renameTo(target)) { "Could not move the catalog into place." }
         } finally {
@@ -74,14 +76,12 @@ internal object CatalogAssetInstaller {
         }
     }
 
-    private fun copyAsset(context: Context, target: File) {
+    private fun copyAsset(compressed: InputStream, target: File) {
         val hash = MessageDigest.getInstance("SHA-256")
-        context.assets.open(ASSET_NAME).use { compressed ->
-            DigestInputStream(GZIPInputStream(compressed), hash).use { input ->
-                target.outputStream().use { output ->
-                    check(input.copyTo(output, COPY_BUFFER_BYTES) == UNPACKED_BYTES) { "Incomplete vehicle catalog." }
-                    output.fd.sync()
-                }
+        DigestInputStream(GZIPInputStream(compressed), hash).use { input ->
+            target.outputStream().use { output ->
+                check(input.copyTo(output, COPY_BUFFER_BYTES) == UNPACKED_BYTES) { "Incomplete vehicle catalog." }
+                output.fd.sync()
             }
         }
         val actual = hash.digest().joinToString("") { "%02x".format(it) }

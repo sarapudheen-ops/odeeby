@@ -42,6 +42,13 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(1, result.returncode)
         self.assertIn("App#launch", result.stdout)
 
+    def test_all_required_cases_must_run_on_each_emulator(self):
+        for body in (LAUNCH, OTHER, SKIPPED + OTHER, LAUNCH + OTHER):
+            with self.subTest(body=body):
+                self.xml.write_text(f"<testsuite>{body}</testsuite>")
+                result = self.run_tool("ci_failing_tests.py", "gradle.log", "0", "App#launch", "App#screen")
+                self.assertEqual(0 if body == LAUNCH + OTHER else 1, result.returncode)
+
     def test_unit_reports_cannot_replace_device_results(self):
         unit = self.root / "app/build/test-results/testDebugUnitTest/TEST-App.xml"
         unit.parent.mkdir(parents=True)

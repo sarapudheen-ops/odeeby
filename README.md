@@ -14,7 +14,7 @@ Professional Android OBD-II diagnostic application for a multi-brand independent
 - `instrumented.yml` — CI calls this workflow on each revision. The same suite also runs
   manually, on the weekly schedule or with the `run-ui-tests` PR label.
 - `tools/ci_report_tests.py` reads Gradle JUnit XML. `tools/ci_failing_tests.py` also
-  checks the emulator outcome and requires the named launch test to have executed on
+  checks the emulator outcome and requires the real launch and bundled catalog tests on
   each API. Missing, malformed or skipped-only results fail the check.
 
 To run the launch check locally, use JDK 17 and an Android SDK with a **fresh emulator**
@@ -91,9 +91,11 @@ vehicle coverage. Empty profiles and unresolved resource labels exist in the sou
 
 The app verifies the unpacked asset hash, SQLite integrity and foreign keys before installing it.
 The version 0 → 1 migration keeps existing edits, adds row revisions and repairs the source
-index. Workshop profiles use shard 90. A newer database is refused, never replaced. There is no
-automatic merge with a future base catalog, or user-facing backup and restore yet. Do not
-uninstall or clear app data to troubleshoot a catalog problem. The reference artifacts under
+index. Workshop profiles use shard 90. A newer database is refused, never replaced. The database
+is excluded from Android cloud backup. Android 12+ may transfer it directly to another device;
+this is not a guaranteed backup. There is no automatic merge with a future base catalog, or
+user-facing backup and restore yet. Do not uninstall or clear app data to troubleshoot a catalog
+problem. The reference artifacts under
 `carscanner_raw_db/` are not loaded by the app.
 
 ## What works today
@@ -153,7 +155,9 @@ tests also inject malformed, conflicting, timed-out and cross-session replies.
 any screen content. It checks the five selectable tabs, offline navigation with Bluetooth
 permissions denied, returning to the app after granting permissions, launching again with
 permissions granted and retaining a selection across activity recreation. The other Compose
-tests exercise the Adapter, Self-test and Vehicle screens in isolation.
+tests exercise the Adapter, Self-test, Vehicle and Database screens in isolation. `BundledCatalogTest`
+installs the asset from the target APK into an isolated directory, edits a workshop copy and
+reopens it. Robolectric tests cover migration rollback, low space and partial extraction.
 
 Still unproven: real Bluetooth adapters and real vehicles. The self-test report, with its
 raw captures of the standard reads, is the handoff artifact for that first garage run.

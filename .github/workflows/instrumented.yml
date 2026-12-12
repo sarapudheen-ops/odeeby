@@ -28,6 +28,7 @@ jobs:
     timeout-minutes: 30
     env:
       LAUNCH_TEST: com.odeeby.app.MainActivityLaunchTest#launcher_shows_the_shell_and_switches_tabs
+      CATALOG_TEST: com.odeeby.app.BundledCatalogTest#a_model_local_copy_preserves_the_bundled_profile_every_alias_and_hidden_metadata
     strategy:
       fail-fast: false
       matrix:
@@ -122,12 +123,12 @@ jobs:
           publish("emu-${{ matrix.api }}", "/tmp/emulator-state.txt", "no adb or emulator state")
           PY
 
-      - name: Verify launcher execution and publish test results
+      - name: Verify launcher and catalog execution and publish test results
         if: always()
         run: |
           status=1
           if [ "${{ steps.emulator.outcome }}" = "success" ]; then status=0; fi
-          if python3 tools/ci_failing_tests.py /tmp/gradle.log "$status" "$LAUNCH_TEST" > /tmp/verdict.txt 2>&1; then
+          if python3 tools/ci_failing_tests.py /tmp/gradle.log "$status" "$LAUNCH_TEST" "$CATALOG_TEST" > /tmp/verdict.txt 2>&1; then
             level=notice
           else
             level=error

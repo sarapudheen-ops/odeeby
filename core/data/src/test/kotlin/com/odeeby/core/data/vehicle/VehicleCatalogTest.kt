@@ -15,9 +15,12 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.zip.GZIPOutputStream
 
 /**
  * Exercises editing against a small real SQLite database, not mocks.
@@ -45,6 +48,37 @@ class VehicleCatalogTest {
     @After
     fun tearDown() {
         databaseFile.delete()
+    }
+
+    @Test
+    fun first_install_refuses_low_space_before_opening_the_asset() {
+        context.deleteDatabase(DATABASE_NAME)
+        val partial = File(databaseFile.parentFile, "$DATABASE_NAME.installing")
+        partial.writeText("interrupted")
+        assertThrows(IllegalStateException::class.java) {
+            CatalogAssetInstaller.install(databaseFile, space = { 0L }) { throw AssertionError("opened the asset") }
+        }
+        assertFalse(databaseFile.exists())
+        assertFalse(partial.exists())
+    }
+
+    @Test
+    fun corrupt_or_incomplete_extraction_never_installs_a_partial_database() {
+        context.deleteDatabase(DATABASE_NAME)
+        val partial = File(databaseFile.parentFile, "$DATABASE_NAME.installing")
+        val bytes = ByteArrayOutputStream()
+        GZIPOutputStream(bytes).use { it.write(ByteArray(8192)) }
+        val short = bytes.toByteArray()
+        assertThrows(IOException::class.java) {
+            CatalogAssetInstaller.install(databaseFile, space = { Long.MAX_VALUE }) { short.copyOf(short.size - 4).inputStream() }
+        }
+        assertFalse(databaseFile.exists())
+        assertFalse(partial.exists())
+        assertThrows(IllegalStateException::class.java) {
+            CatalogAssetInstaller.install(databaseFile, space = { Long.MAX_VALUE }) { short.inputStream() }
+        }
+        assertFalse(databaseFile.exists())
+        assertFalse(partial.exists())
     }
 
     @Test
