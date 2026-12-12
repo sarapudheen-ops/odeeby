@@ -117,6 +117,8 @@ class DiagnosticsRepositoryTest {
             val problem = repository.snapshot.value.lastReadProblem
             assertNotNull("a refused codes answer must be visible", problem)
             assertTrue("the problem names the request, got $problem", problem!!.startsWith("03:"))
+            repository.readLiveValues()
+            assertEquals(problem, repository.snapshot.value.lastReadProblem)
         } finally {
             session.close()
         }
@@ -136,6 +138,41 @@ class DiagnosticsRepositoryTest {
             assertEquals(listOf("P0301"), snapshot.storedCodes.map { it.code })
         } finally {
             cleanSession.close()
+        }
+    }
+
+    @Test
+    fun `clear invalidates work that belongs to the previous connection`() = runTest {
+        val fake = FakeAdapter()
+        fake.connect()
+        val session = AdapterSession(fake, CoroutineScope(Dispatchers.Unconfined))
+        session.initialize()
+        lateinit var repository: DiagnosticsRepository
+        repository = DiagnosticsRepository {
+            ObdService(session).also { repository.clear() }
+        }
+        try {
+            val result = runCatching { repository.readLiveValues() }
+            assertTrue(result.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+            assertEquals(DiagnosticsRepository.Snapshot(), repository.snapshot.value)
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun `live ECU is the module that actually answered status`() = runTest {
+        val fake = FakeAdapter(
+            ecuFactory = { selection ->
+                listOf(ObdEcu(protocolId = "elm-${selection.atSp.lowercase()}", canResponseId = "7E9"))
+            },
+        )
+        val (repository, session) = repositoryFor(fake)
+        try {
+            repository.readIdentityAndCodes()
+            assertEquals("7E9", repository.snapshot.value.liveEcuId)
+        } finally {
+            session.close()
         }
     }
 }

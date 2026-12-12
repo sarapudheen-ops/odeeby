@@ -5,8 +5,12 @@ import com.odeeby.core.obd.PidValue
 import com.odeeby.core.obd.SelfTestReport
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * The app's view of "what the car is saying right now".
@@ -84,23 +88,36 @@ class DiagnosticsRepository(
     private val _snapshot = MutableStateFlow(Snapshot())
     val snapshot: StateFlow<Snapshot> = _snapshot.asStateFlow()
 
+    private val readMutex = Mutex()
+    private val generation = AtomicLong()
+
     /** Reads the slow-changing things once: VIN, supported PIDs, codes, MIL. */
-    suspend fun readIdentityAndCodes() {
+    suspend fun readIdentityAndCodes() = readMutex.withLock {
+        val run = generation.get()
         val service = serviceProvider() ?: run {
-            _snapshot.value = _snapshot.value.copy(problem = "Connect an adapter first.")
-            return
+            if (generation.get() == run) {
+                _snapshot.value = _snapshot.value.copy(problem = "Connect an adapter first.")
+            }
+            return@withLock
         }
         _snapshot.value = _snapshot.value.copy(reading = true, problem = null)
         try {
             val supported = guarded { service.supportedPids() } ?: emptySet()
+            ensureCurrent(run)
             val status = guarded { service.status() }
+            ensureCurrent(run)
             val info = guarded { service.vehicleInfo() }
+            ensureCurrent(run)
             val stored = guarded { service.storedDtcs().map { CodeEntry(it.code, it.ecuId) } } ?: emptyList()
+            ensureCurrent(run)
             val pending = guarded { service.pendingDtcs().map { CodeEntry(it.code, it.ecuId) } } ?: emptyList()
+            ensureCurrent(run)
             val permanent = guarded { service.permanentDtcs().map { CodeEntry(it.code, it.ecuId) } } ?: emptyList()
+            ensureCurrent(run)
             val readProblem = service.lastProblem?.let { "${it.request}: ${it.reason}" }
             val freeze = freezeFrameOf(service)
             val mode06 = mode06Of(service)
+            ensureCurrent(run)
             _snapshot.value = _snapshot.value.copy(
                 supported = supported,
                 vin = info?.vin,
@@ -112,7 +129,7 @@ class DiagnosticsRepository(
                 monitors = status?.monitors
                     ?.map { MonitorState(it.name, it.supported, it.complete) }
                     .orEmpty(),
-                liveEcuId = service.preferredEcu,
+                liveEcuId = status?.ecuId,
                 freezeFrame = freeze,
                 mode06 = mode06,
                 calibrationIds = info?.calibrationIds.orEmpty(),
@@ -120,30 +137,35 @@ class DiagnosticsRepository(
                 ecuName = info?.ecuName,
                 lastReadAtMs = System.currentTimeMillis(),
                 reading = false,
-                problem = null,
+                problem = if (status == null) "The vehicle did not return its status." else null,
                 lastReadProblem = readProblem,
             )
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            _snapshot.value = _snapshot.value.copy(
-                reading = false,
-                problem = e.message ?: "The car did not answer.",
-            )
+            if (generation.get() == run) {
+                _snapshot.value = _snapshot.value.copy(
+                    reading = false,
+                    problem = e.message ?: "The car did not answer.",
+                )
+            }
         }
     }
 
     /** Polls the dashboard PIDs once and merges them into the snapshot. */
-    suspend fun readLiveValues(pids: List<Int> = DASHBOARD_PIDS) {
-        val service = serviceProvider() ?: return
+    suspend fun readLiveValues(pids: List<Int> = DASHBOARD_PIDS) = readMutex.withLock {
+        val run = generation.get()
+        val service = serviceProvider() ?: return@withLock
         val read = mutableMapOf<Int, PidValue>()
         for (pid in pids) {
+            ensureCurrent(run)
             guarded { service.readPid(pid) }?.let { read[pid] = it }
         }
-        if (read.isEmpty()) return
+        ensureCurrent(run)
+        if (read.isEmpty()) return@withLock
         _snapshot.value = _snapshot.value.copy(
             values = _snapshot.value.values + read,
             lastReadAtMs = System.currentTimeMillis(),
-            problem = null,
-            lastReadProblem = service.lastProblem?.let { "${it.request}: ${it.reason}" },
         )
     }
 
@@ -152,7 +174,12 @@ class DiagnosticsRepository(
     }
 
     fun clear() {
+        generation.incrementAndGet()
         _snapshot.value = Snapshot()
+    }
+
+    private fun ensureCurrent(run: Long) {
+        if (generation.get() != run) throw CancellationException("The vehicle connection changed.")
     }
 
     private suspend fun <T> guarded(block: suspend () -> T?): T? =
