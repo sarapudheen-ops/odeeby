@@ -248,7 +248,9 @@ class ObdService(
             while (answer != null && base <= 0xE0) {
                 val current = answer
                 val mask = readInt(current.payload, 2)
-                supported.addAll(ObdPids.supportedPids(base, mask))
+                // Bit zero opens the next bitmap page; it is not a test MID.
+                val pageMids = ObdPids.supportedPids(base, mask).filter { it and 0x1F != 0 }
+                supported.addAll(pageMids)
                 if (mask and 1 == 0) break
                 base += 0x20
                 answer = mode06BitmapAnswers(base).firstOrNull { it.ecuId == current.ecuId }

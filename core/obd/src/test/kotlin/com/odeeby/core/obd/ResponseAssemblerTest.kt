@@ -308,7 +308,7 @@ class ResponseAssemblerTest {
             val item = ObdDecode.mode09Items(answer.payload, 0x0A)!!
             ObdDecode.ecuName(listOf(item))
         }
-        assertEquals(listOf("TCM-TransmisCtrl", "TCM-EngineControl"), names)
+        assertEquals(listOf("TCM-TransmisCtrl", "ECM-EngineControl"), names)
     }
 
     @Test
