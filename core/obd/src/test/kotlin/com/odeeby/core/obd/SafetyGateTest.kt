@@ -23,11 +23,20 @@ class SafetyGateTest {
         stationary: Boolean? = true,
     ): Preconditions = Preconditions(voltage, ignition, engineRunning, stationary, now)
 
-    private fun gate(expert: Boolean = true, confirmed: Boolean = true, preconditions: Preconditions = preconditions()): SafetyGate {
+    private val engine = WriteContext(1, "test", "7E8", "elm-6")
+    private val module = WriteContext(1, "test", "7E1", "stn-33")
+
+    private fun gate(
+        expert: Boolean = true,
+        confirmed: Boolean = true,
+        preconditions: Preconditions = preconditions(),
+        target: WriteContext = engine,
+    ): SafetyGate {
         val g = SafetyGate(
             clock = clock,
             expertMode = { expert },
             preconditionProvider = { preconditions },
+            currentContext = { target },
         )
         g.setConfirmationHandler { confirmed }
         return g
@@ -119,6 +128,7 @@ class SafetyGateTest {
         }
         val g = SafetyGate(
             clock = mutableClock,
+            currentContext = { engine },
             expertMode = { true },
             preconditionProvider = { Preconditions(12.6, true, false, true, current) },
         )
@@ -140,7 +150,7 @@ class SafetyGateTest {
 
     @Test
     fun `identification DIDs are protected except F198 F199`() = runTest {
-        val g = gate()
+        val g = gate(target = module)
         for (did in 0xF180..0xF19F) {
             val request = WriteRequest.Coding(
                 ecuId = "7E1",
@@ -160,7 +170,7 @@ class SafetyGateTest {
 
     @Test
     fun `actuator duration is capped at 120 seconds`() = runTest {
-        val g = gate()
+        val g = gate(target = module)
         val tooLong = WriteRequest.Actuator("7E1", "stn-33", byteArrayOf(0x2F, 0x01, 0x02, 0x03), 121)
         val zero = WriteRequest.Actuator("7E1", "stn-33", byteArrayOf(0x2F, 0x01, 0x02, 0x03), 0)
         val ok = WriteRequest.Actuator("7E1", "stn-33", byteArrayOf(0x2F, 0x01, 0x02, 0x03), 120)

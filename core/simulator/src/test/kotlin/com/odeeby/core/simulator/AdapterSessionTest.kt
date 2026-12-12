@@ -9,6 +9,7 @@ import com.odeeby.core.obd.Preconditions
 import com.odeeby.core.obd.Protocols
 import com.odeeby.core.obd.SafetyGate
 import com.odeeby.core.obd.SelfTestReport
+import com.odeeby.core.obd.WriteContext
 import com.odeeby.core.obd.WriteRequest
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -125,7 +126,7 @@ class AdapterSessionTest {
     }
 
     @Test
-    fun `no write reaches the bus without a grant`() = runTest {
+    fun `no raw write reaches the bus even after a separate policy approval`() = runTest {
         val ecu = UdsEcu(protocolId = "stn-33", physicalRequestHeader = "7E1")
         val fake = FakeAdapter(ecuFactory = { listOf(ecu) })
         fake.connect()
@@ -142,6 +143,7 @@ class AdapterSessionTest {
         val request = byteArrayOf(0x2E, 0x01, 0x02, 0x01)
         val readOnlyGate = SafetyGate(
             expertMode = { false },
+            currentContext = { WriteContext(s.id, "simulated", "7E1", p.id) },
             preconditionProvider = { Preconditions.unknown(Instant.now()) },
         )
         val denied = readOnlyGate.evaluate(
@@ -149,18 +151,15 @@ class AdapterSessionTest {
         )
         assertTrue("gate must deny in read-only mode but got $denied", denied is GateDecision.Denied)
 
-        // Nothing may reach the bus while the session is still read-only.
-        // A framed ISO-TP request is sent as a length-prefixed single frame,
-        // so look for the payload anywhere in what the fake recorded.
-        val leaked = fake.busWrites.filter { it.contains("2EF190") || it.contains("2EF1") }
-        assertTrue("read-only session leaked a write: $leaked\nall: ${fake.busWrites}", leaked.isEmpty())
-        val delivered = ecu.writesReceived.filter { it.contentEquals(request) }
-        assertTrue("the ECU received a write without a grant: ${delivered.size}", delivered.isEmpty())
+        val before = fake.busWrites.toList()
+        assertTrue(s.sendRaw("2E010201").cancelled)
+        assertEquals(before, fake.busWrites)
+        assertTrue(ecu.writesReceived.isEmpty())
 
-        // The same request with expert mode and fresh preconditions is allowed,
-        // which proves the refusal above came from the grant, not bad routing.
+        // The isolated gate is not wired to the terminal or a transport.
         val expertGate = SafetyGate(
             expertMode = { true },
+            currentContext = { WriteContext(s.id, "simulated", "7E1", p.id) },
             preconditionProvider = { Preconditions(12.6, true, false, true, Instant.now()) },
         )
         // The mechanic must explicitly confirm the exact request.
@@ -169,6 +168,10 @@ class AdapterSessionTest {
             WriteRequest.Coding(ecuId = "7E1", protocolId = p.id, did = did, payload = request, backupRef = "b1"),
         )
         assertTrue("expert gate should allow a fresh, stationary coding write: $allowed", allowed is GateDecision.Allowed)
+
+        assertTrue(s.sendRaw("2E010201").cancelled)
+        assertEquals(before, fake.busWrites)
+        assertTrue(ecu.writesReceived.isEmpty())
 
         // Identification DIDs stay read-only even for an expert with a grant.
         val ident = expertGate.evaluate(

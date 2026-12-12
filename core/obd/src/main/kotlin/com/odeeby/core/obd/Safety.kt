@@ -3,6 +3,7 @@ package com.odeeby.core.obd
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
+import java.util.UUID
 
 /** The kind of operation a caller wants to perform on the vehicle. */
 enum class AccessMode {
@@ -81,56 +82,35 @@ object CommandBlocklist {
     }
 }
 
+/** A session generation, vehicle and exact routing observed by the session owner, not the caller. */
+data class WriteContext(val sessionId: Long, val vehicleId: String, val ecuId: String, val protocolId: String) {
+    init {
+        require(sessionId > 0 && vehicleId.isNotBlank() && ecuId.isNotBlank() && protocolId.isNotBlank())
+    }
+}
+
 /**
- * A one-shot authorisation to perform one exact write, bound to one exact
- * request and ECU, valid for 60 seconds.
- *
- * Grants are created only after expert mode, an explicit confirmation and
- * fresh preconditions. They are consumed by the safety gate on first use.
+ * Receipt for an evaluated operation. There is no public registration path.
+ * A receipt is not a dispatch authorization: the owner must still consume it.
  */
-data class WriteGrant(
-    val id: String,
+class WriteGrant internal constructor(
+    val context: WriteContext,
     val mode: AccessMode,
-    val ecuId: String,
-    val request: ByteArray,
-    val protocolId: String,
+    request: ByteArray,
     val createdAt: Instant,
     val expiresAt: Instant,
     val preconditions: Preconditions,
-    val reason: String,
+    val maxDurationSeconds: Int? = null,
+    val backupRef: String? = null,
 ) {
-    fun matches(mode: AccessMode, ecuId: String, request: ByteArray, protocolId: String): Boolean =
-        this.mode == mode &&
-            this.ecuId == ecuId &&
-            this.protocolId == protocolId &&
-            this.request.contentEquals(request)
+    val id: String = UUID.randomUUID().toString()
+    val ecuId: String get() = context.ecuId
+    val protocolId: String get() = context.protocolId
+    private val bytes = request.copyOf()
+    val request: ByteArray get() = bytes.copyOf()
 
-    override fun equals(other: Any?): Boolean {
-        if (this === other) return true
-        if (other !is WriteGrant) return false
-        return id == other.id &&
-            mode == other.mode &&
-            ecuId == other.ecuId &&
-            request.contentEquals(other.request) &&
-            protocolId == other.protocolId &&
-            createdAt == other.createdAt &&
-            expiresAt == other.expiresAt &&
-            preconditions == other.preconditions &&
-            reason == other.reason
-    }
-
-    override fun hashCode(): Int {
-        var result = id.hashCode()
-        result = 31 * result + mode.hashCode()
-        result = 31 * result + ecuId.hashCode()
-        result = 31 * result + request.contentHashCode()
-        result = 31 * result + protocolId.hashCode()
-        result = 31 * result + createdAt.hashCode()
-        result = 31 * result + expiresAt.hashCode()
-        result = 31 * result + preconditions.hashCode()
-        result = 31 * result + reason.hashCode()
-        return result
-    }
+    internal fun matches(mode: AccessMode, ecuId: String, request: ByteArray, protocolId: String): Boolean =
+        this.mode == mode && this.ecuId == ecuId && this.protocolId == protocolId && bytes.contentEquals(request)
 }
 
 /**
@@ -156,30 +136,33 @@ data class Preconditions(
 }
 
 sealed interface WriteRequest {
+    val ecuId: String
+    val protocolId: String
+
     data class ClearDtc(
-        val ecuId: String,
-        val protocolId: String,
+        override val ecuId: String,
+        override val protocolId: String,
         val payload: ByteArray,
     ) : WriteRequest
 
     data class Actuator(
-        val ecuId: String,
-        val protocolId: String,
+        override val ecuId: String,
+        override val protocolId: String,
         val payload: ByteArray,
         val maxDurationSeconds: Int,
     ) : WriteRequest
 
     data class Coding(
-        val ecuId: String,
-        val protocolId: String,
+        override val ecuId: String,
+        override val protocolId: String,
         val did: Int,
         val payload: ByteArray,
         val backupRef: String,
     ) : WriteRequest
 
     data class EcuReset(
-        val ecuId: String,
-        val protocolId: String,
+        override val ecuId: String,
+        override val protocolId: String,
         val resetType: Int,
     ) : WriteRequest
 }
@@ -199,19 +182,10 @@ fun interface PreconditionProvider {
 }
 
 /**
- * The single choke point a write must pass: [evaluate] returns a
- * [GateDecision.Allowed] only after expert mode, fresh and safe preconditions,
- * an explicit confirmation and a request-bound [WriteGrant].
- *
- * NOT YET WIRED. No production code calls [evaluate]; the only callers are
- * tests. The app ships no write feature at all, so nothing can reach the bus
- * through a missing gate today. M6 is what connects this class to the session
- * layer, and until that happens this KDoc must not be read as proof that
- * writes are enforced.
- *
- * When it is wired, the raw terminal still has no path to a grant: [evaluate]
- * only accepts a [WriteRequest] built by a named feature with its own
- * preconditions.
+ * Isolated policy model, not a write transport. No production code calls this gate.
+ * A missing session provider always denies. The future session owner must revoke
+ * on any change (including disconnect), and perform final checks and dispatch
+ * inside its exclusive operation. The terminal has no route to this API.
  */
 class SafetyGate(
     private val clock: Clock = Clock.systemUTC(),
@@ -219,162 +193,162 @@ class SafetyGate(
     private val preconditionProvider: PreconditionProvider = PreconditionProvider {
         Preconditions.unknown(Instant.now(clock))
     },
+    private val currentContext: () -> WriteContext? = { null },
 ) {
+    private class Binding(val target: WriteContext)
+
     private val grants = mutableMapOf<String, WriteGrant>()
+    private var binding: Binding? = null
 
     @Volatile
     private var confirmationHandler: (suspend (WriteRequest) -> Boolean)? = null
 
+    @Synchronized
     fun setConfirmationHandler(handler: suspend (WriteRequest) -> Boolean) {
+        revokeAll()
         confirmationHandler = handler
     }
 
-    /**
-     * Registers a grant that was created by a feature after its own explicit
-     * confirmation. Used by the coding/service layers in M6.
-     */
-    fun register(grant: WriteGrant) {
-        require(grant.mode != AccessMode.READ) { "Read requests do not need a grant" }
-        grants[grant.id] = grant
-    }
-
+    @Synchronized
     fun revoke(grantId: String) {
         grants.remove(grantId)
     }
 
-    fun activeGrants(): List<WriteGrant> = grants.values.sortedBy { it.createdAt }
+    /** Also invalidates confirmations still waiting for a decision or measurement. */
+    @Synchronized
+    fun revokeAll() {
+        binding = null
+        grants.clear()
+    }
+
+    @Synchronized
+    private fun current(): Binding? {
+        val target = if (expertMode()) currentContext() else null
+        if (binding?.target != target) {
+            grants.clear()
+            binding = target?.let(::Binding)
+        }
+        val now = clock.instant()
+        grants.values.removeAll { now < it.createdAt || now >= it.expiresAt }
+        return binding
+    }
+
+    @Synchronized
+    fun activeGrants(): List<WriteGrant> {
+        current()
+        return grants.values.sortedBy { it.createdAt }
+    }
 
     suspend fun evaluate(request: WriteRequest): GateDecision {
-        if (!expertMode()) {
-            return GateDecision.Denied("Expert mode is required for any write.")
+        val owner = current() ?: return GateDecision.Denied("Expert mode and a live vehicle session are required.")
+        // No caller-owned bytes may cross a suspension point into the registry.
+        val frozen = request.detached()
+        validationError(frozen, owner.target)?.let { return GateDecision.Denied(it) }
+        checkPreconditions(preconditionProvider.snapshot())?.let { return GateDecision.Denied(it) }
+        val shown = frozen.detached()
+        if (!confirm(owner, shown)) {
+            return GateDecision.Denied("Operation was not confirmed on the current connection.")
         }
-        return when (request) {
-            is WriteRequest.ClearDtc -> evaluateClear(request)
-            is WriteRequest.Actuator -> evaluateActuator(request)
-            is WriteRequest.Coding -> evaluateCoding(request)
-            is WriteRequest.EcuReset -> evaluateReset(request)
+        val confirmedAt = clock.instant()
+        val snapshot = preconditionProvider.snapshot()
+        checkPreconditions(snapshot, confirmedAt)?.let { return GateDecision.Denied(it) }
+        if (!frozen.bytes().contentEquals(shown.bytes()) || !frozen.bytes().contentEquals(request.bytes())) {
+            return GateDecision.Denied("Request changed during confirmation.")
         }
+        return issue(owner, frozen, snapshot)
+    }
+
+    private suspend fun confirm(owner: Binding, shown: WriteRequest): Boolean {
+        if (current() !== owner) return false
+        val confirmed = confirmationHandler?.invoke(shown) == true
+        return confirmed && current() === owner
+    }
+
+    @Synchronized
+    private fun issue(owner: Binding, request: WriteRequest, snapshot: Preconditions): GateDecision {
+        if (current() !== owner) return GateDecision.Denied("Vehicle or expert state changed.")
+        val now = clock.instant()
+        val grant = WriteGrant(
+            context = owner.target,
+            mode = request.mode(),
+            request = request.bytes(),
+            createdAt = now,
+            expiresAt = now.plus(GRANT_TTL),
+            preconditions = snapshot,
+            maxDurationSeconds = (request as? WriteRequest.Actuator)?.maxDurationSeconds,
+            backupRef = (request as? WriteRequest.Coding)?.backupRef,
+        )
+        grants[grant.id] = grant
+        return GateDecision.Allowed(grant)
     }
 
     /**
-     * Consumes a grant for [request]. Returns the grant exactly once; a second
-     * call for the same bytes returns null, so writes are never replayed.
+     * Check fresh evidence without holding the monitor across a suspension.
+     * Only the caller that removes this very receipt may use its immutable data.
+     * A failed, cancelled or revoked attempt cannot be retried with stale evidence.
      */
-    fun consume(
+    suspend fun consume(
         grantId: String,
         mode: AccessMode,
         ecuId: String,
         request: ByteArray,
         protocolId: String,
     ): WriteGrant? {
-        val grant = grants[grantId] ?: return null
-        val now = Instant.now(clock)
-        if (now.isAfter(grant.expiresAt)) {
-            grants.remove(grantId)
-            return null
+        val candidate = synchronized(this) {
+            current()
+            grants[grantId]
+        } ?: return null
+        try {
+            if (!candidate.matches(mode, ecuId, request, protocolId)) return null
+            val requestedAt = clock.instant()
+            val snapshot = preconditionProvider.snapshot()
+            return synchronized(this) {
+                current()
+                val claimed = grants.remove(grantId)
+                claimed?.takeIf {
+                    it === candidate && it.matches(mode, ecuId, request, protocolId) &&
+                        checkPreconditions(snapshot, requestedAt) == null
+                }
+            }
+        } finally {
+            revoke(grantId)
         }
-        if (!grant.matches(mode, ecuId, request, protocolId)) return null
-        grants.remove(grantId)
-        return grant
     }
 
-    private suspend fun evaluateClear(request: WriteRequest.ClearDtc): GateDecision {
-        val preconditions = preconditionProvider.snapshot()
-        checkPreconditions(preconditions, WriteRequirement.EngineOff)?.let { return GateDecision.Denied(it) }
-        if (!confirm(request)) return GateDecision.Denied("Clearing codes was not confirmed.")
-        return GateDecision.Allowed(
-            newGrant(AccessMode.CLEAR_DTC, request.ecuId, request.payload, request.protocolId, preconditions),
-        )
-    }
-
-    private suspend fun evaluateActuator(request: WriteRequest.Actuator): GateDecision {
-        if (request.maxDurationSeconds !in 1..MAX_ACTUATOR_SECONDS) {
-            return GateDecision.Denied("Actuator test duration must be 1-$MAX_ACTUATOR_SECONDS seconds.")
+    private fun validationError(request: WriteRequest, context: WriteContext): String? {
+        if (context.protocolId != request.protocolId || context.ecuId != request.ecuId) return "Wrong target."
+        val payload = request.bytes()
+        if (payload.size !in 1..IsoTpCodec.MAX_CLASSIC_PAYLOAD) return "Invalid request length."
+        val valid = when (request) {
+            is WriteRequest.ClearDtc -> payload.contentEquals(byteArrayOf(0x04))
+            is WriteRequest.Actuator -> payload.size >= 4 && payload[0].toInt() == 0x2F &&
+                request.maxDurationSeconds in 1..MAX_ACTUATOR_SECONDS
+            is WriteRequest.Coding -> validCoding(request)
+            is WriteRequest.EcuReset -> request.resetType in 1..3
         }
-        val preconditions = preconditionProvider.snapshot()
-        checkPreconditions(preconditions, WriteRequirement.EngineOff)?.let { return GateDecision.Denied(it) }
-        if (!confirm(request)) return GateDecision.Denied("Actuator test was not confirmed.")
-        return GateDecision.Allowed(
-            newGrant(AccessMode.ACTUATOR, request.ecuId, request.payload, request.protocolId, preconditions),
-        )
+        return if (valid) null else "Invalid or protected operation."
     }
 
-    private suspend fun evaluateCoding(request: WriteRequest.Coding): GateDecision {
-        if (request.did in IDENTIFICATION_DIDS && request.did != 0xF198 && request.did != 0xF199) {
-            return GateDecision.Denied(
-                "Identification DID ${Integer.toHexString(request.did)} is read-only. Only F198/F199 may be written.",
-            )
-        }
-        val preconditions = preconditionProvider.snapshot()
-        checkPreconditions(preconditions, WriteRequirement.EngineOff)?.let { return GateDecision.Denied(it) }
-        if (!confirm(request)) return GateDecision.Denied("Coding write was not confirmed.")
-        return GateDecision.Allowed(
-            newGrant(AccessMode.WRITE_CODING, request.ecuId, request.payload, request.protocolId, preconditions),
-        )
+    private fun validCoding(request: WriteRequest.Coding): Boolean {
+        val bytes = request.payload
+        if (request.backupRef.isBlank() || bytes.size < 4 || bytes[0].toInt() != 0x2E) return false
+        val encoded = ((bytes[1].toInt() and 0xFF) shl 8) or (bytes[2].toInt() and 0xFF)
+        if (request.did != encoded) return false
+        return encoded !in IDENTIFICATION_DIDS || encoded == 0xF198 || encoded == 0xF199
     }
 
-    private suspend fun evaluateReset(request: WriteRequest.EcuReset): GateDecision {
-        val preconditions = preconditionProvider.snapshot()
-        checkPreconditions(preconditions, WriteRequirement.EngineOff)?.let { return GateDecision.Denied(it) }
-        if (!confirm(request)) return GateDecision.Denied("ECU reset was not confirmed.")
-        return GateDecision.Allowed(
-            newGrant(
-                AccessMode.ECU_RESET,
-                request.ecuId,
-                byteArrayOf(0x11, request.resetType.toByte()),
-                request.protocolId,
-                preconditions,
-            ),
-        )
-    }
-
-    private fun checkPreconditions(p: Preconditions, requirement: WriteRequirement): String? {
-        val now = Instant.now(clock)
+    private fun checkPreconditions(p: Preconditions, notBefore: Instant? = null): String? {
         val voltage = p.batteryVoltage
         return when {
-            !p.isFresh(now) -> "Vehicle state is stale. Re-read voltage and engine state."
-            voltage == null -> "Battery voltage is unknown. Start the engine or charge the battery."
-            voltage < MIN_WRITE_VOLTAGE ->
-                "Battery voltage ${"%.1f".format(voltage)} V is below ${MIN_WRITE_VOLTAGE} V."
+            !p.isFresh(clock.instant()) || (notBefore != null && p.capturedAt < notBefore) -> "Vehicle state is stale."
+            voltage == null || !voltage.isFinite() -> "Battery voltage is unknown."
+            voltage < MIN_WRITE_VOLTAGE -> "Battery voltage is below $MIN_WRITE_VOLTAGE V."
             p.ignitionOn != true -> "Ignition state is unknown or off."
             p.vehicleStationary != true -> "Vehicle must be stationary (speed unknown counts as a failure)."
-            requirement == WriteRequirement.EngineOff && p.engineRunning != false ->
-                "Engine must be off (running or unknown is not allowed)."
-            requirement == WriteRequirement.EngineRunning && p.engineRunning != true ->
-                "Engine must be running (off or unknown is not allowed)."
+            p.engineRunning != false -> "Engine must be off (running or unknown is not allowed)."
             else -> null
         }
     }
-
-    private suspend fun confirm(request: WriteRequest): Boolean {
-        val handler = confirmationHandler ?: return false
-        return handler(request)
-    }
-
-    private fun newGrant(
-        mode: AccessMode,
-        ecuId: String,
-        payload: ByteArray,
-        protocolId: String,
-        preconditions: Preconditions,
-    ): WriteGrant {
-        val now = Instant.now(clock)
-        val grant = WriteGrant(
-            id = java.util.UUID.randomUUID().toString(),
-            mode = mode,
-            ecuId = ecuId,
-            request = payload.copyOf(),
-            protocolId = protocolId,
-            createdAt = now,
-            expiresAt = now.plus(GRANT_TTL),
-            preconditions = preconditions,
-            reason = "Confirmed by user",
-        )
-        grants[grant.id] = grant
-        return grant
-    }
-
-    enum class WriteRequirement { EngineOff, EngineRunning, Either }
 
     companion object {
         val GRANT_TTL: Duration = Duration.ofSeconds(60)
@@ -382,4 +356,25 @@ class SafetyGate(
         val IDENTIFICATION_DIDS: IntRange = 0xF180..0xF19F
         const val MAX_ACTUATOR_SECONDS = 120
     }
+}
+
+private fun WriteRequest.detached(): WriteRequest = when (this) {
+    is WriteRequest.ClearDtc -> copy(payload = payload.copyOf())
+    is WriteRequest.Actuator -> copy(payload = payload.copyOf())
+    is WriteRequest.Coding -> copy(payload = payload.copyOf())
+    is WriteRequest.EcuReset -> this
+}
+
+private fun WriteRequest.mode(): AccessMode = when (this) {
+    is WriteRequest.ClearDtc -> AccessMode.CLEAR_DTC
+    is WriteRequest.Actuator -> AccessMode.ACTUATOR
+    is WriteRequest.Coding -> AccessMode.WRITE_CODING
+    is WriteRequest.EcuReset -> AccessMode.ECU_RESET
+}
+
+private fun WriteRequest.bytes(): ByteArray = when (this) {
+    is WriteRequest.ClearDtc -> payload
+    is WriteRequest.Actuator -> payload
+    is WriteRequest.Coding -> payload
+    is WriteRequest.EcuReset -> byteArrayOf(0x11, resetType.toByte())
 }

@@ -45,10 +45,12 @@ The terminal accepts exact adapter queries and bounded reads (OBD 01, 02, 03, 06
 It cannot switch sessions, keep them alive, change routing or set adapter parameters.
 A lost command prompt retires the link; reconnect before attempting more reads.
 
-`SafetyGate` exists and is tested but is **not yet wired**: no write feature ships, so no code
-path can reach a write at all, and nothing in the app mints a `WriteGrant`. Clearing codes,
-actuator tests, coding and ECU resets are unbuilt (M6). The gate becomes load-bearing the day
-the first write feature lands, and not before.
+`SafetyGate` is a policy model, **not a write feature**. It denies missing vehicle context,
+non-finite or stale measurements and requests that don't match their declared operation.
+Confirmation and consumption check fresh evidence. Tests cover revocation, mutation and
+concurrent claims. No production caller issues or consumes a grant. Clearing codes, actuator
+tests, coding and ECU resets are unbuilt (M6). Before any such work, the session owner must
+supply trusted state, revoke on change and keep verification and dispatch exclusive.
 
 ## The interface
 
