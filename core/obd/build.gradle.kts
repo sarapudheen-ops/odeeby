@@ -15,7 +15,6 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
-    testImplementation(libs.turbine)
 }
 
 // The JSON schemas are checked in at the repository root; the tests validate

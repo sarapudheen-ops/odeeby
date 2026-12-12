@@ -1,8 +1,7 @@
-// :core:data — Room user data, DataStore settings, import/export, vehicle catalog.
+// :core:data — Bundled vehicle catalog and direct Android SQLite storage.
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.android)
-    alias(libs.plugins.ksp)
 }
 
 // Robolectric normally downloads the Android SDK jar from Maven Central during the test run,
@@ -46,15 +45,7 @@ android {
 }
 
 dependencies {
-    implementation(libs.androidx.core.ktx)
-    implementation(libs.kotlinx.coroutines.android)
-    implementation(libs.room.runtime)
-    implementation(libs.room.ktx)
-    implementation(libs.datastore.preferences)
-    ksp(libs.room.compiler)
-
     testImplementation(libs.junit)
-    testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.robolectric)
     robolectricSdkJars("org.robolectric:android-all-instrumented:15-robolectric-12650502-i7")
     androidTestImplementation(libs.androidx.test.ext.junit)

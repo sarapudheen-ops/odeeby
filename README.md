@@ -20,6 +20,10 @@ Professional Android OBD-II diagnostic application for a multi-brand independent
   failures and the debug APK SHA-256 appear on the corresponding check, not in commit comments.
 - `odeeby-debug-apk` includes `SHA256SUMS` (run `sha256sum -c SHA256SUMS` after extraction).
   Debug APKs are for testing only. Their package name and signing key are not a release path.
+- A separate job builds two minified versions from the same source and tests a signed
+  in-place update on API 35 with a disposable certificate and a workshop edit. It publishes
+  no release APK. See the [private update checklist](docs/RELEASE.md) for the limits of
+  this rehearsal, permanent signing, backup requirements and hardware acceptance.
 
 To run the launch check locally, use JDK 17 and an Android SDK with a **fresh emulator**
 (no saved permission grants). The test denies system prompts, then grants the debug
@@ -177,4 +181,5 @@ raw captures of the standard reads, is the handoff artifact for that first garag
 
 ## Licence
 
-Private garage tool. See data-source licences in the data pack documentation before shipping.
+Private garage tool. Redistribution rights for the third-party catalog and reference files
+have not been established. Verify the sources and obtain permission before distribution.

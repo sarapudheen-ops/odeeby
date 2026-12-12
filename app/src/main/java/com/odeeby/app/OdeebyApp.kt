@@ -9,9 +9,8 @@ import com.odeeby.core.obd.ObdService
 /**
  * Odeeby application.
  *
- * Private garage tool: no analytics, no cloud, no Play Store. The app is
- * offline-first; the only optional network call is VIN decoding through
- * NHTSA vPIC, added in M4.
+ * Private garage tool: no analytics, cloud or network permission. The
+ * catalog is offline and external VIN decoding is not implemented.
  *
  * There is exactly one adapter connection for the whole process, owned here.
  * The screens and the foreground service share it, so a rotation or a screen

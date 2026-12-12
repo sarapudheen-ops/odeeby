@@ -1,6 +1,4 @@
-# Odeeby is offline-first. Keep the protocol model and simulator out of
-# release builds while preserving stack traces for garage diagnostics.
+# Keep line numbers for retracing crashes with the private release mapping.
+# The simulator is test-only, not part of the runtime dependency graph.
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
--keep class com.odeeby.core.obd.** { *; }
--dontwarn org.slf4j.**

@@ -95,3 +95,34 @@ jobs:
             **/build/reports/detekt/**
             **/build/reports/ktlint/**
           if-no-files-found: ignore
+
+  upgrade:
+    name: Minified APK upgrade (temporary signer)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-android
+        with:
+          emulator: "true"
+      - name: Select SDK build tools
+        run: |
+          tools=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          test -x "$tools"
+          dirname "$tools" >> "$GITHUB_PATH"
+      - name: Build, shrink and sign two versions with one disposable key
+        run: tools/ci_upgrade.sh
+      - name: Launch, edit, update in place and reopen the database
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          target: google_apis
+          profile: pixel
+          arch: x86_64
+          cores: 2
+          ram-size: 2048M
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: python3 tools/smoke_upgrade.py "$RUNNER_TEMP/odeeby-upgrade"

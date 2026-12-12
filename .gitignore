@@ -20,6 +20,9 @@ local.properties
 # Signing - never commit
 *.jks
 *.keystore
+*.p12
+*.pfx
+*.pk8
 keystore.properties
 signing/
 
@@ -37,6 +40,7 @@ exports/
 **/src/main/assets/packs/*.db
 
 # Scratch
+__pycache__/
 /Unselected files/
 # Throwaway local design harness (mockups + static checks); never shipped.
 /.mock/
