@@ -1,10 +1,12 @@
 package com.odeeby.core.data.vehicle
 
 import android.content.Context
+import android.content.res.AssetManager
 import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteDatabaseCorruptException
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.InputStream
 import java.security.DigestInputStream
 import java.security.MessageDigest
@@ -12,7 +14,6 @@ import java.util.zip.GZIPInputStream
 
 /** Install only on first use. Never replace a workshop's writable database with the asset. */
 internal object CatalogAssetInstaller {
-    private const val ASSET_NAME = "vehicle_catalog.db.gz"
     private const val DATABASE_NAME = "vehicle_catalog.db"
     private const val COPY_BUFFER_BYTES = 256 * 1024
     private const val UNPACKED_BYTES = 145_231_872L
@@ -29,7 +30,7 @@ internal object CatalogAssetInstaller {
     fun openWritable(context: Context): SQLiteDatabase {
         val target = context.getDatabasePath(DATABASE_NAME)
         val firstInstall = !target.exists()
-        if (firstInstall) install(target) { context.assets.open(ASSET_NAME) }
+        if (firstInstall) install(target) { openAsset(context.assets) }
         val db = SQLiteDatabase.openDatabase(target.path, null, SQLiteDatabase.OPEN_READWRITE, preserve)
         try {
             db.setForeignKeyConstraintsEnabled(true)
@@ -60,6 +61,14 @@ internal object CatalogAssetInstaller {
         }
     }
 
+    // Android can expose a .gz source as the uncompressed asset without its
+    // suffix. Prefer the APK name; some builds still expose the source name.
+    private fun openAsset(assets: AssetManager): InputStream = try {
+        assets.open(DATABASE_NAME, AssetManager.ACCESS_STREAMING)
+    } catch (_: FileNotFoundException) {
+        assets.open("$DATABASE_NAME.gz", AssetManager.ACCESS_STREAMING)
+    }
+
     internal fun install(target: File, space: (File) -> Long = { it.usableSpace }, asset: () -> InputStream) {
         check(!target.exists()) { "A catalog already exists." }
         val folder = requireNotNull(target.parentFile)
@@ -68,7 +77,7 @@ internal object CatalogAssetInstaller {
         temporary.delete()
         check(space(folder) >= UNPACKED_BYTES) { "Free at least 140 MB of storage, then retry opening the catalog." }
         try {
-            asset().use { compressed -> copyAsset(compressed, temporary) }
+            asset().use { input -> copyAsset(input, temporary) }
             verify(temporary)
             check(!target.exists() && temporary.renameTo(target)) { "Could not move the catalog into place." }
         } finally {
@@ -76,9 +85,16 @@ internal object CatalogAssetInstaller {
         }
     }
 
-    private fun copyAsset(compressed: InputStream, target: File) {
+    private fun copyAsset(asset: InputStream, target: File) {
+        // Inspect the actual stream, not the filename. Both forms must yield
+        // exactly the same bytes before SQLite is allowed to open the file.
+        val buffered = asset.buffered()
+        buffered.mark(2)
+        val gzipped = buffered.read() == 0x1F && buffered.read() == 0x8B
+        buffered.reset()
+        val decoded = if (gzipped) GZIPInputStream(buffered) else buffered
         val hash = MessageDigest.getInstance("SHA-256")
-        DigestInputStream(GZIPInputStream(compressed), hash).use { input ->
+        DigestInputStream(decoded, hash).use { input ->
             target.outputStream().use { output ->
                 check(input.copyTo(output, COPY_BUFFER_BYTES) == UNPACKED_BYTES) { "Incomplete vehicle catalog." }
                 output.fd.sync()

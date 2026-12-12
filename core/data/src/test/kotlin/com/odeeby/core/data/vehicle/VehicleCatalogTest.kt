@@ -51,6 +51,15 @@ class VehicleCatalogTest {
     }
 
     @Test
+    fun first_install_also_works_with_the_packaged_library_asset() {
+        context.deleteDatabase(DATABASE_NAME)
+        VehicleCatalog(context).use { catalog ->
+            assertEquals(CatalogStats(189, 2863, 1338, 128915, 51294), catalog.stats())
+            assertEquals(179, catalog.pids(1, "51").size)
+        }
+    }
+
+    @Test
     fun first_install_refuses_low_space_before_opening_the_asset() {
         context.deleteDatabase(DATABASE_NAME)
         val partial = File(databaseFile.parentFile, "$DATABASE_NAME.installing")
@@ -74,8 +83,10 @@ class VehicleCatalogTest {
         }
         assertFalse(databaseFile.exists())
         assertFalse(partial.exists())
-        assertThrows(IllegalStateException::class.java) {
-            CatalogAssetInstaller.install(databaseFile, space = { Long.MAX_VALUE }) { short.inputStream() }
+        for (incomplete in listOf(short, ByteArray(8192))) {
+            assertThrows(IllegalStateException::class.java) {
+                CatalogAssetInstaller.install(databaseFile, space = { Long.MAX_VALUE }) { incomplete.inputStream() }
+            }
         }
         assertFalse(databaseFile.exists())
         assertFalse(partial.exists())

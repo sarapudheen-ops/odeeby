@@ -74,9 +74,10 @@ sentence the screen specifies, and the instrumented tests pin those sentences. S
 `TextStyle`; case belongs to the text. The one exception, the terminal's protocol lines, is
 commented where it happens.
 
-The app includes the complete offline vehicle catalog as a roughly 31 MB compressed asset in
-`core/data/src/main/assets/vehicle_catalog.db.gz`. On first use it is unpacked to a writable,
-approximately 139 MB database in app-private storage. The bundled asset is never modified.
+The offline catalog source is `core/data/src/main/assets/vehicle_catalog.db.gz` (about 31 MB).
+Android packaging can expose it as `vehicle_catalog.db` without the gzip suffix. On first use
+the app streams either representation to a writable, approximately 139 MB database in app-private
+storage. The bundled asset is never modified.
 
 Open the **Database** tab to:
 

@@ -20,7 +20,10 @@ class BundledCatalogTest {
     fun a_model_local_copy_preserves_the_bundled_profile_every_alias_and_hidden_metadata() {
         val app = InstrumentationRegistry.getInstrumentation().targetContext
         val assets = app.assets.list("").orEmpty()
-        assertTrue("Missing catalog in target APK: ${assets.joinToString()}", "vehicle_catalog.db.gz" in assets)
+        assertTrue(
+            "Missing catalog in target APK: ${assets.joinToString()}",
+            "vehicle_catalog.db" in assets || "vehicle_catalog.db.gz" in assets,
+        )
         // Never open or delete the app's database, even when run on a nonempty installation.
         val folder = File(app.cacheDir, "catalog-install-test")
         folder.deleteRecursively()
