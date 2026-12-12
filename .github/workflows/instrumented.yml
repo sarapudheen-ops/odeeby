@@ -47,6 +47,11 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
+      # Don't compete with first boot, System UI and PermissionController for
+      # CPU and memory while compiling the whole app on the same small VM.
+      - name: Build app and test APKs before booting the emulator
+        run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
@@ -63,6 +68,8 @@ jobs:
           # Use a phone profile with on-screen navigation rather than the generic AVD.
           profile: pixel
           arch: x86_64
+          cores: 2
+          ram-size: 2048M
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           # One line on purpose: the action runs each line of `script` in its own
@@ -71,7 +78,8 @@ jobs:
           script: >-
             ./gradlew :app:connectedDebugAndroidTest --stacktrace
             > /tmp/gradle.log 2>&1
-            || { result=$?; timeout 15 adb logcat -d -b crash -t 100 > /tmp/emulator-crash.log 2>&1; exit "$result"; }
+            || { result=$?; timeout 15 adb logcat -d -b crash -t 100 > /tmp/emulator-crash.log 2>&1;
+            timeout 10 adb logcat -d -b events -s am_anr am_crash >> /tmp/emulator-crash.log 2>&1; exit "$result"; }
 
       - name: Publish the failure as annotations
         if: failure() && steps.emulator.outcome == 'failure'
@@ -90,7 +98,7 @@ jobs:
           # line and symbol; without them a compile failure publishes a stack
           # trace and hides the reason.
           interesting = re.compile(
-              r"^e: |^w: |error|fail|fatal|denied|refused|timeout|timed out|panic|abort|"
+              r"^e: |^w: |error|fail|fatal|denied|refused|timeout|timed out|panic|abort|am_anr|"
               r"INSTALL_|exited|not found|cannot|unable|KVM|crash|Process:|Exception:|Caused by:|"
               r"^[A-Za-z0-9_.]+ > .*FAILED$|junit.framework|AssertionError|ComposeTimeout",
               re.IGNORECASE,

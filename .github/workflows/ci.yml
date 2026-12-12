@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   launch:
-    name: App launch
+    name: Android UI
     permissions:
       contents: read
     uses: ./.github/workflows/instrumented.yml

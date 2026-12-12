@@ -76,7 +76,9 @@ class MainActivityLaunchTest {
             requireNotNull(device.wait(Until.findObject(deny), 15_000)) {
                 val grants = LAUNCH_PERMISSIONS.associateWith { app.checkSelfPermission(it) }
                 val buttons = device.findObjects(By.clickable(true)).mapNotNull { it.resourceName }
-                "No Deny button for prompt ${index + 1}: foreground=${device.currentPackageName}, grants=$grants, controls=$buttons"
+                val dialog = device.findObjects(By.text(Pattern.compile(".+"))).mapNotNull { it.text }.take(5)
+                "No Deny button for prompt ${index + 1}: foreground=${device.currentPackageName}, " +
+                    "grants=$grants, controls=$buttons, dialog=$dialog"
             }.click()
             device.waitForIdle()
         }
