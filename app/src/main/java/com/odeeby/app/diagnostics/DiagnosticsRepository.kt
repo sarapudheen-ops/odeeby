@@ -3,9 +3,9 @@ package com.odeeby.app.diagnostics
 import com.odeeby.core.obd.ObdService
 import com.odeeby.core.obd.PidValue
 import com.odeeby.core.obd.SelfTestReport
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
