@@ -109,6 +109,27 @@ class IsoTpTest {
     }
 
     @Test
+    fun `extended addressing builders stay within classic CAN and round trip`() {
+        assertEquals(8, IsoTpCodec.singleFrame(ByteArray(6), extendedAddress = 0x55).size)
+
+        val payload = ByteArray(20) { it.toByte() }
+        val frames = listOf(IsoTpCodec.firstFrame(payload, extendedAddress = 0x55)) +
+            IsoTpCodec.consecutiveFrames(payload, extendedAddress = 0x55)
+        assertTrue(frames.all { it.size <= 8 })
+
+        val reassembler = IsoTpReassembler(extendedAddressing = true)
+        var completed: ByteArray? = null
+        for (raw in frames) {
+            when (val result = reassembler.accept(IsoTpCodec.parse(raw, extendedAddressing = true)!!)) {
+                is ReassemblyResult.Complete -> completed = result.payload
+                is ReassemblyResult.Failed -> error(result.reason)
+                is ReassemblyResult.InProgress -> Unit
+            }
+        }
+        assertArrayEquals(payload, completed)
+    }
+
+    @Test
     fun `sequence wraps after 15`() {
         val payload = ByteArray(200) { (it and 0xFF).toByte() }
         val first = IsoTpCodec.firstFrame(payload)

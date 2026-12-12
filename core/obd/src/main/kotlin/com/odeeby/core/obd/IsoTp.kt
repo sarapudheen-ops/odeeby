@@ -127,7 +127,8 @@ object IsoTpCodec {
 
     /** Builds a single-frame payload for a short request. */
     fun singleFrame(payload: ByteArray, extendedAddress: Int? = null): ByteArray {
-        require(payload.size <= 7) { "Single frame payload must be <= 7 bytes, was ${payload.size}" }
+        val maxPayload = if (extendedAddress == null) 7 else 6
+        require(payload.size <= maxPayload) { "Single frame payload must be <= $maxPayload bytes, was ${payload.size}" }
         val prefix = if (extendedAddress != null) byteArrayOf(extendedAddress.toByte()) else ByteArray(0)
         val pci = (payload.size and 0x0F).toByte()
         return prefix + byteArrayOf(pci) + payload
@@ -144,19 +145,21 @@ object IsoTpCodec {
             (0x10 or ((length ushr 8) and 0x0F)).toByte(),
             (length and 0xFF).toByte(),
         )
-        val firstDataLength = 6
+        val firstDataLength = if (extendedAddress == null) 6 else 5
         return prefix + pci + payload.copyOfRange(0, minOf(firstDataLength, payload.size))
     }
 
     /** Builds consecutive frames for the remainder of a multi-frame message. */
     fun consecutiveFrames(payload: ByteArray, extendedAddress: Int? = null): List<ByteArray> {
-        require(payload.size > 6) { "No consecutive frames needed for a short payload" }
+        val firstDataLength = if (extendedAddress == null) 6 else 5
+        val consecutiveDataLength = if (extendedAddress == null) 7 else 6
+        require(payload.size > firstDataLength) { "No consecutive frames needed for a short payload" }
         val prefix = if (extendedAddress != null) byteArrayOf(extendedAddress.toByte()) else ByteArray(0)
         val frames = mutableListOf<ByteArray>()
-        var offset = 6
+        var offset = firstDataLength
         var sequence = 1
         while (offset < payload.size) {
-            val end = minOf(offset + 7, payload.size)
+            val end = minOf(offset + consecutiveDataLength, payload.size)
             val chunk = payload.copyOfRange(offset, end)
             frames.add(prefix + byteArrayOf((0x20 or (sequence and 0x0F)).toByte()) + chunk)
             offset = end

@@ -166,6 +166,22 @@ class ObdServiceTest {
     }
 
     @Test
+    fun `mode 06 walks each ECU bitmap page and merges their MIDs`() = runTest {
+        val fake = FakeAdapter(
+            ecuFactory = { selection ->
+                val id = "elm-${selection.atSp.lowercase()}"
+                listOf(
+                    ObdEcu(protocolId = id, canResponseId = "7E8"),
+                    ObdEcu(protocolId = id, canResponseId = "7E9", mode06MoreMids = true),
+                )
+            },
+        )
+        service(fake) { obd, _ ->
+            assertEquals(setOf(0x01, 0x21), obd.supportedMode06Mids())
+        }
+    }
+
+    @Test
     fun `reads vin calibration and ecu name`() = runTest {
         val fake = car()
         service(fake) { obd, _ ->
@@ -182,6 +198,35 @@ class ObdServiceTest {
             // four-byte check always failed and this fell back to the assumed
             // list, reporting types the car never advertised.
             assertEquals((2..0x20 step 2).toSet(), info.supportedInfoTypes)
+        }
+    }
+
+    @Test
+    fun `vehicle identity never concatenates different ECU answers`() = runTest {
+        val fake = FakeAdapter(
+            ecuFactory = { selection ->
+                val id = "elm-${selection.atSp.lowercase()}"
+                listOf(
+                    ObdEcu(
+                        protocolId = id,
+                        vin = "1HGCM82633A004352",
+                        canResponseId = "7E8",
+                        reportedEcuName = "TCM-Engine Control",
+                    ),
+                    ObdEcu(
+                        protocolId = id,
+                        vin = "WVWZZZ1JZXW000001",
+                        canResponseId = "7E9",
+                        reportedEcuName = "TCM-Transmission Control",
+                    ),
+                )
+            },
+        )
+        service(fake) { obd, _ ->
+            val info = obd.vehicleInfo()
+            assertEquals("1HGCM82633A004352", info.vin)
+            assertEquals("7E8", info.vinEcuId)
+            assertEquals("TCM-Engine Control", info.ecuName)
         }
     }
 

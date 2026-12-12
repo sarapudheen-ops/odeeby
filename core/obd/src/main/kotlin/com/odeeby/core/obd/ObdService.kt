@@ -135,7 +135,9 @@ class ObdService(
      * [StatusReport.ecuId] says which module answered.
      */
     suspend fun status(): StatusReport? {
-        val answers = request("0101").answersWithService(0x41)
+        val answers = request("0101").answersWithService(0x41).filter {
+            it.payload.size >= 2 && (it.payload[1].toInt() and 0xFF) == 0x01
+        }
         val chosen = answers.firstOrNull { it.ecuId == preferredEcu } ?: answers.firstOrNull() ?: return null
         val statusBytes = ObdDecode.stripEcho(chosen.payload, 2) ?: return null
         val decoded = ObdDecode.readiness(statusBytes) ?: return null
@@ -232,18 +234,33 @@ class ObdService(
         readMode02Payload(frame, base)?.takeIf { it.size >= 4 }?.let { readInt(it, 0) }
 
     /**
-     * The OBD MIDs this car advertises for mode 06, read from the `0600`
-     * bitmap. Mode 06 uses the same 32-bit supported-PID layout as mode 01,
-     * but the bits name MIDs rather than PIDs.
+     * The OBD MIDs advertised by every answering ECU. Each ECU's bitmap is
+     * walked independently through pages 00, 20, 40 and so on. Mode 06's CAN
+     * record layout is not applicable to legacy K-line/J1850 buses.
      */
     suspend fun supportedMode06Mids(): Set<Int> {
-        // The answer is "46 <OBDMID> <32-bit MID bitmap>": both the service
-        // and the MID are echoed, so the mask starts at payload[2].
-        val mask = request("0600").answersWithService(0x46).firstOrNull()?.let { answer ->
-            answer.payload.copyOfRange(2, answer.payload.size).takeIf { it.size >= 4 }?.let { readInt(it, 0) }
-        } ?: return emptySet()
-        return ObdPids.supportedPids(0x00, mask).toSet()
+        if (!canBus) return emptySet()
+        val supported = sortedSetOf<Int>()
+        val firstAnswers = mode06BitmapAnswers(0x00)
+        for (first in firstAnswers) {
+            var base = 0x00
+            var answer: EcuAnswer? = first
+            while (answer != null && base <= 0xE0) {
+                val current = answer
+                val mask = readInt(current.payload, 2)
+                supported.addAll(ObdPids.supportedPids(base, mask))
+                if (mask and 1 == 0) break
+                base += 0x20
+                answer = mode06BitmapAnswers(base).firstOrNull { it.ecuId == current.ecuId }
+            }
+        }
+        return supported
     }
+
+    private suspend fun mode06BitmapAnswers(base: Int): List<EcuAnswer> =
+        request("06%02X".format(base)).answersWithService(0x46).filter {
+            it.payload.size >= 6 && (it.payload[1].toInt() and 0xFF) == base
+        }
 
     /**
      * Mode 06: on-board monitoring test results for one OBD MID, merged across
@@ -251,7 +268,11 @@ class ObdService(
      * and one answer may hold several TIDs.
      */
     suspend fun mode06Tests(obdMid: Int): List<Mode06Result> {
-        val answers = request("06%02X".format(obdMid)).answersWithService(0x46)
+        require(obdMid in 0..0xFF) { "OBD MID out of range: $obdMid" }
+        if (!canBus) return emptyList()
+        val answers = request("06%02X".format(obdMid)).answersWithService(0x46).filter {
+            it.payload.size >= 2 && (it.payload[1].toInt() and 0xFF) == obdMid
+        }
         return answers.flatMap { answer ->
             ObdDecode.mode06(answer.payload, answer.ecuId).map {
                 Mode06Result(
@@ -278,23 +299,24 @@ class ObdService(
     suspend fun vehicleInfo(): VehicleInfo {
         val supported = mode09SupportedTypes()
         val timeout = if (canBus) DEFAULT_TIMEOUT_MS else LEGACY_TIMEOUT_MS
-        val vinChunks = if (0x02 in supported) mode09Chunks(0x02, timeout) else emptyList()
-        val vinAnswer = vinChunks.firstOrNull { it.ecuId != null && vinOf(listOf(it.chunk)) != null }
+        val vin = if (0x02 in supported) vinFromChunks(mode09Chunks(0x02, timeout)) else null
         return VehicleInfo(
-            vin = vinOf(vinChunks.map { it.chunk }),
-            vinEcuId = vinAnswer?.ecuId,
+            vin = vin?.vin,
+            vinEcuId = vin?.ecuId,
             calibrationIds = if (0x04 in supported) {
-                ObdDecode.calibrationIds(mode09Chunks(0x04, timeout).map { it.chunk })
+                mode09Chunks(0x04, timeout).flatMap { ObdDecode.calibrationIds(listOf(it.chunk)) }
             } else {
                 emptyList()
             },
             calibrationVerificationNumbers = if (0x06 in supported) {
-                ObdDecode.calibrationVerificationNumbers(mode09Chunks(0x06, timeout).map { it.chunk })
+                mode09Chunks(0x06, timeout).flatMap { ObdDecode.calibrationVerificationNumbers(listOf(it.chunk)) }
             } else {
                 emptyList()
             },
             ecuName = if (0x0A in supported) {
-                ObdDecode.ecuName(mode09Chunks(0x0A, timeout).map { it.chunk })
+                val chunks = mode09Chunks(0x0A, timeout)
+                val preferred = chunks.filter { it.ecuId == preferredEcu }
+                (preferred.ifEmpty { chunks }).firstNotNullOfOrNull { ObdDecode.ecuName(listOf(it.chunk)) }
             } else {
                 null
             },
@@ -304,7 +326,22 @@ class ObdService(
 
     private fun vinOf(chunks: List<ByteArray>) = ObdDecode.vin(chunks)
 
-    private data class Chunk(val ecuId: String?, val chunk: ByteArray)
+    private data class Chunk(val ecuId: String?, val sequence: Int, val chunk: ByteArray)
+    private data class VinAnswer(val vin: String, val ecuId: String?)
+
+    /** Chooses one coherent VIN answer instead of concatenating different ECUs. */
+    private fun vinFromChunks(chunks: List<Chunk>): VinAnswer? {
+        val complete = chunks.mapNotNull { answer ->
+            vinOf(listOf(answer.chunk))?.let { VinAnswer(it, answer.ecuId) }
+        }
+        val candidates = complete.ifEmpty {
+            chunks.groupBy { it.ecuId }.mapNotNull { (ecuId, answers) ->
+                val ordered = answers.sortedBy { it.sequence }.map { it.chunk }
+                vinOf(ordered)?.let { VinAnswer(it, ecuId) }
+            }
+        }
+        return candidates.firstOrNull { it.ecuId == preferredEcu } ?: candidates.firstOrNull()
+    }
 
     /**
      * The information types the car advertises, from the `0900` bitmap.
@@ -343,23 +380,29 @@ class ObdService(
             }
         }
         val answers = request("09%02X".format(pid), timeoutMs).answersWithService(0x49)
-        return answers.mapNotNull { answer ->
-            ObdDecode.mode09Items(answer.payload, pid)?.let { Chunk(answer.ecuId, it) }
-        }
+        return answers.mapNotNull { chunkOf(it, pid) }
     }
 
     private suspend fun readLegacyMode09(pid: Int, expected: Int, timeoutMs: Long): List<Chunk> {
         val answers = request("09%02X".format(pid), timeoutMs).answersWithService(0x49)
-        // One request can return every numbered message, so take the first
-        // `expected` good ones in arrival order and stop asking.
-        return answers.mapNotNull { answer ->
-            ObdDecode.mode09Items(answer.payload, pid)?.let { Chunk(answer.ecuId, it) }
-        }.take(expected)
+        // Message numbers belong to one ECU's answer. Keep each ECU separate
+        // and order its chunks by that number instead of relying on arrival order.
+        return answers.mapNotNull { chunkOf(it, pid) }
+            .groupBy { it.ecuId }
+            .values
+            .flatMap { group -> group.sortedBy { it.sequence }.take(expected) }
+    }
+
+    private fun chunkOf(answer: EcuAnswer, pid: Int): Chunk? {
+        val data = ObdDecode.mode09Items(answer.payload, pid) ?: return null
+        val sequence = answer.payload.getOrNull(2)?.toInt()?.and(0xFF) ?: 0
+        return Chunk(answer.ecuId, sequence, data)
     }
 
     private suspend fun mode09MessageCount(pid: Int, timeoutMs: Long): Int {
         val countPid = ObdDecode.InfoType.values().firstOrNull { it.pid == pid }?.countPid ?: return 0
-        val answer = request("09%02X".format(countPid), timeoutMs).firstWithService(0x49) ?: return 0
+        val answers = request("09%02X".format(countPid), timeoutMs).answersWithService(0x49)
+        val answer = answers.firstOrNull { it.ecuId == preferredEcu } ?: answers.firstOrNull() ?: return 0
         val item = ObdDecode.mode09Items(answer.payload, countPid) ?: return 0
         return item.firstOrNull()?.toInt()?.and(0xFF) ?: 0
     }
@@ -378,23 +421,26 @@ class ObdService(
 
     /** Sends one PID request and returns the data bytes after service and PID. */
     private suspend fun readPidPayload(mode: Int, pid: Int): ByteArray? {
-        val answers = request("%02X%02X".format(mode, pid and 0xFF)).answersWithService(mode + 0x40)
+        val answers = request("%02X%02X".format(mode, pid and 0xFF)).answersWithService(mode + 0x40).filter {
+            it.payload.size >= 2 && (it.payload[1].toInt() and 0xFF) == (pid and 0xFF)
+        }
         val chosen = answers.firstOrNull { it.ecuId == preferredEcu } ?: answers.firstOrNull() ?: return null
         return ObdDecode.stripEcho(chosen.payload, 2)
     }
 
     /** Sends "02 <pid> <frame>" and returns the data bytes after the echo. */
     private suspend fun readMode02Payload(frame: Int, pid: Int): ByteArray? {
-        val answers = request("02%02X%02X".format(pid and 0xFF, frame and 0xFF)).answersWithService(0x42)
+        val answers = request("02%02X%02X".format(pid and 0xFF, frame and 0xFF)).answersWithService(0x42).filter {
+            it.payload.size >= 3 &&
+                (it.payload[1].toInt() and 0xFF) == (pid and 0xFF) &&
+                (it.payload[2].toInt() and 0xFF) == (frame and 0xFF)
+        }
         val chosen = answers.firstOrNull { it.ecuId == preferredEcu } ?: answers.firstOrNull() ?: return null
         return ObdDecode.stripEcho(chosen.payload, 3)
     }
 
     private fun AssembledResponse.answersWithService(service: Int): List<EcuAnswer> =
         answers.filter { it.payload.isNotEmpty() && (it.payload[0].toInt() and 0xFF) == service }
-
-    private fun AssembledResponse.firstWithService(service: Int): EcuAnswer? =
-        answersWithService(service).firstOrNull()
 
     private fun decodeDtcPair(bytes: ByteArray): Dtc? {
         if (bytes.size < 2) return null

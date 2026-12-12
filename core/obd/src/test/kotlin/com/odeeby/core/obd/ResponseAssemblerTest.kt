@@ -7,7 +7,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Every capture in this file is verbatim adapter output.
+ * Captures use real adapter output; tests marked "sanitized" replace only
+ * vehicle-identifying text while preserving the captured frame bytes and layout.
  *
  * The old AdapterLine tests fed the parser a shape no real adapter produces
  * with headers on (`7E8 41 0C 1A F8`, no PCI byte). These use the real shapes:
@@ -257,6 +258,57 @@ class ResponseAssemblerTest {
         assertEquals("410C5F40", hex(iso.answers.single()))
         assertEquals(1, pwm.answers.size)
         assertEquals("410C0000", hex(pwm.answers.single()))
+    }
+
+    @Test
+    fun `real vLinker DTC captures preserve their count and ECU`() {
+        val stored = can("7E9024300", "7E8024300")
+        assertEquals(listOf("4300", "4300"), stored.answers.map(::hex))
+
+        val pending = can("7E9024700", "7E80447010118")
+        val decoded = pending.answers.map {
+            ObdDecode.dtcs(it.payload, it.ecuId, canBus = true, service = 0x47)
+        }
+        assertEquals(emptyList<String>(), decoded[0].codes.map { it.code })
+        assertEquals(listOf("P0118"), decoded[1].codes.map { it.code })
+        assertEquals("7E8", decoded[1].codes.single().ecuId)
+        assertTrue(decoded.all { it.malformed == null })
+    }
+
+    @Test
+    fun `sanitized real vLinker VIN capture reassembles without identifying data`() {
+        val response = can(
+            "7E81014490201575657",
+            "7E8215A5A5A314A5A58",
+            "7E82257303030303031",
+        )
+        val answer = response.answers.single()
+        val item = ObdDecode.mode09Items(answer.payload, 0x02)!!
+        assertEquals("WVWZZZ1JZXW000001", ObdDecode.vin(listOf(item)))
+        assertEquals("7E8", answer.ecuId)
+    }
+
+    @Test
+    fun `real vLinker ECU names are separate records with NUL padding`() {
+        val responses = listOf(
+            listOf(
+                "7E91017490A0154434D",
+                "7E921002D5472616E73",
+                "7E9226D69734374726C",
+                "7E923000000AAAAAAAA",
+            ),
+            listOf(
+                "7E81017490A0145434D",
+                "7E821002D456E67696E",
+                "7E82265436F6E74726F",
+                "7E8236C000000000000",
+            ),
+        ).map { lines -> can(*lines.toTypedArray()).answers.single() }
+        val names = responses.map { answer ->
+            val item = ObdDecode.mode09Items(answer.payload, 0x0A)!!
+            ObdDecode.ecuName(listOf(item))
+        }
+        assertEquals(listOf("TCM-TransmisCtrl", "TCM-EngineControl"), names)
     }
 
     @Test

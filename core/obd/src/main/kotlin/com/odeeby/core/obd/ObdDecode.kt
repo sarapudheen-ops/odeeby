@@ -137,8 +137,16 @@ object ObdDecode {
             return DtcDecode(decodePairs(body, ecuId), null)
         }
         if (body.size % 2 != 1) return DtcDecode(emptyList(), "CAN codes answer has no count byte")
+        val declared = body[0].toInt() and 0xFF
         val pairs = body.copyOfRange(1, body.size)
-        return DtcDecode(decodePairs(pairs, ecuId), null)
+        val decoded = decodePairs(pairs, ecuId)
+        if (decoded.size != declared) {
+            return DtcDecode(
+                emptyList(),
+                "CAN codes answer declares $declared DTCs but contains ${decoded.size} valid codes",
+            )
+        }
+        return DtcDecode(decoded, null)
     }
 
     private fun decodePairs(pairs: ByteArray, ecuId: String?): List<ReportedDtc> {
@@ -258,10 +266,10 @@ object ObdDecode {
         }
     }
 
-    /** ECU name: text with trailing NULs removed. */
+    /** ECU name: printable text with fixed-field NUL padding removed. */
     fun ecuName(chunks: List<ByteArray>): String? {
         val bytes = chunks.fold(ByteArray(0)) { acc, chunk -> acc + chunk }
-        val text = bytes.decodeToString().trimEnd('\u0000').trim()
+        val text = bytes.decodeToString().replace("\u0000", "").trim()
         return text.takeIf { it.isNotEmpty() && it.all { c -> c.code in 0x20..0x7E } }
     }
 

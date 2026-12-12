@@ -116,11 +116,11 @@ and persistence against a real SQLite database. The raw extraction artifacts und
 
 ## Verification status
 
-Proven by 231 unit tests across 19 classes against simulated ECUs, and 9 Compose UI tests on an
-emulator: the protocol codecs, the command queue, the safety gate, the adapter self-test, the
-read path, adapter response assembly and the terminal rules. Pull requests run assemble,
-a compile of the instrumented sources, Android lint, detekt, ktlint and the unit tests, then the
-emulator matrix.
+Proven by 238 unit tests across 19 classes against simulated ECUs and sanitized real-adapter
+captures, and 9 Compose UI tests on an emulator: the protocol codecs, the command queue, the
+safety gate, the adapter self-test, the read path, adapter response assembly and the terminal
+rules. Pull requests run assemble, a compile of the instrumented sources, Android lint, detekt,
+ktlint and the unit tests, then the emulator matrix.
 
 The read path was corrected against real adapter output. A vLinker MC+ prints an ISO-TP PCI
 byte and padding on CAN (`7E8 04 41 0C 1A F8`) and splits long answers into first and
@@ -133,9 +133,10 @@ The Compose UI tests run on an emulator in CI: the instrumented workflow has run
 API 26 and API 35. A green run states how many tests passed, so "green" means the tests ran
 rather than that nothing reported; a red one names each failing test and its assertion in the
 check-run annotations, because the job log and the report artifact were not always readable
-from outside the runner. Still unproven: real Bluetooth adapters and real vehicles. Nothing
-here has been run against a car. The self-test report, with its raw captures of the standard
-reads, is the handoff artifact for that first garage run.
+from outside the runner. The protocol fixtures include sanitized captures from a real
+vLinker/Car Scanner session, but the Odeeby app itself has still not been run against a real
+Bluetooth adapter or vehicle. The self-test report, with its raw captures of the standard reads,
+is the handoff artifact for that first garage run.
 
 ## Licence
 
