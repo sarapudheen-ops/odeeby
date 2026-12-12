@@ -136,6 +136,10 @@ object ObdDecode {
             if (body.size % 2 != 0) return DtcDecode(emptyList(), "legacy codes answer has an odd byte count")
             return DtcDecode(decodePairs(body, ecuId), null)
         }
+        return decodeCanDtcs(body, ecuId)
+    }
+
+    private fun decodeCanDtcs(body: ByteArray, ecuId: String?): DtcDecode {
         if (body.size % 2 != 1) return DtcDecode(emptyList(), "CAN codes answer has no count byte")
         val declared = body[0].toInt() and 0xFF
         val pairs = body.copyOfRange(1, body.size)

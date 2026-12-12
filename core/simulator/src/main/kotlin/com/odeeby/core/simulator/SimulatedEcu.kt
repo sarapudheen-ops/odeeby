@@ -58,8 +58,10 @@ class ObdEcu(
      */
     private val canResponseId: String = "7E8",
     private val mode06MoreMids: Boolean = false,
-    private val reportedEcuName: String = "ECM",
 ) : SimulatedEcu {
+
+    /** Allows a test to vary fixed-field ECU-name responses without widening the constructor. */
+    var reportedEcuName: String = "ECM"
 
     /**
      * Shorthand for the common case of naming only the stored codes, which most

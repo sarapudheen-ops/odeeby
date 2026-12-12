@@ -211,14 +211,12 @@ class ObdServiceTest {
                         protocolId = id,
                         vin = "1HGCM82633A004352",
                         canResponseId = "7E8",
-                        reportedEcuName = "TCM-Engine Control",
-                    ),
+                    ).apply { reportedEcuName = "TCM-Engine Control" },
                     ObdEcu(
                         protocolId = id,
                         vin = "WVWZZZ1JZXW000001",
                         canResponseId = "7E9",
-                        reportedEcuName = "TCM-Transmission Control",
-                    ),
+                    ).apply { reportedEcuName = "TCM-Transmission Control" },
                 )
             },
         )
