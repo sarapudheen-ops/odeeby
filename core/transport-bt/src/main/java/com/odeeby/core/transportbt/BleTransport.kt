@@ -127,8 +127,10 @@ class BleTransport internal constructor(private val port: GattPort) : AdapterLin
         try {
             if (!start()) throw IOException("BLE ${step.label} rejected or unsupported.")
             val success = withTimeoutOrNull(step.timeoutMs) { operation.done.await() }
-                ?: throw IOException("BLE ${step.label} timed out.")
-            if (!success) throw IOException("BLE ${step.label} failed.")
+            if (success != true) {
+                val reason = if (success == null) "timed out" else "failed"
+                throw IOException("BLE ${step.label} $reason.")
+            }
         } finally {
             synchronized(this) { pending = null }
         }
