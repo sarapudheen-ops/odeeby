@@ -200,7 +200,7 @@ class AdapterSessionTest {
     }
 
     @Test
-    fun `unknown UDS service is silent`() = runTest {
+    fun `unknown UDS service is refused before it reaches the link`() = runTest {
         val fake = FakeAdapter(ecuFactory = { selection ->
             listOf(UdsEcu(protocolId = "stn-${selection.stPreset ?: ""}", silentOnUnknown = true))
         })
@@ -209,13 +209,14 @@ class AdapterSessionTest {
         s.initialize()
         s.selectProtocol(Protocols.stnHsCanPresets.first { it.preset == "33" })
         s.setHeader("7E1")
-        val result = s.sendRaw("99")
-        assertEquals("NO DATA", result.firstLine)
+        val before = fake.written.size
+        assertTrue(s.sendRaw("99").cancelled)
+        assertEquals(before, fake.written.size)
         s.close()
     }
 
     @Test
-    fun `UDS response pending is surfaced`() = runTest {
+    fun `even direct raw calls cannot switch diagnostic sessions`() = runTest {
         val fake = FakeAdapter(ecuFactory = { selection ->
             listOf(UdsEcu(protocolId = "stn-${selection.stPreset ?: ""}", respondPendingOnSession = true))
         })
@@ -224,8 +225,11 @@ class AdapterSessionTest {
         s.initialize()
         s.selectProtocol(Protocols.stnHsCanPresets.first { it.preset == "33" })
         s.setHeader("7E1")
-        val result = s.sendRaw("1003")
-        assertTrue(result.lines.any { it.contains("7F 10 78") || it.contains("7F1078") })
+        val before = fake.written.size
+        listOf("1003", "1001", "04", "ATH0", "STP51", "010C00", "22F190\r04").forEach { request ->
+            assertTrue(request, s.sendRaw(request).cancelled)
+        }
+        assertEquals(before, fake.written.size)
         s.close()
     }
 

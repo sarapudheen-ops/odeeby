@@ -239,6 +239,13 @@ class SelfTestJsonTest {
     }
 
     @Test
+    fun `adapter control bytes round trip as valid JSON`() {
+        val noisy = "\u0000ELM\u0001\u001b\n\t"
+        val json = report().copy(adapter = noisy).toJson()
+        assertEquals(noisy, Json.parseToJsonElement(json).jsonObject.getValue("adapter").jsonPrimitive.content)
+    }
+
+    @Test
     fun `the report matches the checked-in schema`() {
         val schema = Json.parseToJsonElement(SelfTestJsonTest::class.java.getResource("/self-test-report.schema.json")!!.readText())
             .jsonObject

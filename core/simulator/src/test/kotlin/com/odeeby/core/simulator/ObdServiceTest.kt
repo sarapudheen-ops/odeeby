@@ -348,7 +348,8 @@ class ObdServiceTest {
         val session = AdapterSession(fake, CoroutineScope(Dispatchers.Unconfined))
         session.initialize()
         try {
-            session.sendRaw("ATH0")
+            // Emulate an adapter which ignores ATH1, without allowing the terminal to change it.
+            fake.write("ATH0\r".encodeToByteArray())
             val obd = ObdService(session)
             val value = obd.readPid(0x0C)
             assertNotNull(value)

@@ -271,7 +271,7 @@ class ResponseAssemblerTest {
         assertEquals(BusFamily.CAN_11BIT, busFamilyOfDpn("A8"))
         assertEquals(BusFamily.CAN_29BIT, busFamilyOfDpn("A9"))
         assertEquals(BusFamily.J1939, busFamilyOfDpn("AA"))
-        assertEquals(BusFamily.UNKNOWN, busFamilyOfDpn("A"))
+        assertEquals(BusFamily.J1939, busFamilyOfDpn("A"))
         assertEquals(BusFamily.CAN_11BIT, busFamilyOfDpn("6"))
         assertEquals(BusFamily.UNKNOWN, busFamilyOfDpn("A0"))
         assertEquals(BusFamily.UNKNOWN, busFamilyOfDpn("AUTO"))

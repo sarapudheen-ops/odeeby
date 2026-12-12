@@ -19,7 +19,7 @@ import com.odeeby.core.obd.ObdService
  */
 class OdeebyApp : Application() {
 
-    val connections: AdapterConnectionManager by lazy { AdapterConnectionManager(this) }
+    val connections: AdapterConnectionManager by lazy { AdapterConnectionManager(this) { diagnostics.clear() } }
 
     /** Shared writable catalog; the first open unpacks the bundled database. */
     val vehicleCatalog: VehicleCatalog by lazy { VehicleCatalog(this) }

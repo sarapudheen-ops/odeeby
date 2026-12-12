@@ -18,14 +18,14 @@ class TerminalTest {
     fun `allows read-only adapter commands`() {
         assertNull(terminal.review("ATRV").refusal)
         assertNull(terminal.review("ATDPN").refusal)
-        assertNull(terminal.review("ATSH7E0").refusal)
+        assertNull(terminal.review("AT@1").refusal)
         assertNull(terminal.review("STPRS").refusal)
         assertNull(terminal.review("VTVERS").refusal)
     }
 
     @Test
     fun `allows read-only diagnostic payloads`() {
-        listOf("0100", "010C", "03", "0902", "22F190", "19 02 FF", "3E00", "2101").forEach {
+        listOf("0100", "010C", "03", "0902", "22F190", "19 02 FF", "2101").forEach {
             assertNull("$it should be allowed", terminal.review(it).refusal)
         }
     }
@@ -50,8 +50,8 @@ class TerminalTest {
         listOf("1002", "32 01", "3201").forEach {
             assertNotNull("$it must be refused", terminal.review(it).refusal)
         }
-        listOf("1001", "1003").forEach {
-            assertNull("$it may be typed", terminal.review(it).refusal)
+        listOf("10", "1001", "1003", "3E00", "ATSH7E0", "ATSP0", "STP31", "ATRV1", "010C00", "0100\r04", "22" + "11".repeat(20)).forEach {
+            assertNotNull("$it must be refused", terminal.review(it).refusal)
         }
     }
 

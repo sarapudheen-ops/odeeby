@@ -209,3 +209,11 @@ object Protocols {
         ProtocolSource.VT -> "VTP${protocol.preset}"
     }
 }
+
+/** Generic requests require an OBD or ISO-TP preset, never raw CAN or a vendor macro. */
+internal val Protocol.supportsObdReads: Boolean
+    get() = when (source) {
+        ProtocolSource.ELM -> preset in "0".."9"
+        ProtocolSource.STN -> preset in setOf("33", "34", "41", "42", "53", "54", "63", "64")
+        ProtocolSource.VT -> false
+    }

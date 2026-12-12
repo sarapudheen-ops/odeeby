@@ -20,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.takeWhile
 import kotlinx.coroutines.launch
 
 /**
@@ -39,39 +40,51 @@ class AdapterService : Service() {
     override fun onCreate() {
         super.onCreate()
         connections = (application as OdeebyApp).connections
-        createChannel()
-        val text = AdapterNotificationText.describe(connections.adapter.state.value)
-        // API 34+ requires the type to be passed at call time as well as
-        // declared in the manifest.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(NOTIFICATION_ID, buildNotification(text), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-        } else {
-            startForeground(NOTIFICATION_ID, buildNotification(text))
-        }
-        watcher = scope.launch { watchConnection() }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // The screens own connecting and disconnecting. A DISCONNECT intent
-        // just closes the shared link; the watcher then stops the service.
-        if (intent?.action == ACTION_DISCONNECT) scope.launch { connections.disconnect() }
+        val requested = intent?.getLongExtra(EXTRA_SESSION, -1) ?: -1
+        val current = connections.adapter.currentSession?.id
+        if (intent?.action == ACTION_DISCONNECT && requested == current) {
+            scope.launch {
+                connections.disconnect(requested)
+                stopSelfResult(startId)
+            }
+            return START_NOT_STICKY
+        }
+        // A late start/disconnect intent must not stop a newer foreground link.
+        val sessionId = current ?: requested
+        watcher?.cancel()
+        try {
+            createChannel()
+            val text = AdapterNotificationText.describe(connections.adapter.state.value)
+            val notification = buildNotification(text, sessionId)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            watcher = scope.launch { watchConnection(sessionId, startId) }
+        } catch (_: RuntimeException) {
+            connections.adapter.reportBackgroundFailure(sessionId)
+            stopSelfResult(startId)
+        }
         return START_NOT_STICKY
     }
 
-    /**
-     * Mirrors the shared connection into the notification, and stops the
-     * service once the link goes down so it never lingers as a stray
-     * foreground notification.
-     */
-    private suspend fun watchConnection() {
-        // The service can be started a moment before the link reports
-        // CONNECTED, so it only stops after it has seen a live connection.
-        var seenLive = connections.adapter.state.value.link != LinkState.DISCONNECTED
-        connections.adapter.state.collect { state ->
-            notify(AdapterNotificationText.describe(state))
-            if (state.link != LinkState.DISCONNECTED) seenLive = true
-            if (state.link == LinkState.DISCONNECTED && seenLive) stopSelf()
+    private suspend fun watchConnection(sessionId: Long, startId: Int) {
+        // StateFlow immediately supplies its current value, including a link
+        // which already ended before the service was scheduled.
+        connections.adapter.state.takeWhile { state ->
+            state.sessionId == sessionId && state.link == LinkState.CONNECTED
+        }.collect { state ->
+            try {
+                notify(AdapterNotificationText.describe(state), sessionId)
+            } catch (_: SecurityException) {
+                connections.adapter.reportBackgroundFailure(sessionId)
+            }
         }
+        stopSelfResult(startId)
     }
 
     override fun onDestroy() {
@@ -84,9 +97,9 @@ class AdapterService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun notify(text: String) {
+    private fun notify(text: String, sessionId: Long) {
         val manager = getSystemService(NotificationManager::class.java)
-        manager?.notify(NOTIFICATION_ID, buildNotification(text))
+        manager?.notify(NOTIFICATION_ID, buildNotification(text, sessionId))
     }
 
     private fun createChannel() {
@@ -102,11 +115,17 @@ class AdapterService : Service() {
         getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
     }
 
-    private fun buildNotification(text: String): Notification {
+    private fun buildNotification(text: String, sessionId: Long): Notification {
         val open = PendingIntent.getActivity(
             this,
             0,
             Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val disconnect = PendingIntent.getService(
+            this,
+            sessionId.toInt(),
+            startIntent(this, sessionId).setAction(ACTION_DISCONNECT),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
@@ -116,6 +135,7 @@ class AdapterService : Service() {
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(open)
+            .addAction(0, "Disconnect", disconnect)
             .build()
     }
 
@@ -124,14 +144,9 @@ class AdapterService : Service() {
         private const val NOTIFICATION_ID = 1001
         private const val ACTION_DISCONNECT = "com.odeeby.app.DISCONNECT"
 
-        /**
-         * Starts the foreground service that keeps the link alive. Call it after
-         * a connection opens; calling it again is harmless because the service
-         * only observes the shared connection.
-         */
-        fun startIntent(context: Context): Intent = Intent(context, AdapterService::class.java)
+        private const val EXTRA_SESSION = "sessionId"
 
-        fun disconnectIntent(context: Context): Intent =
-            Intent(context, AdapterService::class.java).setAction(ACTION_DISCONNECT)
+        fun startIntent(context: Context, sessionId: Long): Intent =
+            Intent(context, AdapterService::class.java).putExtra(EXTRA_SESSION, sessionId)
     }
 }

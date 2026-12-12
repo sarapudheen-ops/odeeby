@@ -40,9 +40,10 @@ Formatting rules live in `.editorconfig` and detekt thresholds in `config/detekt
 
 ## Safety
 
-Read-only, enforced by what the app can do rather than by what it promises. Every data
-service the app sends is a read (mode 01-0A, UDS 0x22/0x19/0x3E, KWP 0x1A/0x21), and the raw
-terminal refuses anything else with a reason.
+The terminal accepts exact adapter queries and bounded reads (OBD 01, 02, 03, 06, 07,
+09 and 0A, selected UDS 19/22 and KWP 1A/21 requests on the corresponding buses).
+It cannot switch sessions, keep them alive, change routing or set adapter parameters.
+A lost command prompt retires the link; reconnect before attempting more reads.
 
 `SafetyGate` exists and is tested but is **not yet wired**: no write feature ships, so no code
 path can reach a write at all, and nothing in the app mints a `WriteGrant`. Clearing codes,

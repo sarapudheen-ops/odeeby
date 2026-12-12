@@ -368,10 +368,7 @@ class ObdService(
 
     /** Sends one request and assembles the answer for the active bus. */
     private suspend fun request(text: String, timeoutMs: Long = DEFAULT_TIMEOUT_MS): AssembledResponse {
-        val slow = timeoutMs > DEFAULT_TIMEOUT_MS
-        if (slow) session.raiseTimeout()
-        val result = session.sendRaw(text, timeoutMs)
-        if (slow) session.restoreDefaultTimeout()
+        val result = session.readObd(text, timeoutMs)
         if (result.unsupported) return AssembledResponse.EMPTY
         return ResponseAssembler.assemble(result.lines, bus)
     }

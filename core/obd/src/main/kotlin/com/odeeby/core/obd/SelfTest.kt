@@ -1,5 +1,9 @@
 package com.odeeby.core.obd
 
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonPrimitive
+
 /**
  * Adapter & Protocol Self-Test.
  *
@@ -8,8 +12,8 @@ package com.odeeby.core.obd
  * artifact the owner uses on real vehicles to pin the disputed MS-CAN /
  * SW-CAN mapping.
  *
- * Read-only by construction: probes are mode 01 PID 00, UDS 3E 00 then
- * 22 F190, a J1939 PGN request, or a raw-CAN listen. Nothing here writes.
+ * No diagnostic traffic on unverified presets. A successful adapter
+ * selection is distinct from a validated ECU response.
  */
 data class SelfTestEntry(
     val protocolId: String,
@@ -45,7 +49,7 @@ data class SelfTestReport(
     /** Raw adapter lines for the standard reads, see [SelfTestReport.CAPTURE_REQUESTS]. */
     val captures: List<CaptureEntry> = emptyList(),
 ) {
-    /** JSON, hand-written so this module needs no serializer plugin. */
+    /** Keep the versioned field names and escape even control bytes in adapter text. */
     fun toJson(): String = buildString {
         appendLine("{")
         appendLine("  \"schemaVersion\": \"$SCHEMA_VERSION\",")
@@ -100,12 +104,7 @@ data class SelfTestReport(
             ", \"timedOut\": " + probe.timedOut +
             ", \"elapsedMs\": " + probe.elapsedMs + " }"
 
-    private fun jsonString(value: String?): String {
-        if (value == null) return "null"
-        val escaped = value.replace("\\", "\\\\").replace("\"", "\\\"")
-            .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
-        return "\"$escaped\""
-    }
+    private fun jsonString(value: String?): String = JsonPrimitive(value).toString()
 
     private fun jsonArray(values: List<String>): String =
         values.joinToString(", ", "[", "]") { jsonString(it) }
@@ -146,7 +145,7 @@ data class SelfTestReport(
         /**
          * The reads the owner needs a raw copy of: supported PIDs, rpm, readiness,
          * freeze-frame support, stored / pending / permanent codes, mode 06, and
-         * the four mode 09 identity items. ATDP, ATDPN, ATH1 and ATC1 are recorded
+         * the four mode 09 identity items. ATDP, ATDPN, ATH1 and ATCAF1 are recorded
          * as adapter state for each one.
          */
         val CAPTURE_REQUESTS = listOf(
@@ -168,126 +167,106 @@ class AdapterSelfTest(
     private val session: AdapterSession,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
-    /**
-     * Runs the full read-only sweep. The caller supplies the protocol list so
-     * both disputed STN maps can be exercised.
-     */
     suspend fun run(
         protocols: List<Protocol> = Protocols.all,
         onProgress: (Int, Int, SelfTestEntry) -> Unit = { _, _, _ -> },
-    ): SelfTestReport {
+    ): SelfTestReport = session.exclusive {
         val started = clock()
-        // The sweep drives the adapter through every preset, so the protocol
-        // in force at the end is whatever it tried last. What matters for the
-        // captures is the bus the vehicle was on, which the session recorded.
-        val vehicleBus = session.activeBus
-        val entries = mutableListOf<SelfTestEntry>()
-        for ((index, protocol) in protocols.withIndex()) {
-            val entry = testOne(protocol)
-            entries.add(entry)
-            onProgress(index + 1, protocols.size, entry)
+        val original = checkNotNull(session.protocol.value) { "No verified protocol. Reconnect before testing." }
+        check(original.supportsObdReads) { "No standard read format for this preset." }
+        val voltage = session.exchange("ATRV").firstLine
+        check((AdapterManager.parseVoltage(voltage) ?: 0.0) >= AdapterState.VOLTAGE_WARN) {
+            "Self-test requires a verified battery reading of at least 12 V."
         }
-        val captures = captureStandardReads(vehicleBus)
-        val finished = clock()
-        return SelfTestReport(
+        val selector = session.readSelector(original)
+        val entries = mutableListOf<SelfTestEntry>()
+        try {
+            for ((index, protocol) in protocols.withIndex()) {
+                // Disputed labels describe the same physical selector. Reusing
+                // evidence avoids presenting a second identical probe as proof.
+                val previous = entries.find { it.source == protocol.source.name && it.preset == protocol.preset }
+                val entry = previous?.copy(
+                    protocolId = protocol.id,
+                    displayName = protocol.displayName,
+                    note = "Alternative mapping of ${previous.protocolId}; same selector, not independently tested.",
+                ) ?: testOne(protocol)
+                entries.add(entry)
+                onProgress(index + 1, protocols.size, entry)
+            }
+        } finally {
+            withContext(NonCancellable) {
+                if (session.isOpen) session.restore(original, selector)
+            }
+        }
+        check(session.isOpen) { "Adapter disconnected during self-test" }
+        val captures = captureStandardReads(original, selector)
+        SelfTestReport(
             adapter = session.capabilities.value?.adapterName,
             firmware = session.capabilities.value?.firmwareVersion,
-            batteryVoltage = session.capabilities.value?.batteryVoltage,
+            batteryVoltage = voltage,
             startedAtMs = started,
-            finishedAtMs = finished,
+            finishedAtMs = clock(),
             entries = entries,
-            rawLog = session.rawLog.snapshot(),
+            rawLog = session.rawLog.snapshot().filter { it.timestampMs >= started },
             captures = captures,
         )
     }
 
-    /** The ELM preset that selects [bus] again after the sweep. */
-    private fun busProtocol(bus: BusFamily): Protocol? =
-        Protocols.all.firstOrNull { it.source == ProtocolSource.ELM && it.bus == bus && bus != BusFamily.UNKNOWN }
-
-    /**
-     * Section 6: the adapter state plus the raw lines of each standard read, in
-     * the order [SelfTestReport.CAPTURE_REQUESTS] lists them. Read-only.
-     */
-    private suspend fun captureStandardReads(vehicleBus: BusFamily): List<CaptureEntry> {
-        // The sweep leaves the adapter on its last preset. Put it back on the
-        // vehicle's own bus before reading, or every capture would be NO DATA.
-        busProtocol(vehicleBus)?.let { session.selectProtocol(it) }
-        val state = SelfTestReport.CAPTURE_STATE_COMMANDS.associateWith { command ->
-            session.sendRaw(command).firstLine
+    private suspend fun captureStandardReads(original: Protocol, selector: String): List<CaptureEntry> =
+        SelfTestReport.CAPTURE_REQUESTS.map { request ->
+            // ATH1/ATCAF1 are settings acknowledged at restoration, not queries.
+            // Read the actual protocol again rather than stamping an old answer
+            // on every entry, and abort if it changed under us.
+            check(session.readSelector(original) == selector) { "Protocol changed during capture" }
+            val state = mapOf(
+                "ATDP" to session.exchange("ATDP").firstLine,
+                "ATDPN" to if (original.source == ProtocolSource.ELM) selector else session.exchange("ATDPN").firstLine,
+                "ATH1" to "OK (restore)",
+                "ATCAF1" to "OK (restore)",
+            )
+            CaptureEntry(request, state, session.exchange(request).lines)
         }
-        return SelfTestReport.CAPTURE_REQUESTS.map { request ->
-            CaptureEntry(request = request, state = state, lines = session.sendRaw(request).lines)
-        }
-    }
 
     private suspend fun testOne(protocol: Protocol): SelfTestEntry {
         val started = clock()
-        val select = session.sendRaw(Protocols.selectCommand(protocol))
-        val selected = select.acknowledged
-        if (!selected) {
-            return SelfTestEntry(
-                protocolId = protocol.id,
-                displayName = protocol.displayName,
-                preset = protocol.preset,
-                source = protocol.source.name,
-                selected = false,
-                stprs = null,
-                atdp = null,
-                atdpn = null,
-                probe = ProbeResult("none", "", emptyList(), answered = false, timedOut = select.timedOut, elapsedMs = 0),
-                elapsedMs = clock() - started,
-                note = "preset not supported by this adapter/firmware",
-            )
+        val selection = if (protocol.source != ProtocolSource.VT) session.selectPreset(protocol) else null
+        val selected = selection?.acknowledged == true
+        val stprs = if (selected && protocol.source == ProtocolSource.STN) session.exchange("STPRS").firstLine else null
+        val atdp = if (selected) session.exchange("ATDP").firstLine else null
+        val dpn = if (selected) session.exchange("ATDPN").firstLine else null
+        val note = when {
+            selection == null -> "Unverified vendor selector; not sent."
+            selection.unsupported -> "Selector not supported by this adapter."
+            !selected -> "Selector was not acknowledged."
+            !protocol.supportsObdReads -> "No verified request framing; vehicle probe skipped."
+            protocol.source == ProtocolSource.STN && stprs != protocol.preset -> "Preset could not be verified."
+            protocol.source == ProtocolSource.ELM && protocol.preset != "0" && dpn != protocol.preset -> "Preset could not be verified."
+            else -> null
         }
-
-        val stprs = if (protocol.source == ProtocolSource.STN) session.sendRaw("STPRS").firstLine else null
-        val atdp = session.sendRaw("ATDP").firstLine
-        val atdpn = session.sendRaw("ATDPN").firstLine
-        val probe = runProbe(protocol)
+        val probe = if (note == null) runProbe(protocol) else ProbeResult("none", "", emptyList(), false, false, 0)
         return SelfTestEntry(
             protocolId = protocol.id,
             displayName = protocol.displayName,
             preset = protocol.preset,
             source = protocol.source.name,
-            selected = true,
+            selected = selected,
             stprs = stprs,
             atdp = atdp,
-            atdpn = atdpn,
+            atdpn = dpn,
             probe = probe,
             elapsedMs = clock() - started,
+            note = note,
         )
     }
 
     private suspend fun runProbe(protocol: Protocol): ProbeResult {
         val started = clock()
-        val (kind, request) = when (protocol.bus) {
-            // Raw CAN presets have no ISO-TP layer, so the probe is a single
-            // read-only UDS request sent as a raw frame. We never start a
-            // monitor: ATMA/STM are blocked in the app (section 3).
-            BusFamily.CAN_11BIT,
-            BusFamily.CAN_29BIT,
-            BusFamily.MS_CAN,
-            BusFamily.SW_CAN,
-            BusFamily.USER_CAN,
-            -> "uds-read" to "22F190"
-            BusFamily.J1939 -> "j1939-pgn" to "00FECA"
-            BusFamily.ISO_9141_2,
-            BusFamily.KWP2000,
-            -> "kwp-read" to "3E00"
-            BusFamily.J1850_PWM,
-            BusFamily.J1850_VPW,
-            -> "obd-mode01" to "0100"
-            BusFamily.UNKNOWN -> "obd-mode01" to "0100"
+        val reply = session.exchange("0100", AdapterCommand.LONG_TIMEOUT_MS)
+        val response = ResponseAssembler.assemble(reply.reply, protocol.bus)
+        val positive = response.answers.any { answer ->
+            val payload = answer.payload
+            payload.size == 6 && payload[0].toInt() == 0x41 && payload[1].toInt() == 0
         }
-        val r = session.sendRaw(request)
-        return ProbeResult(
-            kind = kind,
-            request = request,
-            response = r.lines,
-            answered = r.hasResponse,
-            timedOut = r.timedOut,
-            elapsedMs = clock() - started,
-        )
+        return ProbeResult("obd-mode01", "0100", reply.lines, positive, reply.timedOut, clock() - started)
     }
 }

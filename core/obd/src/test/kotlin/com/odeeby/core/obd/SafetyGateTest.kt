@@ -179,8 +179,8 @@ class SafetyGateTest {
     @Test
     fun `terminal blocklist allows reads and diagnostic payloads`() {
         listOf(
-            "ATRV", "ATDP", "ATDPN", "ATSH7E0", "ATSP6", "STP51", "VTVERS", "STPRS",
-            "0100", "010C", "0902", "22F190", "3E00", "1902FF", "1003",
+            "ATRV", "ATDP", "ATDPN", "VTVERS", "STPRS",
+            "0100", "010C", "0902", "22F190", "1902FF",
         ).forEach { assertFalse("$it should be allowed", CommandBlocklist.isBlocked(it)) }
     }
 
@@ -199,17 +199,15 @@ class SafetyGateTest {
     fun `terminal refuses receive filters and automatic flow-control toggles`() {
         // ATCF specifies raw filter bytes; ATCFC0/1 toggle automatic flow
         // control. Neither is a read, so neither belongs in a read-only tool.
-        // The session sends ATCFC1 itself when restoring a neutral bus state.
         listOf("ATCF7E8", "ATCFC0", "ATCFC1", "ATFCR7E8").forEach {
             assertTrue("$it should be blocked", CommandBlocklist.isBlocked(it))
         }
     }
 
     @Test
-    fun `terminal still allows the read-only addressing it needs`() {
-        // Dropping ATFCS* must not cost a mechanic the routing commands.
-        listOf("ATSH7E0", "ATCRA7E8", "ATSP6", "ATAL", "ATST64", "ATRV").forEach {
-            assertFalse("$it should be allowed", CommandBlocklist.isBlocked(it))
+    fun `terminal cannot reconfigure the shared diagnostic session`() {
+        listOf("ATSH7E0", "ATCRA7E8", "ATSP6", "STP51", "ATAL", "ATST64", "1003", "3E00").forEach {
+            assertTrue("$it should be blocked", CommandBlocklist.isBlocked(it))
         }
     }
 

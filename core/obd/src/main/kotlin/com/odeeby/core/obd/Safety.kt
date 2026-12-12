@@ -6,7 +6,7 @@ import java.time.Instant
 
 /** The kind of operation a caller wants to perform on the vehicle. */
 enum class AccessMode {
-    /** Reads: mode 01-09, UDS 22/19/3E, etc. Always allowed. */
+    /** Passive diagnostic reads only. */
     READ,
 
     /** Clearing DTCs or resetting readiness. Destructive but well understood. */
@@ -31,148 +31,37 @@ enum class AccessMode {
  */
 object CommandBlocklist {
 
-    private val exact = setOf(
-        // Adapter reset / defaults / bootloader-adjacent commands.
-        "ATZ", "ATD", "ATD0", "ATD1", "ATWS", "ATFE", "ATSP00",
-        "ATBR0", "ATBR1", "ATBR2", "ATBR3", "ATBR4", "ATBR5",
-        "AT@2", "AT@3", "AT1", "AT2", "ATSR", "ATTA",
-        "ATCS", "ATPC", "ATV",
-        // STN link- or adapter-altering commands.
-        "STBR", "STBRT", "STPO", "STPC", "STSL", "STSLEEP", "STWBR",
-        "STPR", "STPR0", "STPR1", "STPR2",
-        // Vgate vendor commands that alter the adapter.
-        "VTFACT", "VTBOOT", "VTBR", "VTISO",
-        // Programmable parameters.
-        "ATPP", "ATPP2E", "ATPP2F", "ATPPFF", "ATPPFFON", "ATPPFFOFF",
-        // CAN formatting that can make the bus unreadable.
-        "ATCAF0", "ATCFC0", "ATCFC1",
-        // Adapter buffer-dump / wake-up and baud probing. ATBD dumps the UART
-        // buffer and can stall the adapter; the STN baud-rate probes are
-        // covered by the ATBR/STBR fragments below.
-        "ATBD", "ATBD96", "ATBD38", "ATBD19",
-    )
+    // Full-line, bounded grammars. A prefix is not an authorization: e.g. an
+    // extra byte could be another parameter, or could turn a query into a setter.
+    private val queries = setOf("ATRV", "ATDP", "ATDPN", "ATI", "AT@1", "STI", "STVR", "STDI", "STIX", "STSN", "STBC", "STPRS", "VTVERS")
+    private val obd = Regex("(?:(?:01|06|09)[0-9A-F]{2}|02[0-9A-F]{4}|03|07|0A)")
+    private val extended = Regex("(?:22[0-9A-F]{4}|19(?:01|02)[0-9A-F]{2}|(?:1A|21)[0-9A-F]{2})")
+    private val services = setOf("01", "02", "03", "06", "07", "09", "0A", "19", "22", "1A", "21")
 
-    /**
-     * Substrings that are never allowed through the terminal, whatever prefix
-     * allowance would otherwise match them. These are the entries that a
-     * broad "STP" or "ATB" allowance would let through by accident.
-     */
-    private val fragments = listOf(
-        "ATPP", "ATBR", "STSL", "STWBR", "VTFACT", "VTBOOT",
-        // STN baud-rate / baud-probe commands: STPBR sets the UART speed,
-        // STPBRR only reports it, but the pair is safer to block together.
-        "STPBR", "STBR", "ATBD", "ATIB", "ATWM", "ATKW", "ATSW",
-        // Flow-control frames the user dictates: ATFCSD sets the DATA bytes the
-        // adapter puts on the bus and ATFCSM2/3 make it transmit frames
-        // unprompted. The app configures flow control itself for multi-frame
-        // reads (AdapterSession.setFlowControl) from known-good constants, and
-        // never routes it through the terminal; a user typing arbitrary bytes
-        // into the terminal is a different thing and is refused.
-        "ATFCS",
-        // VT vendor macros that change the adapter's serial or init timing.
-        "VTIMSP", "VTIIAP", "VTISOSI", "VTP291", "VTISO", "VTBR",
-    )
+    internal fun isAdapterQuery(command: String): Boolean = command in queries
 
-    /**
-     * Read-only command prefixes that are always allowed through the
-     * terminal, even when an argument makes the full line differ from the
-     * exact token (for example ATSH7E0 or ATCRA7E8).
-     */
-    private val allowedReadPrefixes = listOf(
-        // Show the adapter's own state.
-        "ATRV", "ATDP", "ATI", "AT@1", "AT@2",
-        // CAN addressing: changing these changes routing, not the vehicle, and
-        // a mechanic needs them to talk to one module. What is deliberately not
-        // here: ATFCS* (frame authoring, blocked above), and the ATCF family -
-        // ATCFhhh/ATCFC hhh take arbitrary filter bytes and ATCFC0/1 toggle
-        // automatic flow control, none of which is a read. The session sends
-        // ATCFC1 itself in restoreNeutralState(); the terminal does not need it.
-        "ATSH", "ATCP", "ATCRA", "ATCM", "ATCEA", "ATAR",
-        // Timing and formatting that only affects how answers are printed.
-        "ATST", "ATAT", "ATAL", "ATCAF",
-        // ELM protocol selection (ATSP0..C); the reset forms are blocked above.
-        "ATSP",
-        // STN read-only queries.
-        "STVR", "STDI", "STI", "STIX", "STSN", "STBC", "STCAF",
-        "STCFCPA", "STCFCP", "STCSEGR", "STCSEGT", "STCSWM", "STCTR",
-        "STFA", "STPX", "STPTO", "STPTRQ", "STPRS",
-        // Explicit STN protocol preset selection: "STP" followed by digits.
-        "STP3", "STP4", "STP5", "STP6", "STP7", "STP8",
-        // Vgate read-only version and test-state queries.
-        "VTVERS", "VTTOST", "VTVLCW",
-    )
+    internal fun isObdRead(command: String): Boolean = obd.matches(command)
 
-    /**
-     * True when a raw command line must not be sent from the terminal.
-     *
-     * Read-only diagnostic requests (a bare hex payload such as "0100" or
-     * "22F190") are always allowed — they are the whole point of the tool.
-     */
     fun isBlocked(rawCommand: String): Boolean {
-        val cmd = rawCommand.trim().uppercase().replace(" ", "")
-        if (cmd.isEmpty()) return false
-        // Explicit block wins over any read-prefix allowance.
-        if (cmd in exact) return true
-        if (fragments.any { cmd.contains(it.replace(" ", "")) }) return true
-        // Unknown AT/ST/VT commands are refused: the terminal is a diagnostic
-        // tool, not a general adapter console. Bare read-only payloads pass.
-        if (cmd.startsWith("AT") || cmd.startsWith("ST") || cmd.startsWith("VT")) {
-            return allowedReadPrefixes.none { cmd == it || cmd.startsWith(it) }
-        }
-        return !isDiagnosticPayload(cmd)
+        if (rawCommand.length > 32 || !Hex.isPrintableAscii(rawCommand)) return true
+        val compact = rawCommand.uppercase().replace(" ", "")
+        return !isAdapterQuery(compact) && !isAllowedServicePayload(compact)
     }
 
-    /**
-     * True when the payload's OBD/UDS/KWP service is one the terminal may send
-     * without a grant. Unknown services are not read-only.
-     */
-    fun isReadOnlyService(service: String): Boolean =
-        service.trim().uppercase() in READ_ONLY_SERVICES
+    fun isReadOnlyService(service: String): Boolean = service.trim().uppercase() in services
 
-    /** Bare hex diagnostic payloads: read-only services only. */
-    private fun isDiagnosticPayload(cmd: String): Boolean {
-        if (cmd.isEmpty() || !cmd.all { it in '0'..'9' || it in 'A'..'F' }) return false
-        val service = cmd.take(2)
-        return service in READ_ONLY_SERVICES && isAllowedServicePayload(cmd)
-    }
-
-    /**
-     * Services the raw terminal may send without a grant. Everything that can
-     * change state is excluded: OBD 04/08, UDS 11/14/27/28/2E/2F/31/34-37/
-     * 3D/85 and KWP 3B. A mechanic who needs those uses a named, gated feature.
-     */
-    private val READ_ONLY_SERVICES = setOf(
-        // OBD-II read modes.
-        "01", "02", "03", "05", "06", "07", "09", "0A",
-        // UDS reads, session control and keep-alive. Session control is
-        // further restricted by [isAllowedServicePayload] to 1001/1003.
-        "10", "19", "22", "23", "24", "3E",
-        // KWP2000 reads. 0x32 (StopRoutineByLocalIdentifier) is a write and
-        // is deliberately absent; 0x31 routine control is a write too.
-        "1A", "21",
-    )
-
-    /**
-     * Sub-function guard for services that are read-only only in part.
-     *
-     * UDS 0x10 is a session switch: default (1001) and extended (1003) are
-     * read-context sessions a mechanic may need, while programming (1002) lets
-     * an ECU accept new software and is always refused. Every other
-     * sub-function is refused rather than guessed at.
-     */
     fun isAllowedServicePayload(cmd: String): Boolean {
-        val compact = cmd.trim().uppercase().replace(" ", "")
-        if (!compact.startsWith("10")) return true
-        return compact == "10" || compact == "1001" || compact == "1003"
+        val compact = cmd.uppercase().replace(" ", "")
+        return isObdRead(compact) || extended.matches(compact)
     }
 
     /** Human-readable explanation for the terminal when a command is refused. */
     fun reasonFor(rawCommand: String): String {
         val cmd = rawCommand.trim().uppercase().replace(" ", "")
         return when {
-            cmd.startsWith("10") ->
-                "Only session 1001 (default) or 1003 (extended) may be typed; " +
-                    "a programming session (1002) lets an ECU accept new software."
+            cmd.startsWith("10") || cmd.startsWith("3E") -> "Changing or extending a diagnostic session is not a passive read."
+            cmd.startsWith("ATSP") || cmd.startsWith("ATSH") || cmd.startsWith("STP") && !cmd.startsWith("STPBR") ->
+                "Protocol and routing changes are not allowed from the terminal."
             cmd.startsWith("32") -> "0x32 stops a running routine and changes the vehicle state."
             cmd.contains("ATBD") -> "ATBD dumps the adapter's buffer and can stall the link."
             cmd.contains("ATFCS") ->
@@ -187,7 +76,7 @@ object CommandBlocklist {
                 "Baud-rate changes can make the adapter unreachable until a power cycle."
             cmd.contains("ATZ") || cmd.contains("ATD") || cmd.contains("ATWS") ->
                 "Adapter reset/defaults can clear the active protocol. Use the connection controls."
-            else -> "This command is blocked because it can alter the adapter or the vehicle."
+            else -> "Only supported adapter queries and complete, read-only diagnostic requests are allowed."
         }
     }
 }

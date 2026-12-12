@@ -67,6 +67,8 @@ fun SelfTestScreen(
     running: Boolean,
     progress: Pair<Int, Int>,
     onRun: () -> Unit,
+    connected: Boolean,
+    problem: String?,
     modifier: Modifier = Modifier,
 ) {
     val clipboard = LocalClipboardManager.current
@@ -86,6 +88,7 @@ fun SelfTestScreen(
             } else {
                 SummaryCard(
                     report = report,
+                    connected = connected,
                     onRun = onRun,
                     onCopyText = { report?.let { clipboard.setText(AnnotatedString(it.toText())) } },
                     onCopyJson = { report?.let { clipboard.setText(AnnotatedString(it.toJson())) } },
@@ -93,6 +96,9 @@ fun SelfTestScreen(
             }
         }
 
+        if (!running && problem != null) {
+            item { Text(problem, style = OdeebyType.caption, color = toneColors(Tone.Danger).content) }
+        }
         if (!running && report == null) {
             item { ExplainerCard() }
         }
@@ -103,14 +109,14 @@ fun SelfTestScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         SectionLabel("Protocol results", modifier = Modifier.weight(1f))
                         Text(
-                            "${report.entries.size} presets · read-only",
+                            "${report.entries.size} entries · read-only",
                             style = OdeebyType.micro,
                             color = Odeeby.colors.faint,
                         )
                     }
                 }
             }
-            items(report.entries, key = { "${it.source}:${it.preset}" }) { entry ->
+            items(report.entries, key = { it.protocolId }) { entry ->
                 EntryCard(entry)
             }
         }
@@ -121,6 +127,7 @@ fun SelfTestScreen(
 @Composable
 private fun SummaryCard(
     report: SelfTestReport?,
+    connected: Boolean,
     onRun: () -> Unit,
     onCopyText: () -> Unit,
     onCopyJson: () -> Unit,
@@ -156,6 +163,7 @@ private fun SummaryCard(
         PrimaryButton(
             label = if (report == null) "Start self-test" else "Run again",
             onClick = onRun,
+            enabled = connected,
             icon = OdeebyIcon.Checklist,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -207,20 +215,20 @@ private data class SelfTestVerdict(
     val headline: String
         get() = when {
             total == 0 -> "No self-test yet"
-            answered == 0 -> "No protocol answered"
-            else -> "$answered of $total protocols answered"
+            answered == 0 -> "No verified ECU replies"
+            else -> "$answered of $total selectors answered"
         }
 
     val detail: String
         get() = when {
-            total == 0 -> "A read-only sweep of every protocol this adapter knows."
-            answered == 0 -> "The adapter took the presets but the car never answered."
-            else -> "$accepted of $total presets were accepted."
+            total == 0 -> "Connect an adapter to check its supported protocols."
+            accepted == 0 -> "No preset was confirmed by the adapter."
+            else -> "$accepted of $total unique selectors were accepted. Alternate labels share a test."
         }
 
     companion object {
         fun of(report: SelfTestReport?): SelfTestVerdict {
-            val entries = report?.entries.orEmpty()
+            val entries = report?.entries.orEmpty().distinctBy { it.source to it.preset }
             val total = entries.size
             val answered = entries.count { it.probe.answered && it.probe.response.isNotEmpty() }
             val accepted = entries.count { it.selected }
@@ -291,7 +299,7 @@ private fun ExplainerCard() {
         HairLine()
         Spacer(Modifier.height(Space.card))
         Text(
-            "Every protocol is asked one read-only question. The app never sends a write.",
+            "Only verified request formats are used. Alternative bus labels share a single test.",
             style = OdeebyType.micro,
             color = Odeeby.colors.faint,
         )
@@ -367,9 +375,9 @@ private fun EntryCard(entry: SelfTestEntry) {
                     )
                     StatusChip(
                         label = when {
+                            entry.probe.request.isBlank() -> "not probed"
                             answered -> "answered"
-                            entry.probe.timedOut -> "no answer"
-                            else -> "silent"
+                            else -> "not verified"
                         },
                         tone = tone,
                         icon = if (answered) OdeebyIcon.Check else OdeebyIcon.Cross,
@@ -378,9 +386,7 @@ private fun EntryCard(entry: SelfTestEntry) {
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = buildString {
-                        append(if (entry.selected) "preset accepted" else "preset refused")
-                        append(" · ")
-                        append(if (answered) "answered" else if (entry.probe.timedOut) "no answer" else "silent")
+                        append(if (entry.selected) "preset accepted" else "preset not confirmed")
                         append(" · ${entry.elapsedMs} ms")
                     },
                     style = OdeebyType.caption,

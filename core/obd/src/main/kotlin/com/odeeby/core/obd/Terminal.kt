@@ -6,7 +6,7 @@ package com.odeeby.core.obd
  * This class never sends anything. It decides what *may* be sent, and the
  * caller (the session layer) is what actually talks to the adapter. The rules:
  *
- * - Adapter setup and read-only routing commands are allowed (AT/ST/VT).
+ * - Only exact informational adapter queries are allowed (AT/ST/VT).
  * - A bare hex payload is allowed only when its service is read-only.
  * - The blocklist always wins, even over an allowed-looking prefix.
  * - The terminal can never obtain a [WriteGrant]; [SafetyGate] is not reachable
@@ -31,14 +31,8 @@ class Terminal {
         val command = input.trim().uppercase()
         if (command.isEmpty()) return Submission(command, "Type a command first.")
         val refusal = when {
-            // The blocklist decides almost everything: it knows the adapter
-            // commands, the state-changing services and the protected DIDs.
-            isHexPayload(command) -> {
-                if (CommandBlocklist.isBlocked(command)) CommandBlocklist.reasonFor(command) else null
-            }
-            isAdapterCommand(command) -> {
-                if (CommandBlocklist.isBlocked(command)) CommandBlocklist.reasonFor(command) else null
-            }
+            CommandBlocklist.isBlocked(input) -> CommandBlocklist.reasonFor(command)
+            isHexPayload(command) || isAdapterCommand(command) -> null
             else -> "Only adapter commands (AT/ST/VT) or a read-only hex message may be typed here."
         }
         if (refusal == null) {
@@ -50,8 +44,7 @@ class Terminal {
 
     /** True when the text is a bare hex diagnostic message such as 0100 or 22F190. */
     fun isHexPayload(text: String): Boolean {
-        // The service is always two hex digits, so a bare "10" or "03" is a
-        // complete request for a service without sub-functions.
+        // This only recognizes the syntax. The policy also checks length and fields.
         val compact = text.replace(" ", "")
         if (compact.length < 2 || compact.length % 2 != 0) return false
         return compact.all { it in '0'..'9' || it in 'A'..'F' }

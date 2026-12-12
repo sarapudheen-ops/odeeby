@@ -326,7 +326,8 @@ class FakeAdapter(
             upper.startsWith("STP") -> {
                 val preset = upper.removePrefix("STP")
                 if (preset.toIntOrNull() != null) {
-                    state = state.copy(stPreset = preset)
+                    // An STN selector supersedes the previous ELM selection.
+                    state = state.copy(atSp = "0", stPreset = preset)
                     protocolAuto = false
                     detectedProtocol = null
                     ecus.clear()

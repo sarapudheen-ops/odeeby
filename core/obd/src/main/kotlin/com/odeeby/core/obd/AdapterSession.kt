@@ -1,9 +1,14 @@
 package com.odeeby.core.obd
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 
 /** Result of the init sequence and capability probing. */
 data class CapabilityReport(
@@ -39,304 +44,220 @@ data class CapabilityReport(
         appendLine("Long requests: $longText")
         appendLine("ST commands supported: ${supportedStCommands.joinToString(", ").ifEmpty { "none" }}")
         appendLine("VT commands supported: ${supportedVtCommands.joinToString(", ").ifEmpty { "none" }}")
-        appendLine("VT commands unsupported: ${unsupportedVtCommands.joinToString(", ").ifEmpty { "none" }}")
+        appendLine("VT commands unavailable or skipped: ${unsupportedVtCommands.joinToString(", ").ifEmpty { "none" }}")
         for (n in notes) appendLine("note: $n")
     }
 }
 
 /**
- * Owns the adapter: init, capability probing, routing, protocol selection and
- * the read-only diagnostic session.
- *
- * Init is deliberately tolerant. ATH1 and ATSP0 are required; every other
- * command may answer "?" on some firmware and that is recorded, not fatal.
+ * One physical connection. Operations which temporarily change configuration
+ * keep the lock until restoration, not just until the next adapter prompt.
+ * The terminal never receives the queue or an unguarded configuration API.
  */
 class AdapterSession(
-    val link: AdapterLink,
-    private val scope: CoroutineScope,
+    link: AdapterLink,
+    scope: CoroutineScope,
     val rawLog: RawLog = RawLog(),
 ) {
-
+    val id = nextId.incrementAndGet()
     private val queue = CommandQueue(link, scope, rawLog)
+    private val operation = Mutex()
     private val _capabilities = MutableStateFlow<CapabilityReport?>(null)
     val capabilities: StateFlow<CapabilityReport?> = _capabilities.asStateFlow()
-
     private val _protocol = MutableStateFlow<Protocol?>(null)
     val protocol: StateFlow<Protocol?> = _protocol.asStateFlow()
-
     private var header: String? = null
     private var receiveFilter: String? = null
-    private var flowControl: FlowControl? = null
 
-    /**
-     * The bus the adapter is actually talking on, established once per
-     * connection by [detectBus] and read by every diagnostic request.
-     *
-     * Header policy: ATH1 stays on for the whole session. ECU ids are needed
-     * to merge multi-ECU answers, and ISO-TP reassembly needs the frames
-     * grouped per ECU, so turning headers off for reads would cost more than
-     * it saves. The assembler handles every shape either way.
-     */
-    private val _activeBus = MutableStateFlow(BusFamily.UNKNOWN)
-    val activeBus: BusFamily get() = _activeBus.value
+    @Volatile
+    var activeBus: BusFamily = BusFamily.UNKNOWN
+        private set
 
-    /** How the bus was established, for the self-test report. */
     @Volatile
     var busDetectionSource: String? = null
         private set
 
-    data class FlowControl(val header: String, val data: String, val mode: String?)
+    val isOpen: Boolean get() = queue.isOpen
 
     fun start() = queue.start()
 
     fun close() = queue.close()
 
-    suspend fun sendRaw(text: String, timeoutMs: Long = AdapterCommand.DEFAULT_TIMEOUT_MS): CommandResult =
-        queue.send(text, timeoutMs)
+    internal suspend fun awaitClosed() = queue.awaitClosed()
 
-    /** Full init sequence from section 3. Returns false only if ATH1/ATSP0 fail. */
-    suspend fun initialize(): Boolean {
-        queue.start()
-        val notes = mutableListOf<String>()
-        var ok = true
+    internal suspend fun <T> exclusive(block: suspend () -> T): T = operation.withLock { block() }
 
-        val atz = queue.sendTolerant("ATZ", AdapterCommand.LONG_TIMEOUT_MS)
-        if (atz.timedOut) {
-            notes.add("ATZ timed out; continuing with the current adapter state")
+    /** Final check for all public raw calls, including calls outside the terminal UI. */
+    suspend fun sendRaw(text: String, timeoutMs: Long = AdapterCommand.DEFAULT_TIMEOUT_MS): CommandResult = exclusive {
+        val command = text.trim().uppercase().replace(" ", "")
+        when {
+            CommandBlocklist.isBlocked(text) -> refused(text, CommandBlocklist.reasonFor(text))
+            CommandBlocklist.isAdapterQuery(command) -> queue.send(command, timeoutMs)
+            !canRead(command) -> refused(text, "Read not available on the current protocol.")
+            else -> queue.send(command, timeoutMs)
         }
-        queue.sendTolerant("ATE0")
-        queue.sendTolerant("ATL0")
-        queue.sendTolerant("ATS0")
-        val ath1 = queue.sendTolerant("ATH1")
-        if (!ath1.acknowledged) {
-            notes.add("ATH1 was not acknowledged; header display may be wrong")
-            ok = false
+    }
+
+    private fun canRead(command: String): Boolean {
+        val selected = _protocol.value
+        if (selected != null && !selected.supportsObdReads) return false
+        if (activeBus == BusFamily.J1939 || activeBus == BusFamily.USER_CAN) return false
+        return when (command.take(2)) {
+            "19", "22" -> activeBus.framing == BusFraming.CAN
+            "1A", "21" -> activeBus == BusFamily.KWP2000
+            else -> true
         }
-        val atsp0 = queue.sendTolerant("ATSP0")
-        if (!atsp0.acknowledged) {
-            notes.add("ATSP0 was not acknowledged; protocol auto-search unavailable")
-            ok = false
+    }
+
+    private fun refused(text: String, reason: String) =
+        CommandResult(text, emptyList(), 0, timedOut = false, cancelled = true, error = reason)
+
+    /** One diagnostic request, including both sides of any temporary timeout change. */
+    internal suspend fun readObd(text: String, timeoutMs: Long): CommandResult = exclusive {
+        if (!CommandBlocklist.isObdRead(text) || !canRead(text)) {
+            return@exclusive refused(text, "Invalid read for the current protocol")
         }
+        if (timeoutMs <= AdapterCommand.DEFAULT_TIMEOUT_MS) return@exclusive queue.send(text, timeoutMs)
+        try {
+            if (!queue.send("ATST64").acknowledged) return@exclusive refused(text, "Could not set legacy timeout")
+            queue.send(text, timeoutMs)
+        } finally {
+            // Cancellation may land after the adapter applied the setting but
+            // before the caller received OK. Restore even in that case.
+            withContext(NonCancellable) {
+                if (isOpen && !queue.send("ATST32").acknowledged) close()
+            }
+        }
+    }
 
-        val ati = queue.sendTolerant("ATI")
-        val at1 = queue.sendTolerant("AT@1")
-        val vtvers = queue.sendTolerant("VTVERS")
-        val sti = queue.sendTolerant("STI")
-        val stdi = queue.sendTolerant("STDI")
-        val stvr = queue.sendTolerant("STVR")
-        val atrv = queue.sendTolerant("ATRV")
-        val dP = queue.sendTolerant("ATDP")
-        val dpn = queue.sendTolerant("ATDPN")
+    /** Stop before any vehicle traffic if the required setup was refused. */
+    suspend fun initialize(): Boolean = exclusive {
+        start()
+        _capabilities.value = null
+        exchange("ATZ", AdapterCommand.LONG_TIMEOUT_MS)
+        exchange("ATE0")
+        exchange("ATL0")
+        exchange("ATS0")
+        if (!exchange("ATH1").acknowledged) return@exclusive false
+        if (!select(Protocols.elmPresets.first()).acknowledged) return@exclusive false
 
-        val detected = detectBus()
-        notes.addAll(detected)
-        val (supportedSt, _) = probeStCommands()
-        val (supportedVt, unsupportedVt) = probeVtCommands()
-        val longProbe = probeLongRequests()
-
+        val ati = query("ATI")
+        val deviceId = query("AT@1")
+        val firmware = query("VTVERS")
+        val st = listOf("STI", "STDI", "STVR", "STIX", "STSN", "STBC").associateWith { query(it) }
+        val volts = query("ATRV")?.takeIf { AdapterManager.parseVoltage(it) != null }
+        // Auto search only negotiates a protocol AFTER the first request.
+        exchange("0100", AdapterCommand.LONG_TIMEOUT_MS)
+        val dpn = query("ATDPN")
+        recordDetection(dpn)
+        val description = query("ATDP")
+        val longRead = exchange("ATAL")
+        val notes = buildList {
+            if (activeBus == BusFamily.UNKNOWN) add("Bus detection: no verified protocol number")
+        }
         _capabilities.value = CapabilityReport(
-            adapterName = ati.lines.firstOrNull { it.contains("vLinker", true) || it.contains("ELM", true) }
-                ?: ati.firstLine.ifBlank { null },
-            deviceId = at1.firstLine.ifBlank { null },
-            firmwareVersion = vtvers.firstLine.ifBlank { sti.firstLine.ifBlank { null } },
-            stnFirmware = stvr.firstLine.ifBlank { null },
-            stnDevice = stdi.firstLine.ifBlank { null },
-            batteryVoltage = atrv.firstLine.ifBlank { null },
-            protocolDescription = dP.firstLine.ifBlank { null },
-            protocolNumber = dpn.firstLine.ifBlank { null },
-            supportedStCommands = supportedSt,
-            supportedVtCommands = supportedVt,
-            unsupportedVtCommands = unsupportedVt,
-            longRequestSupported = longProbe.first,
-            maxLongRequestBytes = longProbe.second,
+            adapterName = ati,
+            deviceId = deviceId,
+            firmwareVersion = firmware ?: st["STI"],
+            stnFirmware = st["STVR"],
+            stnDevice = st["STDI"],
+            batteryVoltage = volts,
+            protocolDescription = description,
+            protocolNumber = dpn,
+            supportedStCommands = st.filterValues { it != null }.keys.toList(),
+            supportedVtCommands = if (firmware != null) listOf("VTVERS") else emptyList(),
+            unsupportedVtCommands = buildList {
+                if (firmware == null) add("VTVERS")
+                // Some of these names are selectors or timing changes, not queries.
+                for (name in SKIPPED_MACROS) add("$name (not probed)")
+            },
+            longRequestSupported = when {
+                longRead.acknowledged -> true
+                longRead.unsupported -> false
+                else -> null
+            },
+            maxLongRequestBytes = null,
             notes = notes,
         )
-        return ok
+        isOpen
     }
 
-    private suspend fun probeStCommands(): Pair<List<String>, List<String>> {
-        // STPO and STPC are deliberately not probed: they can close the
-        // protocol / drop the link. STPBR (baud) and STPTO (timeout) writes
-        // are also skipped; only read-only queries are used here.
-        //
-        // STPBRR is the one probe the terminal would refuse. It is a read-only
-        // report of the current OBD protocol baud rate, so init may send it;
-        // CommandBlocklist bans the "STPBR" substring to catch the *setting*
-        // form, and STPBRR matches as a side effect. The over-match is
-        // deliberate on that side - a terminal does not need a baud report -
-        // so the asymmetry is left in place rather than widening the allowlist.
-        val probes = listOf(
-            "STPBRR", "STPTRQ", "STCAF", "STCSEGR", "STCSWM", "STCTR", "STFA",
-            "STVR", "STDI", "STI", "STIX", "STSN", "STBC",
-        )
-        val supported = mutableListOf<String>()
-        val unsupported = mutableListOf<String>()
-        for (p in probes) {
-            val r = queue.sendTolerant(p)
-            if (r.unsupported || r.timedOut) unsupported.add(p) else supported.add(p)
-        }
-        return supported to unsupported
+    private fun recordDetection(dpn: String?) {
+        activeBus = busFamilyOfDpn(dpn.orEmpty())
+        busDetectionSource = if (isNoProtocol(dpn.orEmpty())) "no protocol reported" else "ATDPN=$dpn"
     }
 
-    private suspend fun probeVtCommands(): Pair<List<String>, List<String>> {
-        // Vendor macros whose names Vgate does not publish. Only the known
-        // names are probed; a "?" is recorded and never treated as fatal.
-        //
-        // These are Vgate-specific and appear in neither the ELM327 datasheet
-        // nor the STN1100 FRPM, so "blocklisted" cannot be taken as proof that
-        // one of them reconfigures the adapter. The two that provably do
-        // (factory reset, bootloader) are listed only to be reported as not
-        // sent. The rest are read-only query names; if a probe ever turns out
-        // to change adapter state, remove it here and from the blocklist
-        // together rather than letting init and the terminal disagree.
-        val probes = listOf("VTVERS", "VTTOST", "VTVLCW", "VTIMSP", "VTIIAP", "VTISOSI", "VTP291", "VTISO", "VTBR", "VTFACT", "VTBOOT")
-        // Listed so the report can say they were deliberately not sent.
-        val neverProbed = setOf("VTFACT", "VTBOOT", "VTBR")
-        val supported = mutableListOf<String>()
-        val unsupported = mutableListOf<String>()
-        for (p in probes) {
-            // Never probe commands that alter the adapter or enter bootloader.
-            // (VTBR was skipped by the original code and still is.)
-            if (p in neverProbed) {
-                unsupported.add("$p (not probed: blocked for safety)")
-                continue
-            }
-            val r = queue.sendTolerant(p)
-            if (r.unsupported || r.timedOut) unsupported.add(p) else supported.add(p)
-        }
-        return supported to unsupported
+    private suspend fun query(command: String): String? {
+        val result = exchange(command)
+        return result.reply.singleOrNull()?.takeIf { result.hasResponse }
     }
 
-    /**
-     * Asks the adapter, not the car, whether it accepts long messages.
-     *
-     * The previous version sent 48- and 1023-byte UDS ReadDataByIdentifier
-     * requests to the vehicle. That is a diagnostic request the car has to
-     * process, and a padded request can be rejected or answered noisily by a
-     * real ECU. ATAL is an adapter setting, so it puts nothing on the bus.
-     * Anything left unproven is "unknown".
-     *
-     * The buffer size is deliberately not probed. A bare STBRR is not an STN
-     * command: the read-only report is STPBRR, and STBRR matches the
-     * blocklisted STBR (baud) fragment. The size is only used for the
-     * "supported (~N bytes)" label, so it stays unknown rather than sending a
-     * command the app would refuse from its own terminal.
-     */
-    private suspend fun probeLongRequests(): Pair<Boolean?, Int?> {
-        val atal = queue.sendTolerant("ATAL")
-        if (atal.unsupported) return false to null
-        if (atal.timedOut) return null to null
-        return true to null
+    /** Configuration and sweep operations only. The caller must own [exclusive]. */
+    internal suspend fun exchange(text: String, timeoutMs: Long = AdapterCommand.DEFAULT_TIMEOUT_MS): CommandResult {
+        check(isOpen) { "Adapter disconnected" }
+        val result = queue.send(text, timeoutMs)
+        check(result.completed && isOpen) { result.error ?: "Adapter disconnected" }
+        return result
     }
 
-    /**
-     * Establishes which bus the adapter is on.
-     *
-     * When a protocol was selected explicitly its [Protocol.bus] is the answer.
-     * Under automatic search the adapter only knows after a successful
-     * request, so one short read of the supported-PID bitmap is sent and the
-     * reported protocol number (ATDPN, e.g. "A6") is mapped. If nothing
-     * answers, the bus stays UNKNOWN and the assembler decides per line.
-     */
-    suspend fun detectBus(): List<String> {
-        val notes = mutableListOf<String>()
-        val selected = _protocol.value
-        if (selected != null && selected.bus != BusFamily.UNKNOWN) {
-            _activeBus.value = selected.bus
-            busDetectionSource = "selected protocol ${selected.id}"
-            return notes
-        }
-        val probe = queue.sendTolerant("0100", AdapterCommand.LONG_TIMEOUT_MS)
-        if (probe.timedOut) {
-            notes.add("Bus detection: no answer to 0100; treating the bus as unknown")
-            busDetectionSource = "unanswered"
-            return notes
-        }
-        val dpn = queue.sendTolerant("ATDPN")
-        val answer = dpn.firstLine.trim()
-        val family = busFamilyOfDpn(answer)
-        _activeBus.value = family
-        busDetectionSource = if (isNoProtocol(answer)) "no protocol reported" else "ATDPN=$answer"
-        if (family == BusFamily.UNKNOWN) {
-            notes.add("Bus detection: adapter reported '$answer'; treating the bus as unknown")
-        }
-        return notes
-    }
+    suspend fun selectProtocol(protocol: Protocol): CommandResult = exclusive { select(protocol) }
 
-    /** Re-reads ATDPN, for callers that changed the protocol outside [detectBus]. */
-    suspend fun refreshBus(): BusFamily {
-        val answer = queue.sendTolerant("ATDPN").firstLine.trim()
-        val family = busFamilyOfDpn(answer)
-        if (family != BusFamily.UNKNOWN) {
-            _activeBus.value = family
-            busDetectionSource = "ATDPN=$answer"
-        }
-        return _activeBus.value
-    }
-
-    /**
-     * Puts the adapter's own command timeout back to the default. A legacy
-     * mode 09 read raises it per request; this keeps the next request quick.
-     */
-    suspend fun restoreDefaultTimeout() {
-        queue.sendTolerant("ATST32")
-    }
-
-    /** Raises the adapter's own timeout for one slow legacy read. */
-    suspend fun raiseTimeout(units: String = "ATST64") {
-        queue.sendTolerant(units)
-    }
-
-    /** Selects a protocol and records the choice. Read-only. */
-    suspend fun selectProtocol(protocol: Protocol): CommandResult {
-        val result = queue.send(Protocols.selectCommand(protocol))
+    private suspend fun select(protocol: Protocol): CommandResult {
+        val result = selectPreset(protocol)
         if (result.acknowledged) {
             _protocol.value = protocol
-            if (protocol.bus != BusFamily.UNKNOWN) {
-                _activeBus.value = protocol.bus
-                busDetectionSource = "selected protocol ${protocol.id}"
-            }
+            activeBus = protocol.bus
+            busDetectionSource = if (activeBus == BusFamily.UNKNOWN) null else "selected protocol ${protocol.id}"
         }
         return result
     }
 
-    suspend fun setHeader(header: String): CommandResult {
-        val r = queue.send("ATSH$header")
-        if (r.acknowledged) this.header = header
-        return r
+    internal suspend fun selectPreset(protocol: Protocol): CommandResult {
+        require(Protocols.byId(protocol.id) == protocol && protocol.source != ProtocolSource.VT) { "Unverified selector" }
+        return exchange(Protocols.selectCommand(protocol))
     }
 
-    suspend fun setReceiveFilter(filter: String?): CommandResult {
-        val r = if (filter == null) queue.send("ATAR") else queue.send("ATCRA$filter")
-        if (r.acknowledged) this.receiveFilter = filter
-        return r
+    suspend fun setHeader(header: String): CommandResult = exclusive {
+        require(ADDRESS.matches(header))
+        exchange("ATSH$header").also { if (it.acknowledged) this.header = header }
     }
 
-    suspend fun setFlowControl(fc: FlowControl?): CommandResult {
-        val results = mutableListOf<CommandResult>()
-        if (fc == null) {
-            results += queue.send("ATFCSH000")
-            results += queue.send("ATFCSD000000")
-            results += queue.send("ATFCSM1")
-        } else {
-            results += queue.send("ATFCSH${fc.header}")
-            results += queue.send("ATFCSD${fc.data}")
-            results += queue.send("ATFCSM${fc.mode ?: "1"}")
+    suspend fun setReceiveFilter(filter: String?): CommandResult = exclusive {
+        require(filter == null || ADDRESS.matches(filter))
+        exchange(if (filter == null) "ATAR" else "ATCRA$filter").also { if (it.acknowledged) receiveFilter = filter }
+    }
+
+    /** Never infer the original bit rate, init variant or auto selection from a bus family. */
+    internal suspend fun readSelector(original: Protocol): String {
+        val selector = if (original.source == ProtocolSource.STN) query("STPRS") else query("ATDPN")
+        val matches = when {
+            original.id == "elm-0" -> selector?.matches(AUTO_DPN) == true
+            else -> selector == original.preset
         }
-        if (results.all { it.acknowledged }) this.flowControl = fc
-        return results.last()
+        check(matches) { "Cannot verify the starting protocol. Reconnect the adapter." }
+        return requireNotNull(selector)
     }
 
-    /** Restores the adapter to a neutral state after discovery sweeps. */
-    suspend fun restoreNeutralState() {
-        queue.send("ATAR")
-        queue.send("ATSH7DF")
-        queue.send("ATCAF1")
-        queue.send("ATCFC1")
-        queue.send("ATAL")
-        queue.send("ATST32")
-        queue.send("ATAT1")
+    internal suspend fun restore(original: Protocol, selector: String) {
+        try {
+            check(selectPreset(original).acknowledged)
+            check(exchange("ATH1").acknowledged)
+            check(exchange("ATCAF1").acknowledged)
+            header?.let { check(exchange("ATSH$it").acknowledged) }
+            receiveFilter?.let { check(exchange("ATCRA$it").acknowledged) }
+            if (original.id == "elm-0") exchange("0100", AdapterCommand.LONG_TIMEOUT_MS)
+            check(readSelector(original) == selector)
+            if (original.id == "elm-0") recordDetection(selector)
+        } catch (e: Exception) {
+            close()
+            throw IllegalStateException("Protocol restoration failed. Reconnect the adapter.", e)
+        }
     }
 
-    fun commandQueue(): CommandQueue = queue
+    private companion object {
+        val nextId = AtomicLong()
+        val ADDRESS = Regex("(?:[0-7][0-9A-F]{2}|[0-9A-F]{6}|[01][0-9A-F]{7})")
+        val AUTO_DPN = Regex("A[1-9A-C]")
+        val SKIPPED_MACROS = listOf("VTTOST", "VTVLCW", "VTIMSP", "VTIIAP", "VTISOSI", "VTP291", "VTISO", "VTBR", "VTFACT", "VTBOOT")
+    }
 }

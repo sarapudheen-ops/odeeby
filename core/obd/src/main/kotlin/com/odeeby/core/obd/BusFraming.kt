@@ -39,7 +39,7 @@ val BusFamily.framing: BusFraming
  * "6" are both CAN 11/500. Anything unrecognised stays [BusFamily.UNKNOWN]
  * rather than being guessed at.
  */
-fun busFamilyOfDpn(answer: String): BusFamily = when (answer.trim().uppercase().removePrefix("A")) {
+fun busFamilyOfDpn(answer: String): BusFamily = when (answer.trim().uppercase().let { if (it.length == 2) it.removePrefix("A") else it }) {
     "1" -> BusFamily.J1850_PWM
     "2" -> BusFamily.J1850_VPW
     "3" -> BusFamily.ISO_9141_2

@@ -227,7 +227,10 @@ private fun TabContent(
                 onScan = viewModel::scan,
                 onConnect = viewModel::connect,
                 onDisconnect = viewModel::disconnect,
-                onSelfTest = viewModel::runSelfTest,
+                onSelfTest = {
+                    onNavigate(AppTab.SelfTest)
+                    viewModel.runSelfTest()
+                },
                 onTerminal = { onNavigate(AppTab.Terminal) },
                 onVehicle = { onNavigate(AppTab.Vehicle) },
                 onDatabase = { onNavigate(AppTab.Database) },
@@ -237,8 +240,8 @@ private fun TabContent(
             val snapshot by viewModel.diagnostics.collectAsStateWithLifecycle()
             // Refresh the fast values every two seconds while the screen is
             // actually in front of the mechanic.
-            LaunchedEffect(tab, connected) {
-                if (connected) {
+            LaunchedEffect(tab, connected, ui.adapter.sessionId, ui.selfTestRunning) {
+                if (connected && !ui.selfTestRunning) {
                     while (true) {
                         delay(POLL_INTERVAL_MS)
                         viewModel.pollLive()
@@ -271,6 +274,8 @@ private fun TabContent(
             running = ui.selfTestRunning,
             progress = ui.selfTestProgress,
             onRun = viewModel::runSelfTest,
+            connected = connected,
+            problem = ui.adapter.lastError ?: ui.problem.takeIf { connected },
         )
         AppTab.Database -> DatabaseScreen(onBack = { onNavigate(AppTab.Adapter) })
     }

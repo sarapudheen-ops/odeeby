@@ -110,7 +110,7 @@ fun AdapterScreen(
         items(list.candidates, key = { "${it.transport.name}:${it.address}" }) { candidate ->
             CandidateRow(
                 candidate = candidate,
-                enabled = !busy && state.link != LinkState.CONNECTING,
+                enabled = !connected && !busy && state.link != LinkState.CONNECTING,
                 onConnect = { actions.onConnect(candidate) },
                 modifier = Modifier.animateItem(),
             )
@@ -196,7 +196,10 @@ private fun ConnectionHero(
             Text(error, style = OdeebyType.caption, color = toneColors(Tone.Danger).content)
         }
 
-        if (connected) {
+        if (working) {
+            Spacer(Modifier.height(Space.card))
+            GhostButton(label = "Cancel connection", onClick = actions.onDisconnect, tone = Tone.Danger)
+        } else if (connected) {
             Spacer(Modifier.height(Space.card))
             Row(horizontalArrangement = Arrangement.spacedBy(Space.snug)) {
                 GhostButton(label = "Vehicle", onClick = actions.onVehicle, icon = OdeebyIcon.Vehicle)
@@ -458,8 +461,7 @@ private fun CapabilityCard(state: AdapterState, onSelfTest: () -> Unit, onTermin
         }
         Spacer(Modifier.height(Space.snug))
         Text(
-            "The self-test only reads. It selects each protocol, asks the car one read-only question " +
-                "and saves a report you can share.",
+            "The self-test checks supported presets and skips unverified requests. Battery must be at least 12 V.",
             style = OdeebyType.micro,
             color = Odeeby.colors.faint,
         )

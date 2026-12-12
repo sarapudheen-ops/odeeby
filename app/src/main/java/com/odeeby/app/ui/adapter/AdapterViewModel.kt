@@ -45,10 +45,23 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
     private val _ui = MutableStateFlow(AdapterUiState())
     val ui: StateFlow<AdapterUiState> = _ui.asStateFlow()
 
+    /** Transcript for the expert raw terminal. */
+    private val _terminal = MutableStateFlow<List<TerminalLine>>(listOf(EMPTY_TERMINAL_HINT))
+    val terminal: StateFlow<List<TerminalLine>> = _terminal.asStateFlow()
+
+    private var terminalGate = Terminal()
+
     init {
         viewModelScope.launch {
             connections.adapter.state.collect { adapterState ->
-                _ui.value = _ui.value.copy(adapter = adapterState)
+                val changed = adapterState.sessionId != _ui.value.adapter.sessionId
+                if (changed) clearTerminal()
+                _ui.value = _ui.value.copy(
+                    adapter = adapterState,
+                    selfTestRunning = adapterState.selfTestRunning,
+                    selfTestProgress = if (changed) 0 to 0 else _ui.value.selfTestProgress,
+                    report = _ui.value.report.takeUnless { changed },
+                )
             }
         }
         viewModelScope.launch {
@@ -88,6 +101,8 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
     fun stopScan() = discovery.stopBleScan()
 
     fun connect(candidate: AdapterCandidate) {
+        if (connections.busy.value || connections.adapter.currentSession != null) return
+        stopScan()
         viewModelScope.launch {
             _ui.value = _ui.value.copy(problem = null)
             val ok = connections.connect(candidate.address, candidate.name, candidate.transport)
@@ -109,12 +124,6 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
         _ui.value = _ui.value.copy(selfTestProgress = done to total)
     }
 
-    /** Transcript for the expert raw terminal. */
-    private val _terminal = MutableStateFlow<List<TerminalLine>>(listOf(EMPTY_TERMINAL_HINT))
-    val terminal: StateFlow<List<TerminalLine>> = _terminal.asStateFlow()
-
-    private var terminalGate = Terminal()
-
     /**
      * Reviews the line with [Terminal] and, only if it is allowed, sends it.
      * Refusals are printed in the transcript with the reason and never reach
@@ -135,9 +144,10 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             appendTerminal(TerminalLine("> ${submission.command}", TerminalLine.Kind.SENT))
             appendTerminal(TerminalLine(terminalGate.describe(submission.command), TerminalLine.Kind.NOTE))
-            val result = runCatching { session.sendRaw(submission.command) }.getOrNull()
-            if (result == null) {
-                appendTerminal(TerminalLine("no answer", TerminalLine.Kind.NOTE))
+            val result = session.sendRaw(submission.command)
+            if (connections.adapter.currentSession !== session) return@launch
+            if (!result.completed) {
+                appendTerminal(TerminalLine(result.error ?: "no answer", TerminalLine.Kind.NOTE))
                 return@launch
             }
             val answers = result.lines.filter { it.isNotBlank() }
@@ -167,12 +177,13 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
     /** One-off: supported PIDs, VIN, codes, MIL and readiness. */
     fun readVehicle() {
         viewModelScope.launch {
-            if (connections.adapter.currentSession == null) {
+            val session = connections.adapter.currentSession
+            if (session == null) {
                 _ui.value = _ui.value.copy(problem = "Connect an adapter first.")
                 return@launch
             }
             app.diagnostics.readIdentityAndCodes()
-            app.diagnostics.readLiveValues()
+            if (connections.adapter.currentSession === session) app.diagnostics.readLiveValues()
         }
     }
 
@@ -189,13 +200,16 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun runSelfTest() {
+        val session = connections.adapter.currentSession ?: return
+        if (_ui.value.selfTestRunning) return
         viewModelScope.launch {
-            _ui.value = _ui.value.copy(selfTestRunning = true, selfTestProgress = 0 to 0)
+            _ui.value = _ui.value.copy(selfTestRunning = true, selfTestProgress = 0 to 0, report = null, problem = null)
             val report = connections.runSelfTest { done, total, _ -> selfTestProgress(done, total) }
+            if (connections.adapter.currentSession !== session) return@launch
             _ui.value = _ui.value.copy(
                 selfTestRunning = false,
-                report = report ?: _ui.value.report,
-                problem = if (report == null) "The self-test could not run. Reconnect the adapter and try again." else null,
+                report = report,
+                problem = if (report == null) connections.adapter.state.value.lastError ?: "Self-test interrupted." else null,
             )
         }
     }

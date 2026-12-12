@@ -1,16 +1,25 @@
 package com.odeeby.core.obd
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /** What the adapter screen needs to draw. */
 data class AdapterState(
     val link: LinkState = LinkState.DISCONNECTED,
+    val sessionId: Long? = null,
     val identity: AdapterIdentity? = null,
     val capabilities: CapabilityReport? = null,
     val protocol: Protocol? = null,
@@ -19,11 +28,11 @@ data class AdapterState(
     val initialising: Boolean = false,
     val selfTestRunning: Boolean = false,
 ) {
-    /** Low-voltage warning threshold from the manual (12 V system). */
+    /** Use the same 12 V minimum as the workshop checklist. */
     val voltageLow: Boolean get() = voltage != null && voltage < VOLTAGE_WARN
 
     companion object {
-        const val VOLTAGE_WARN = 11.8
+        const val VOLTAGE_WARN = 12.0
         const val VOLTAGE_CRITICAL = 11.0
     }
 }
@@ -41,54 +50,72 @@ data class AdapterState(
  */
 class AdapterManager(
     private val scope: CoroutineScope,
+    private val onSessionEnd: (Long) -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val _state = MutableStateFlow(AdapterState())
     val state: StateFlow<AdapterState> = _state.asStateFlow()
+    private val lifecycle = Mutex()
+    private var monitor: Job? = null
+    private var watcher: Job? = null
 
-    private var session: AdapterSession? = null
-    private var monitorJob: Job? = null
-    private var linkStateJob: Job? = null
+    @Volatile
+    private var owner: AdapterSession? = null
 
-    /** Live session, or null when disconnected. Used by M2+ features. */
-    val currentSession: AdapterSession? get() = session
+    /** A candidate undergoing setup is never a usable diagnostic session. */
+    val currentSession: AdapterSession?
+        get() {
+            val candidate = owner ?: return null
+            val state = _state.value
+            return candidate.takeIf { state.sessionId == it.id && state.link == LinkState.CONNECTED && it.isOpen }
+        }
 
-    val rawLog: RawLog get() = session?.rawLog ?: fallbackLog
+    val rawLog: RawLog get() = owner?.rawLog ?: fallbackLog
     private val fallbackLog = RawLog()
 
-    /**
-     * Connects, runs init and builds the capability report.
-     * Returns true only when init succeeded (ATH1 and ATSP0 answered).
-     */
+    /** Takes ownership of [link], including all failure and cancellation paths. */
     suspend fun connect(link: AdapterLink, identity: AdapterIdentity? = null): Boolean {
-        disconnect()
-        _state.value = AdapterState(link = LinkState.CONNECTING, identity = identity, initialising = true)
         val created = AdapterSession(link, scope)
-        session = created
-        created.start()
-        watchLink(link, created)
-        val ok = try {
-            created.initialize()
+        try {
+            lifecycle.withLock {
+                retireLocked(AdapterState())
+                owner = created
+                _state.value = AdapterState(LinkState.CONNECTING, sessionId = created.id, identity = identity, initialising = true)
+                watcher = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    val terminal = link.connectionState.first { it == LinkState.DISCONNECTED || it == LinkState.FAILED }
+                    retire(created, terminal, "Adapter connection lost. Reconnect before reading.")
+                }
+            }
+            val initialized = created.isOpen && created.initialize()
+            return lifecycle.withLock {
+                when {
+                    owner !== created -> false
+                    !initialized || !created.isOpen -> {
+                        val reason = if (created.isOpen) "Adapter refused the required setup (ATH1/ATSP0)." else "Adapter disconnected."
+                        retireLocked(AdapterState(link = LinkState.FAILED, identity = identity, lastError = reason))
+                        false
+                    }
+                    else -> {
+                        publishConnected(created)
+                        true
+                    }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            withContext(NonCancellable) {
+                retire(created, LinkState.DISCONNECTED, "Connection cancelled.")
+                created.close()
+                created.awaitClosed()
+            }
+            throw cancelled
         } catch (e: Exception) {
-            _state.value = _state.value.copy(
-                link = LinkState.FAILED,
-                initialising = false,
-                lastError = e.message ?: "Adapter did not answer",
-            )
-            runCatching { created.close() }
-            session = null
+            retire(created, LinkState.FAILED, e.message ?: "Adapter did not answer")
+            created.close()
             return false
         }
-        if (!ok) {
-            _state.value = _state.value.copy(
-                link = LinkState.FAILED,
-                initialising = false,
-                lastError = "Adapter refused the required setup commands (ATH1/ATSP0).",
-            )
-            runCatching { created.close() }
-            session = null
-            return false
-        }
+    }
+
+    private fun publishConnected(created: AdapterSession) {
         _state.value = _state.value.copy(
             link = LinkState.CONNECTED,
             initialising = false,
@@ -96,108 +123,89 @@ class AdapterManager(
             protocol = created.protocol.value,
             voltage = parseVoltage(created.capabilities.value?.batteryVoltage),
         )
-        startVoltageMonitor()
-        return true
-    }
-
-    /**
-     * Mirrors the physical link state into [state]. Without this, an SPP or
-     * BLE drop only updated the transport and the app kept showing Connected
-     * while every read timed out.
-     */
-    private fun watchLink(link: AdapterLink, created: AdapterSession) {
-        linkStateJob?.cancel()
-        linkStateJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            // A new connection can be created while the transport still
-            // reports DISCONNECTED. Only treat a loss after the link has
-            // actually been seen as connected.
-            var sawConnected = false
-            link.connectionState.collect { state ->
-                if (state == LinkState.CONNECTED) sawConnected = true
-                if (sawConnected && (state == LinkState.DISCONNECTED || state == LinkState.FAILED)) {
-                    handleLinkLost(created, state)
-                }
+        monitor = scope.launch {
+            while (currentSession === created) {
+                delay(VOLTAGE_POLL_MS)
+                readVoltage(created)
             }
         }
     }
 
-    private suspend fun handleLinkLost(created: AdapterSession, state: LinkState) {
-        if (session !== created) return
-        monitorJob?.cancel()
-        monitorJob = null
-        linkStateJob?.cancel()
-        linkStateJob = null
-        session = null
-        runCatching { created.close() }
-        _state.value = _state.value.copy(
-            link = state,
-            initialising = false,
-            selfTestRunning = false,
-        )
+    /** Dispose only the generation that emitted the event, never its replacement. */
+    private suspend fun retire(created: AdapterSession, link: LinkState, message: String) {
+        lifecycle.withLock {
+            if (owner === created) retireLocked(AdapterState(link = link, identity = _state.value.identity, lastError = message))
+        }
     }
 
-    private fun startVoltageMonitor() {
-        monitorJob?.cancel()
-        val active = session ?: return
-        monitorJob = scope.launch {
-            while (true) {
-                val reading = runCatching { active.sendRaw("ATRV") }.getOrNull()
-                val volts = parseVoltage(reading?.firstLine)
-                if (volts != null) _state.value = _state.value.copy(voltage = volts)
-                kotlinx.coroutines.delay(VOLTAGE_POLL_MS)
-            }
+    private fun retireLocked(next: AdapterState): AdapterSession? {
+        val previous = owner
+        owner = null
+        monitor?.cancel()
+        monitor = null
+        watcher?.cancel()
+        watcher = null
+        if (previous != null) {
+            previous.close()
+            onSessionEnd(previous.id)
         }
+        _state.value = next
+        return previous
     }
 
     suspend fun disconnect() {
-        monitorJob?.cancel()
-        monitorJob = null
-        linkStateJob?.cancel()
-        linkStateJob = null
-        val active = session
-        session = null
-        runCatching { active?.close() }
-        _state.value = AdapterState()
+        val previous = lifecycle.withLock { retireLocked(AdapterState()) }
+        previous?.awaitClosed()
     }
 
-    /** Reads the battery voltage once, on demand. */
-    suspend fun refreshVoltage(): Double? {
-        val active = session ?: return null
-        val reading = runCatching { active.sendRaw("ATRV") }.getOrNull()
-        val volts = parseVoltage(reading?.firstLine)
-        if (volts != null) _state.value = _state.value.copy(voltage = volts)
-        return volts
+    suspend fun refreshVoltage(): Double? = currentSession?.let { readVoltage(it) }
+
+    private suspend fun readVoltage(created: AdapterSession): Double? {
+        val volts = parseVoltage(created.sendRaw("ATRV").firstLine)
+        updateLive(created) { it.copy(voltage = volts) }
+        return volts.takeIf { currentSession === created }
     }
 
-    /**
-     * Runs the read-only protocol self-test over the given protocol list.
-     * Both disputed STN maps are covered by [Protocols.selfTestPresets].
-     */
+    private fun updateLive(created: AdapterSession, change: (AdapterState) -> AdapterState) {
+        _state.update { if (it.sessionId == created.id && currentSession === created) change(it) else it }
+    }
+
     suspend fun runSelfTest(
         protocols: List<Protocol> = Protocols.selfTestPresets,
         onProgress: (Int, Int, SelfTestEntry) -> Unit = { _, _, _ -> },
     ): SelfTestReport? {
-        val active = session ?: return null
-        _state.value = _state.value.copy(selfTestRunning = true, lastError = null)
+        val active = lifecycle.withLock {
+            val session = currentSession ?: return null
+            if (_state.value.selfTestRunning) return null
+            updateLive(session) { it.copy(selfTestRunning = true, lastError = null) }
+            session
+        }
         return try {
-            AdapterSelfTest(active, clock).run(protocols, onProgress)
+            val report = AdapterSelfTest(active, clock).run(protocols) { done, total, entry ->
+                if (currentSession === active) onProgress(done, total, entry)
+            }
+            updateLive(active) { it.copy(voltage = parseVoltage(report.batteryVoltage)) }
+            report.takeIf { currentSession === active }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
-            _state.value = _state.value.copy(lastError = e.message ?: "Self-test failed")
+            updateLive(active) { it.copy(lastError = e.message ?: "Self-test failed") }
             null
         } finally {
-            _state.value = _state.value.copy(selfTestRunning = false)
-            _state.value = _state.value.copy(protocol = active.protocol.value)
+            updateLive(active) { it.copy(selfTestRunning = false, protocol = active.protocol.value) }
         }
     }
 
-    /** Records a connection problem the screen should show verbatim. */
-    fun reportError(message: String) {
-        _state.value = _state.value.copy(link = LinkState.FAILED, lastError = message)
+    suspend fun reportError(message: String) {
+        lifecycle.withLock {
+            if (owner == null) _state.value = AdapterState(link = LinkState.FAILED, lastError = message)
+        }
     }
 
-    /** Records a recovered adapter protocol, so later starts can prefer it. */
-    fun adoptProtocol(protocol: Protocol) {
-        _state.value = _state.value.copy(protocol = protocol)
+    fun reportBackgroundFailure(sessionId: Long) {
+        _state.update {
+            if (it.sessionId == sessionId) it.copy(lastError = "Background monitoring unavailable. Keep the app open.") else it
+        }
     }
 
     companion object {
