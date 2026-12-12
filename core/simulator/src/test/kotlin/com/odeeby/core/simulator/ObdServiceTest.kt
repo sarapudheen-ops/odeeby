@@ -113,6 +113,16 @@ class ObdServiceTest {
     }
 
     @Test
+    fun `no answering ECU is not treated as a confirmed empty code list`() = runTest {
+        val fake = FakeAdapter(ecuFactory = { listOf(ObdEcu(protocolId = "elm-z")) })
+        service(fake) { obd, _ ->
+            assertTrue(obd.storedDtcs().isEmpty())
+            assertEquals("03", obd.lastProblem?.request)
+            assertTrue(obd.lastProblem?.reason?.contains("no ECU answered") == true)
+        }
+    }
+
+    @Test
     fun `reads the freeze frame behind the stored code`() = runTest {
         val fake = car(rpm = 3200)
         service(fake) { obd, _ ->
