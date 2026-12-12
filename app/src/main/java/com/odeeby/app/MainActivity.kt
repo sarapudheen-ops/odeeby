@@ -225,7 +225,10 @@ private fun TabContent(
                 onDisconnect = viewModel::disconnect,
                 onSelfTest = viewModel::runSelfTest,
                 onTerminal = { onNavigate(AppTab.Terminal) },
-                onVehicle = { onNavigate(AppTab.Vehicle) },
+                onVehicle = {
+                    viewModel.readVehicle()
+                    onNavigate(AppTab.Vehicle)
+                },
                 onDatabase = { onNavigate(AppTab.Database) },
             ),
         )
