@@ -64,5 +64,11 @@ class CommandQueueTest {
         assertFalse(result("NO DATA").acknowledged)
         assertFalse(result("OK").copy(timedOut = true).acknowledged)
         assertFalse(result("OK").copy(cancelled = true).acknowledged)
+
+        assertTrue(result("7E8 04 41 0C 1A F8").hasResponse)
+        assertFalse(result("OK").hasResponse)
+        assertFalse(result("?").hasResponse)
+        assertFalse(result("CAN ERROR").hasResponse)
+        assertFalse(result("UNABLE TO CONNECT").hasResponse)
     }
 }

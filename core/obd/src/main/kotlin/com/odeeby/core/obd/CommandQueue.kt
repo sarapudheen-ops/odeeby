@@ -33,9 +33,9 @@ data class CommandResult(
     val timedOut: Boolean,
     val cancelled: Boolean,
 ) {
-    /** True when the adapter answered with any non-empty, non-error line. */
+    /** True when at least one line is diagnostic data rather than an adapter status/error. */
     val hasResponse: Boolean
-        get() = lines.any { it.isNotBlank() && !it.equals("NO DATA", true) }
+        get() = lines.any { it.isNotBlank() && ResponseAssembler.statusWord(it) == null }
 
     val firstLine: String get() = lines.firstOrNull()?.trim().orEmpty()
 
