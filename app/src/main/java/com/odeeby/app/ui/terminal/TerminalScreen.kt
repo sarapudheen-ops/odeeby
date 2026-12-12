@@ -53,12 +53,6 @@ import com.odeeby.app.ui.theme.Odeeby
 import com.odeeby.app.ui.theme.OdeebyType
 import com.odeeby.app.ui.theme.Space
 
-/** Everything the terminal screen can ask the app to do. */
-data class TerminalActions(
-    val onSend: (String) -> Unit,
-    val onClear: () -> Unit,
-)
-
 /**
  * Expert raw terminal.
  *
