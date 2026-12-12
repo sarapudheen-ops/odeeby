@@ -1,18 +1,29 @@
 package com.odeeby.app
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import com.odeeby.app.ui.adapter.AdapterActions
 import com.odeeby.app.ui.adapter.AdapterList
 import com.odeeby.app.ui.adapter.AdapterScreen
 import com.odeeby.app.ui.theme.OdeebyTheme
+import com.odeeby.core.obd.AdapterIdentity
 import com.odeeby.core.obd.AdapterState
 import com.odeeby.core.obd.LinkState
+import com.odeeby.core.obd.Transport
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -93,7 +104,7 @@ class AdapterScreenTest {
                             com.odeeby.app.adapter.AdapterCandidate(
                                 name = "vLinker MC-Android",
                                 address = "00:1D:A5:68:98:8B",
-                                transport = com.odeeby.core.obd.Transport.SPP,
+                                transport = Transport.SPP,
                                 vgate = true,
                                 bonded = true,
                             ),
@@ -169,5 +180,30 @@ class AdapterScreenTest {
         scrollTo("Stop scan")
         compose.onNodeWithText("Stop scan").performClick()
         assertTrue(stopped)
+    }
+
+    @Test
+    fun disconnect_keeps_a_full_button_on_a_narrow_screen_with_large_text() {
+        var disconnected = false
+        val identity = AdapterIdentity(Transport.BLE, "vLinker MC+ workshop adapter with a long device name", null)
+        compose.setContent {
+            val scale = Density(LocalDensity.current.density, fontScale = 1.6f)
+            CompositionLocalProvider(LocalDensity provides scale) {
+                OdeebyTheme {
+                    Box {
+                        AdapterScreen(
+                            state = AdapterState(link = LinkState.CONNECTED, identity = identity),
+                            list = AdapterList(emptyList(), false, null, true),
+                            busy = false,
+                            actions = AdapterActions({}, {}, {}, { disconnected = true }, {}, {}, {}, {}),
+                            modifier = Modifier.width(300.dp),
+                        )
+                    }
+                }
+            }
+        }
+        scrollTo("Disconnect")
+        compose.onNodeWithText("Disconnect").assertIsDisplayed().assertHasClickAction().assertWidthIsAtLeast(100.dp).performClick()
+        assertTrue(disconnected)
     }
 }

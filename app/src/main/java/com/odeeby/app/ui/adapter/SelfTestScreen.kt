@@ -44,6 +44,7 @@ import com.odeeby.app.ui.components.PrimaryButton
 import com.odeeby.app.ui.components.SectionLabel
 import com.odeeby.app.ui.components.StatusChip
 import com.odeeby.app.ui.components.Tone
+import com.odeeby.app.ui.components.WrappingActions
 import com.odeeby.app.ui.components.toneColors
 import com.odeeby.app.ui.theme.Corners
 import com.odeeby.app.ui.theme.Odeeby
@@ -206,9 +207,9 @@ private fun SummaryAdapterLine(report: SelfTestReport, verdict: SelfTestVerdict)
 
 @Composable
 private fun CopyRow(onCopyText: () -> Unit, onCopyJson: () -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(Space.snug)) {
-        GhostButton(label = "Copy report", onClick = onCopyText, modifier = Modifier.weight(1f))
-        GhostButton(label = "Copy JSON", onClick = onCopyJson, modifier = Modifier.weight(1f))
+    WrappingActions {
+        GhostButton(label = "Copy report", onClick = onCopyText)
+        GhostButton(label = "Copy JSON", onClick = onCopyJson)
     }
 }
 

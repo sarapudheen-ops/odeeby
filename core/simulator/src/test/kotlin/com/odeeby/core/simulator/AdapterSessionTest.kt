@@ -301,6 +301,8 @@ class AdapterSessionTest {
             fake.busWrites.none { it.startsWith("22F190") },
         )
         assertEquals(true, caps.longRequestSupported)
+        assertEquals("Setting accepted; limit untested", caps.longRequestSummary)
+        assertTrue(caps.toText().contains(caps.longRequestSummary))
         s.close()
     }
 

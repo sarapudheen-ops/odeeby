@@ -44,6 +44,7 @@ class MainActivityLaunchTest {
             assertShell()
             compose.onNodeWithText(permissionMessage).assertIsDisplayed()
             openTab("Database", "DTC lookup")
+            openTab("Backup", "Workshop backup")
             openTab("Adapter", "No adapter connected")
 
             // Simulate granting access in Settings while the app is in the background.

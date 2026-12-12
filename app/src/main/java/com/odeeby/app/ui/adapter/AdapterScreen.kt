@@ -24,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.odeeby.app.adapter.AdapterCandidate
 import com.odeeby.app.ui.components.GhostButton
@@ -38,6 +39,7 @@ import com.odeeby.app.ui.components.PrimaryButton
 import com.odeeby.app.ui.components.SectionLabel
 import com.odeeby.app.ui.components.StatusChip
 import com.odeeby.app.ui.components.Tone
+import com.odeeby.app.ui.components.WrappingActions
 import com.odeeby.app.ui.components.toneColors
 import com.odeeby.app.ui.theme.Corners
 import com.odeeby.app.ui.theme.Odeeby
@@ -204,10 +206,9 @@ private fun ConnectionHero(
             GhostButton(label = "Cancel connection", onClick = actions.onDisconnect, tone = Tone.Danger)
         } else if (connected) {
             Spacer(Modifier.height(Space.card))
-            Row(horizontalArrangement = Arrangement.spacedBy(Space.snug)) {
+            WrappingActions {
                 GhostButton(label = "Vehicle", onClick = actions.onVehicle, icon = OdeebyIcon.Vehicle)
                 GhostButton(label = "Terminal", onClick = actions.onTerminal, icon = OdeebyIcon.Terminal)
-                Spacer(Modifier.weight(1f))
                 GhostButton(
                     label = "Disconnect",
                     onClick = actions.onDisconnect,
@@ -218,17 +219,11 @@ private fun ConnectionHero(
     }
 }
 
-/**
- * Battery voltage with its meaning spelled out.
- *
- * The label is the sentence the old screen used, unchanged, because it is the
- * exact wording a mechanic has been told to look for.
- */
 /** One decision in one place: what colour the connection card takes. */
 private fun heroTone(working: Boolean, connected: Boolean, state: AdapterState): Tone = when {
     working -> Tone.Accent
-    connected -> Tone.Ok
     state.link == LinkState.FAILED || state.lastError != null -> Tone.Danger
+    connected -> Tone.Ok
     else -> Tone.Neutral
 }
 
@@ -239,6 +234,12 @@ private fun heroDetail(working: Boolean, connected: Boolean, state: AdapterState
     else -> "Pair the adapter in Android settings, then connect."
 }
 
+/**
+ * Battery voltage with its meaning spelled out.
+ *
+ * The label is the sentence the old screen used, unchanged, because it is the
+ * exact wording a mechanic has been told to look for.
+ */
 @Composable
 private fun BatteryBlock(volts: Double, low: Boolean) {
     val tone = when {
@@ -295,14 +296,13 @@ private fun ConnectionActions(
     actions: AdapterActions,
 ) {
     if (connected) return
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    WrappingActions {
         // "Refresh list" is pinned by AdapterScreenTest.
         PrimaryButton(
             label = "Refresh list",
             onClick = actions.onRefresh,
             enabled = !busy,
             icon = OdeebyIcon.Refresh,
-            modifier = Modifier.weight(1f),
         )
         GhostButton(
             label = when {
@@ -313,7 +313,6 @@ private fun ConnectionActions(
             onClick = if (list.bluetoothReady) actions.onScan else actions.onSettings,
             enabled = !busy,
             icon = OdeebyIcon.Signal,
-            modifier = Modifier.weight(1f),
         )
     }
 }
@@ -386,7 +385,7 @@ private fun CandidateRow(
             )
             Spacer(Modifier.width(Space.card))
             Column(Modifier.weight(1f)) {
-                Text(candidate.name, style = OdeebyType.cardTitle, color = colors.text, maxLines = 1)
+                Text(candidate.name, style = OdeebyType.cardTitle, color = colors.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.height(2.dp))
                 MonoText(
                     text = "${candidate.transport.name} · ${candidate.address}",
@@ -435,14 +434,7 @@ private fun CapabilityCard(state: AdapterState, onSelfTest: () -> Unit, onTermin
         CapabilityLine("Firmware", caps.firmwareVersion)
         CapabilityLine("STN firmware", caps.stnFirmware)
         CapabilityLine("STN device", caps.stnDevice)
-        CapabilityLine(
-            label = "Long requests",
-            value = when (caps.longRequestSupported) {
-                true -> "supported (~${caps.maxLongRequestBytes ?: "?"} bytes)"
-                false -> "not supported"
-                null -> "not checked"
-            },
-        )
+        CapabilityLine("Long requests", caps.longRequestSummary)
         CapabilityLine(
             label = "VT commands",
             value = if (caps.supportedVtCommands.isEmpty()) {
@@ -454,13 +446,12 @@ private fun CapabilityCard(state: AdapterState, onSelfTest: () -> Unit, onTermin
         Spacer(Modifier.height(Space.card))
         HairLine()
         Spacer(Modifier.height(Space.card))
-        Row(horizontalArrangement = Arrangement.spacedBy(Space.snug)) {
+        WrappingActions {
             PrimaryButton(
                 label = if (state.selfTestRunning) "Self-test running…" else "Run self-test",
                 onClick = onSelfTest,
                 enabled = !state.selfTestRunning,
                 icon = OdeebyIcon.Checklist,
-                modifier = Modifier.weight(1f),
             )
             GhostButton(label = "Terminal", onClick = onTerminal, icon = OdeebyIcon.Terminal)
         }

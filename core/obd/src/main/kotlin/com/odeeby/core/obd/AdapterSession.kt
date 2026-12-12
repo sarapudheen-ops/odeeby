@@ -28,6 +28,14 @@ data class CapabilityReport(
     val maxLongRequestBytes: Int?,
     val notes: List<String>,
 ) {
+    /** ATAL acknowledgement alone is not evidence of a tested payload length. */
+    val longRequestSummary: String
+        get() = when (longRequestSupported) {
+            true -> maxLongRequestBytes?.let { "Up to $it bytes" } ?: "Setting accepted; limit untested"
+            false -> "Setting unsupported"
+            null -> "Not confirmed"
+        }
+
     fun toText(): String = buildString {
         appendLine("Odeeby adapter capability report")
         appendLine("Adapter: ${adapterName ?: "unknown"}")
@@ -37,12 +45,7 @@ data class CapabilityReport(
         appendLine("STN device (STDI): ${stnDevice ?: "not reported"}")
         appendLine("Battery: ${batteryVoltage ?: "unknown"}")
         appendLine("Protocol: ${protocolDescription ?: "unknown"} (${protocolNumber ?: "?"})")
-        val longText = when (longRequestSupported) {
-            true -> "yes (~${maxLongRequestBytes ?: "?"} bytes)"
-            false -> "no"
-            null -> "unknown"
-        }
-        appendLine("Long requests: $longText")
+        appendLine("Long requests: $longRequestSummary")
         appendLine("ST commands supported: ${supportedStCommands.joinToString(", ").ifEmpty { "none" }}")
         appendLine("VT commands supported: ${supportedVtCommands.joinToString(", ").ifEmpty { "none" }}")
         appendLine("VT commands unavailable or skipped: ${unsupportedVtCommands.joinToString(", ").ifEmpty { "none" }}")
