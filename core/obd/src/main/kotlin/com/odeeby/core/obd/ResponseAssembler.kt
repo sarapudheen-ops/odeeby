@@ -100,6 +100,10 @@ object ResponseAssembler {
     }
 
     fun assemble(lines: List<String>, bus: BusFamily): AssembledResponse {
+        if (bus == BusFamily.J1939) {
+            val unsupported = lines.map { StatusLine(it, "J1939 uses TP, not ISO-TP") }
+            return AssembledResponse(emptyList(), emptyList(), unsupported)
+        }
         val status = mutableListOf<StatusLine>()
         val rejected = mutableListOf<StatusLine>()
         val parsed = mutableListOf<ParsedLine>()
@@ -243,7 +247,7 @@ object ResponseAssembler {
         val rejected: Boolean = false,
     )
 
-    private val SEGMENT = Regex("^(\\d{1,2}):\\s*([0-9A-Fa-f ]+)$")
+    private val SEGMENT = Regex("^(\\d{1,3}):\\s*([0-9A-Fa-f ]+)$")
     private val LENGTH_LINE = Regex("^[0-9A-Fa-f]{3}$")
 
     private fun classify(line: String, bus: BusFamily): ParsedLine? {
@@ -261,7 +265,7 @@ object ResponseAssembler {
             return ParsedLine(trimmed, ByteArray(0), bareHexLength = trimmed.toInt(16))
         }
         return when (bus.framing) {
-            BusFraming.CAN -> canLine(trimmed)
+            BusFraming.CAN -> canLine(trimmed, bus)
             BusFraming.LEGACY -> legacyLine(trimmed, bus) ?: canLine(trimmed)
             // Without a known bus, a legacy frame is recognisable by its
             // header (48 6B / 41 6B / 0x8n); anything else is CAN-shaped.
@@ -270,18 +274,30 @@ object ResponseAssembler {
     }
 
     /**
-     * `7E8 04 41 0C 1A F8`, `18DAF110 41 0C`, or a bare payload.
+     * `7E8 04 41 0C 1A F8`, `18DAF110 02 43 00`, or a bare payload.
      *
      * An 11-bit header is three digits, so such a line has an odd number of
      * hex digits overall; parity alone cannot decide. [headerAndBody] splits
      * on the header length and checks that what remains is a CAN data field.
      */
-    private fun canLine(line: String): ParsedLine? {
+    private fun canLine(line: String, bus: BusFamily = BusFamily.UNKNOWN): ParsedLine? {
         val compact = line.replace(" ", "").replace(":", "").uppercase()
         if (compact.length < 2 || !compact.all { it.isHexDigit() }) return null
-        headerAndBody(compact)?.let { (header, body) ->
-            return ParsedLine(line, body, headerId = header)
+        val explicitId = compact.length > 8 && line.takeWhile { it != ' ' && it != ':' }.length == 8
+        // An explicit eight-digit token cannot be retried as a payload if
+        // its identifier or PCI is invalid. Compact CAN can be ambiguous:
+        // only infer a nonstandard extended ID beyond one classic data field.
+        val extended = explicitId || compact.startsWith("18") || (bus == BusFamily.CAN_29BIT && compact.length > 16)
+        val header = headerAndBody(compact, extended)
+        val wrongBus = when (bus) {
+            BusFamily.CAN_11BIT -> header?.first?.length == 8
+            BusFamily.CAN_29BIT -> header?.first?.length == 3
+            else -> false
         }
+        if (wrongBus || (explicitId && header?.first?.length != 8)) {
+            return ParsedLine(line, ByteArray(0), reason = "invalid CAN identifier or data", rejected = true)
+        }
+        if (header != null) return ParsedLine(line, header.second, headerId = header.first)
         if (compact.length % 2 != 0) return null
         return ParsedLine(line, Hex.decode(compact))
     }
@@ -291,16 +307,16 @@ object ResponseAssembler {
      * field. The split is only accepted when the remainder is a whole number
      * of bytes and starts with a plausible ISO-TP PCI nibble.
      */
-    private fun headerAndBody(compact: String): Pair<String, ByteArray>? {
+    private fun headerAndBody(compact: String, extended: Boolean): Pair<String, ByteArray>? {
         if (compact.length > 3 && (compact.length - 3) % 2 == 0) {
             val header = compact.substring(0, 3)
             val body = compact.substring(3)
             if (header.toInt(16) <= 0x7FF && isCanFrame(body)) return header to Hex.decode(body)
         }
-        if (compact.length > 8 && (compact.length - 8) % 2 == 0 && compact.startsWith("18")) {
+        if (extended && compact.length > 8 && compact.length % 2 == 0) {
             val header = compact.substring(0, 8)
             val body = compact.substring(8)
-            if (isCanFrame(body)) return header to Hex.decode(body)
+            if (header.toLong(16) <= 0x1FFFFFFF && isCanFrame(body)) return header to Hex.decode(body)
         }
         return null
     }

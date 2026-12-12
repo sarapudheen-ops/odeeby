@@ -29,9 +29,11 @@ class FakeAdapter(
      * The default is a two-ECU car: engine on 7E8 and transmission on 7E9.
      */
     private val ecuFactory: (ProtocolSelection) -> List<SimulatedEcu> = { selection ->
+        val extended = selection.atSp == "7" || selection.atSp == "9"
+        val id = "elm-${selection.atSp.lowercase()}"
         listOf(
-            ObdEcu(protocolId = "elm-${selection.atSp.lowercase()}", name = "Engine"),
-            ObdEcu(protocolId = "elm-${selection.atSp.lowercase()}", name = "Transmission", canResponseId = "7E9"),
+            ObdEcu(protocolId = id, name = "Engine", canResponseId = if (extended) "18DAF110" else "7E8"),
+            ObdEcu(protocolId = id, name = "Transmission", canResponseId = if (extended) "18DAF118" else "7E9"),
         )
     },
 ) : AdapterLink {
@@ -122,9 +124,6 @@ class FakeAdapter(
 
     private fun emit(line: String) {
         if (line.isEmpty()) return
-        // The fake does not model command echo: it would require the response
-        // path to know which command produced a line. Init disables echo
-        // (ATE0) before anything meaningful happens, matching the real app.
         val framed = buildString {
             append(line).append("\r")
             if (linefeed) append("\n")
@@ -142,7 +141,7 @@ class FakeAdapter(
             handleSystemCommand(upper) -> Unit
             handleProtocolCommand(upper) -> Unit
             handleRoutingCommand(upper) -> Unit
-            upper.startsWith("STP") -> handleSt(upper)
+            upper.startsWith("ST") -> handleSt(upper)
             upper.startsWith("VT") -> handleVt(upper)
             else -> handlePayload(line)
         }
@@ -162,7 +161,11 @@ class FakeAdapter(
                 echo = true
                 emit("OK")
             }
-            "ATL0", "ATL1", "ATST", "ATCM" -> emit("OK")
+            "ATL0", "ATL1" -> {
+                linefeed = upper == "ATL1"
+                emit("OK")
+            }
+            "ATST", "ATCM" -> emit("OK")
             "ATS0" -> {
                 spaces = false
                 emit("OK")
@@ -290,7 +293,7 @@ class FakeAdapter(
         detectedProtocol = null
         // An ATSP selection replaces a preset picked earlier; a real adapter
         // keeps only the protocol in force, so STPRS must not outlive it.
-        state = state.copy(atSp = p, stPreset = null)
+        state = state.copy(atSp = p, stPreset = null, vtPreset = null)
         ecus.clear()
         ecus.addAll(ecuFactory(state))
         emit("OK")
@@ -327,12 +330,7 @@ class FakeAdapter(
                 val preset = upper.removePrefix("STP")
                 if (preset.toIntOrNull() != null) {
                     // An STN selector supersedes the previous ELM selection.
-                    state = state.copy(atSp = "0", stPreset = preset)
-                    protocolAuto = false
-                    detectedProtocol = null
-                    ecus.clear()
-                    ecus.addAll(ecuFactory(state))
-                    emit("OK")
+                    selectPreset(st = preset)
                 } else {
                     emit("?")
                 }
@@ -341,14 +339,25 @@ class FakeAdapter(
         }
     }
 
+    private fun selectPreset(st: String? = null, vt: String? = null) {
+        state = state.copy(atSp = "0", stPreset = st, vtPreset = vt)
+        protocolAuto = false
+        detectedProtocol = null
+        ecus.clear()
+        ecus.addAll(ecuFactory(state))
+        emit("OK")
+    }
+
     private fun handleVt(upper: String) {
         val name = upper.takeWhile { !it.isDigit() }
         when {
+            upper !in supportedVtCommands && name !in supportedVtCommands -> emit("?")
             upper == "VTVERS" -> emit(firmware)
-            upper == "VTTOST" -> emit("OK")
-            upper == "VTVLCW" -> emit("OK")
-            name in supportedVtCommands || upper in supportedVtCommands -> emit("OK")
-            else -> emit("?")
+            name == "VTP" -> {
+                val preset = upper.removePrefix(name)
+                if (preset.toIntOrNull() == null) emit("?") else selectPreset(vt = preset)
+            }
+            else -> emit("OK")
         }
     }
 
@@ -368,20 +377,19 @@ class FakeAdapter(
         // Tests assert that only read-only payloads appear here.
         synchronized(busWrites) { busWrites.add(hex) }
         val responding = ecus.filter { it.protocolId == activeProtocolId() && it.accepts(state.header) }
-        if (responding.isEmpty()) {
+        // Do not fabricate ISO-TP replies on vendor macros or raw/J1939 buses.
+        if (responding.isEmpty() || state.vtPreset != null || state.atSp in setOf("A", "B", "C")) {
             emit("NO DATA")
             return
         }
-        // A real adapter learns the protocol from the first answer it hears.
-        if (protocolAuto) detectedProtocol = ELM_NUMBER_FOR_PROTOCOL
+        var received = false
         for (ecu in responding) {
-            val response = ecu.handle(data, state.header)
-            if (response == null) {
-                emit("NO DATA")
-            } else {
-                emitResponse(ecu, response)
-            }
+            val response = ecu.handle(data, state.header) ?: continue
+            if (protocolAuto) detectedProtocol = ELM_NUMBER_FOR_PROTOCOL
+            emitResponse(ecu, response)
+            received = true
         }
+        if (!received) emit("NO DATA")
     }
 
     /**
@@ -457,7 +465,7 @@ class FakeAdapter(
     }
 
     private fun describeProtocol(numeric: Boolean): String =
-        AdapterFraming.dpn(protocolAuto, detectedProtocol, state.stPreset ?: state.atSp, numeric)
+        AdapterFraming.dpn(protocolAuto, detectedProtocol, state.vtPreset ?: state.stPreset ?: state.atSp, numeric)
 
     private fun resetToDefaults() {
         detectedProtocol = null
@@ -467,5 +475,7 @@ class FakeAdapter(
         headers = true
         protocolAuto = true
         state = ProtocolSelection()
+        ecus.clear()
+        ecus.addAll(ecuFactory(state))
     }
 }

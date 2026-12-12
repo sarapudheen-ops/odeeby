@@ -4,9 +4,8 @@ package com.odeeby.core.obd
  * SAE J1939 support.
  *
  * J1939 uses 29-bit CAN identifiers with priority, PGN and source address.
- * The app supports DM1/DM2/DM3/DM4/DM11/DM12 and PGN requests. Transport of
- * multi-packet messages is J1939 TP (RTS/CTS/EOMA), which is distinct from
- * ISO-TP and handled here.
+ * These helpers decode individual messages and TP transfers, not a live OBD
+ * transport. J1939 TP is distinct from ISO-TP.
  */
 data class J1939Id(
     val priority: Int,
@@ -14,28 +13,28 @@ data class J1939Id(
     val destination: Int?,
     val source: Int,
 ) {
-    val raw: Int
-        get() {
-            val dp = (pgn ushr 16) and 0x01
-            val pf = (pgn ushr 8) and 0xFF
-            val ps = if (pf < 240) (destination ?: 0) else (pgn and 0xFF)
-            return ((priority and 0x07) shl 26) or (dp shl 25) or (pf shl 16) or (ps shl 8) or source
+    init {
+        require(priority in 0..7 && source in 0..0xFF && pgn in 0..0x3FFFF)
+        val addressed = ((pgn ushr 8) and 0xFF) < 240
+        if (addressed) {
+            require(destination != null && destination in 0..0xFF && (pgn and 0xFF) == 0)
+        } else {
+            require(destination == null)
         }
+    }
+
+    // Bits 25 and 24 are the extended/reserved page and data page, in
+    // that order. Both are part of the 18-bit PGN, not the priority.
+    val raw: Int
+        get() = (priority shl 26) or (pgn shl 8) or ((destination ?: 0) shl 8) or source
 
     companion object {
         fun parse(raw: Int): J1939Id {
-            val priority = (raw ushr 26) and 0x07
-            val dp = (raw ushr 25) and 0x01
-            val pf = (raw ushr 16) and 0xFF
-            val ps = (raw ushr 8) and 0xFF
-            val source = raw and 0xFF
-            val pgn = if (pf < 240) {
-                (dp shl 16) or (pf shl 8)
-            } else {
-                (dp shl 16) or (pf shl 8) or ps
-            }
-            val destination = if (pf < 240) ps else null
-            return J1939Id(priority, pgn, destination, source)
+            require(raw in 0..0x1FFFFFFF) { "Expected a 29-bit identifier" }
+            val addressed = ((raw ushr 16) and 0xFF) < 240
+            val mask = if (addressed) 0x3FF00 else 0x3FFFF
+            val destination = if (addressed) (raw ushr 8) and 0xFF else null
+            return J1939Id(raw ushr 26, (raw ushr 8) and mask, destination, raw and 0xFF)
         }
     }
 }
@@ -70,15 +69,14 @@ data class J1939Dtc(
          *
          * J1939-73 has two encodings in the field and both appear in real
          * traffic: an unused slot is sometimes all ones (SPN 0x7FFFF, FMI 31)
-         * and sometimes all zeros (SPN 0, FMI 0). The second byte is covered by
-         * neither field, so it is not part of the test. Treating either as a
+         * and sometimes all zeros (SPN 0, FMI 0). Treating either as a
          * real fault shows phantom codes on a healthy ECU.
          */
         fun isPlaceholder(spn: Int, fmi: Int): Boolean =
             (spn == 0x7FFFF && fmi == 31) || (spn == 0 && fmi == 0)
 
         fun parse(bytes: ByteArray, offset: Int = 0): J1939Dtc {
-            require(bytes.size >= offset + 4)
+            require(offset in 0..(bytes.size - 4))
             val b0 = bytes[offset].toInt() and 0xFF
             val b1 = bytes[offset + 1].toInt() and 0xFF
             val b2 = bytes[offset + 2].toInt() and 0xFF
@@ -104,7 +102,9 @@ data class J1939Dm1(
 ) {
     companion object {
         fun parse(data: ByteArray): J1939Dm1 {
-            val lampByte = data.getOrNull(0)?.toInt()?.and(0xFF) ?: 0
+            val padded = data.size == 8 && data.takeLast(2).all { it.toInt() == 0 || it.toInt() == -1 }
+            require(data.size % 4 == 2 || padded) { "Incomplete DM1 message" }
+            val lampByte = data[0].toInt() and 0xFF
             val dtcs = mutableListOf<J1939Dtc>()
             var offset = 2
             while (offset + 3 < data.size) {
@@ -161,33 +161,39 @@ object J1939TpCodec {
     const val CONTROL_BYTE_ABORT = 0xFF
 
     fun parse(data: ByteArray): J1939Tp? {
-        if (data.size < 8) return null
+        if (data.size != 8) return null
         val control = data[0].toInt() and 0xFF
+        val pgn = pgnFromBytes(data)
+        if (pgn > 0x3FFFF) return null
+        val size = (data[1].toInt() and 0xFF) or ((data[2].toInt() and 0xFF) shl 8)
+        val count = data[3].toInt() and 0xFF
+        val declaresSize = control == CONTROL_BYTE_RTS || control == CONTROL_BYTE_BAM || control == CONTROL_BYTE_EOMA
+        if (declaresSize && !validTransfer(size, count)) return null
         return when (control) {
             CONTROL_BYTE_RTS -> J1939Tp.RequestToSend(
-                messageSize = (data[1].toInt() and 0xFF) or ((data[2].toInt() and 0xFF) shl 8),
-                packets = data[3].toInt() and 0xFF,
+                messageSize = size,
+                packets = count,
                 maxPacketsPerCts = data[4].toInt() and 0xFF,
-                pgn = pgnFromBytes(data),
+                pgn = pgn,
             )
             CONTROL_BYTE_CTS -> J1939Tp.ClearToSend(
                 packets = data[1].toInt() and 0xFF,
                 nextPacket = data[2].toInt() and 0xFF,
-                pgn = pgnFromBytes(data),
+                pgn = pgn,
             )
             CONTROL_BYTE_EOMA -> J1939Tp.EndOfMsgAck(
-                messageSize = (data[1].toInt() and 0xFF) or ((data[2].toInt() and 0xFF) shl 8),
-                packets = data[3].toInt() and 0xFF,
-                pgn = pgnFromBytes(data),
+                messageSize = size,
+                packets = count,
+                pgn = pgn,
             )
             CONTROL_BYTE_BAM -> J1939Tp.Bam(
-                messageSize = (data[1].toInt() and 0xFF) or ((data[2].toInt() and 0xFF) shl 8),
-                packets = data[3].toInt() and 0xFF,
-                pgn = pgnFromBytes(data),
+                messageSize = size,
+                packets = count,
+                pgn = pgn,
             )
             CONTROL_BYTE_ABORT -> J1939Tp.Abort(
                 reason = data[1].toInt() and 0xFF,
-                pgn = pgnFromBytes(data),
+                pgn = pgn,
             )
             else -> null
         }
@@ -209,24 +215,39 @@ object J1939TpCodec {
             ((data[7].toInt() and 0xFF) shl 16)
 }
 
-/** Reassembles J1939 TP.DT packets for a multi-packet PGN. */
+private const val TP_BYTES = 7
+
+private fun validTransfer(size: Int, count: Int): Boolean =
+    size in 9..(255 * TP_BYTES) && count == (size + TP_BYTES - 1) / TP_BYTES
+
+/** Reassemble one announced TP transfer, never filling gaps with invented zero bytes. */
 class J1939Reassembler(private val expectedPackets: Int, private val totalBytes: Int) {
+    init {
+        require(validTransfer(totalBytes, expectedPackets)) { "Inconsistent TP length and packet count" }
+    }
+
     private val packets = mutableMapOf<Int, ByteArray>()
+    private var invalid = false
 
     fun accept(sequence: Int, data: ByteArray): Boolean {
-        if (sequence !in 1..expectedPackets) return false
-        packets[sequence] = data.copyOf()
-        return packets.size >= expectedPackets
+        if (invalid || sequence !in 1..expectedPackets) return false
+        val required = minOf(TP_BYTES, totalBytes - (sequence - 1) * TP_BYTES)
+        if (data.size !in required..TP_BYTES) {
+            invalid = true
+            return false
+        }
+        val payload = data.copyOf(required)
+        val previous = packets[sequence]
+        if (previous != null && !previous.contentEquals(payload)) invalid = true
+        packets[sequence] = payload
+        return !invalid && packets.size == expectedPackets
     }
 
     fun assemble(): ByteArray? {
-        if (packets.size < expectedPackets) return null
-        val out = mutableListOf<Byte>()
-        for (seq in 1..expectedPackets) {
-            val packet = packets[seq] ?: return null
-            out.addAll(packet.toList())
-        }
-        return out.toByteArray().copyOf(totalBytes)
+        if (invalid || packets.size != expectedPackets) return null
+        val result = ByteArray(totalBytes)
+        for ((sequence, payload) in packets) payload.copyInto(result, (sequence - 1) * TP_BYTES)
+        return result
     }
 
     val receivedPackets: Int get() = packets.size

@@ -142,21 +142,21 @@ class J1939Test {
 
     @Test
     fun `parse BAM`() {
-        val tp = J1939TpCodec.parse(tpFrame(0x20, 0x14, 0x00, 0x05, 0xFF, 0xCA, 0xFE, 0x00))
+        val tp = J1939TpCodec.parse(tpFrame(0x20, 0x14, 0x00, 0x03, 0xFF, 0xCA, 0xFE, 0x00))
         assertTrue(tp is J1939Tp.Bam)
         val bam = tp as J1939Tp.Bam
         assertEquals(20, bam.messageSize)
-        assertEquals(5, bam.packets)
+        assertEquals(3, bam.packets)
         assertEquals(0xFECA, bam.pgn)
     }
 
     @Test
     fun `parse RTS`() {
-        val tp = J1939TpCodec.parse(tpFrame(0x10, 0x20, 0x00, 0x08, 0x04, 0xCB, 0xFE, 0x00))
+        val tp = J1939TpCodec.parse(tpFrame(0x10, 0x20, 0x00, 0x05, 0x04, 0xCB, 0xFE, 0x00))
         assertTrue(tp is J1939Tp.RequestToSend)
         val rts = tp as J1939Tp.RequestToSend
         assertEquals(32, rts.messageSize)
-        assertEquals(8, rts.packets)
+        assertEquals(5, rts.packets)
         assertEquals(4, rts.maxPacketsPerCts)
         assertEquals(0xFECB, rts.pgn)
     }

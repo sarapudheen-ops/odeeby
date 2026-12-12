@@ -54,19 +54,11 @@ object KlineFraming {
         includeLength: Boolean = true,
     ): ByteArray {
         require(target in 0..0xFF && source in 0..0xFF)
-        val header = if (includeLength) {
-            byteArrayOf(
-                (0x80 or (payload.size and 0x3F)).toByte(),
-                target.toByte(),
-                source.toByte(),
-            )
-        } else {
-            byteArrayOf(
-                (0xC0 or (payload.size and 0x3F)).toByte(),
-                target.toByte(),
-                source.toByte(),
-            )
-        }
+        require(payload.size in 1..0x3F) { "KWP short header requires 1 to 63 payload bytes" }
+        // The old boolean selects physical vs functional addressing, not
+        // whether length can be omitted: both short formats carry length.
+        val format = if (includeLength) 0x80 else 0xC0
+        val header = byteArrayOf((format or payload.size).toByte(), target.toByte(), source.toByte())
         return withChecksum(header + payload)
     }
 
@@ -82,7 +74,9 @@ object KlineFraming {
         if (!verifyChecksum(frame)) return null
         val payloadStart = format.headerBytes
         val payloadEnd = frame.size - 1
-        if (payloadEnd < payloadStart) return null
+        // This codec implements only the short length form. A zero length
+        // means an additional length byte, not an empty message.
+        if (format != Format.ISO_9141 && (frame[0].toInt() and 0x3F) != payloadEnd - payloadStart) return null
         return frame.copyOfRange(payloadStart, payloadEnd)
     }
 }
@@ -157,12 +151,12 @@ object KwpCodec {
         if (payload.isEmpty()) return KwpResponse.Raw(payload)
         val first = payload[0].toInt() and 0xFF
         if (first == 0x7F) {
-            if (payload.size < 3) return KwpResponse.Raw(payload)
+            if (payload.size != 3) return KwpResponse.Raw(payload)
             val service = KwpService.fromId(payload[1].toInt() and 0xFF)
             val error = payload[2].toInt() and 0xFF
             return KwpResponse.Negative(service, error, kwpError(error))
         }
-        val service = KwpService.fromId(first - 0x40)
+        val service = KwpService.fromId(first - 0x40) ?: return KwpResponse.Raw(payload)
         return KwpResponse.Positive(service, payload.copyOfRange(1, payload.size))
     }
 

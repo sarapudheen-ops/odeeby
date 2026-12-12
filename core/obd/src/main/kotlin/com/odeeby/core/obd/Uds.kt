@@ -96,13 +96,13 @@ sealed interface UdsResponse {
     val service: UdsService?
 
     data class Positive(
-        override val service: UdsService?,
+        override val service: UdsService,
         val data: ByteArray,
     ) : UdsResponse {
         override fun equals(other: Any?): Boolean =
             other is Positive && service == other.service && data.contentEquals(other.data)
 
-        override fun hashCode(): Int = 31 * (service?.hashCode() ?: 0) + data.contentHashCode()
+        override fun hashCode(): Int = 31 * service.hashCode() + data.contentHashCode()
     }
 
     data class Negative(
@@ -130,24 +130,40 @@ sealed interface UdsResponse {
 
 object UdsCodec {
 
-    /** Parses a reassembled UDS payload into a typed response. */
-    fun parse(payload: ByteArray): UdsResponse {
+    /** Unknown SIDs, echoes and unverified shapes are raw evidence, not positive replies. */
+    fun parse(payload: ByteArray, request: ByteArray? = null): UdsResponse {
         if (payload.isEmpty()) return UdsResponse.Empty
         val first = payload[0].toInt() and 0xFF
-        if (first == 0x7F) {
-            if (payload.size < 3) return UdsResponse.Raw(payload)
-            val service = UdsService.fromId(payload[1].toInt() and 0xFF)
-            val nrcCode = payload[2].toInt() and 0xFF
-            val nrc = Nrc.fromCode(nrcCode)
-            return UdsResponse.Negative(
-                service = service,
-                nrc = nrc,
-                rawNrc = nrcCode,
-                responsePending = nrcCode == Nrc.REQUEST_CORRECTLY_RECEIVED_RESPONSE_PENDING.code,
-            )
+        if (first == 0x7F) return negative(payload, request)
+        val service = UdsService.fromId(first - 0x40) ?: return UdsResponse.Raw(payload)
+        if (request != null && request.firstOrNull() != service.id.toByte()) return UdsResponse.Raw(payload)
+        val valid = when (service) {
+            UdsService.READ_DATA_BY_IDENTIFIER -> payload.size >= 4 && echoes(payload, request, 2)
+            UdsService.READ_DTC_INFORMATION -> validDtcReport(payload) && echoes(payload, request, 1)
+            UdsService.TESTER_PRESENT -> payload.size == 2 && payload[1].toInt() == 0 && echoes(payload, request, 1)
+            UdsService.DIAGNOSTIC_SESSION_CONTROL -> payload.size == 6 && echoes(payload, request, 1)
+            else -> false // No verified decoder for this service yet.
         }
-        val service = UdsService.fromId(first - 0x40)
+        if (!valid) return UdsResponse.Raw(payload)
         return UdsResponse.Positive(service, payload.copyOfRange(1, payload.size))
+    }
+
+    private fun negative(payload: ByteArray, request: ByteArray?): UdsResponse {
+        if (payload.size != 3) return UdsResponse.Raw(payload)
+        if (request != null && request.firstOrNull() != payload[1]) return UdsResponse.Raw(payload)
+        val service = UdsService.fromId(payload[1].toInt() and 0xFF) ?: return UdsResponse.Raw(payload)
+        val nrcCode = payload[2].toInt() and 0xFF
+        val nrc = Nrc.fromCode(nrcCode)
+        return UdsResponse.Negative(service, nrc, nrcCode, nrc == Nrc.REQUEST_CORRECTLY_RECEIVED_RESPONSE_PENDING)
+    }
+
+    private fun echoes(payload: ByteArray, request: ByteArray?, length: Int): Boolean =
+        request == null || (1..length).all { request.getOrNull(it) == payload[it] }
+
+    private fun validDtcReport(payload: ByteArray): Boolean = when (payload.getOrNull(1)?.toInt()) {
+        0x01 -> payload.size == 6
+        0x02, 0x0A -> payload.size >= 3 && (payload.size - 3) % 4 == 0
+        else -> false
     }
 
     /** Builds a read-data-by-identifier request for one or more DIDs. */
@@ -245,15 +261,17 @@ value class DtcStatus(val byte: Int) {
 
 object UdsDtcParser {
 
-    /** Parses a 19 02 / 19 0A response (after the 0x59 service byte). */
+    /**
+     * Parses a 19 02 / 19 0A response, with or without the leading 0x59 SID.
+     * A verified empty list still has a report type and status availability mask.
+     * @throws IllegalArgumentException for incomplete or unrelated data.
+     */
     fun parseDtcList(data: ByteArray): List<UdsDtcRecord> {
-        if (data.isEmpty()) return emptyList()
-        var offset = 0
-        // Optional 0x59 (ReadDTCInformation positive response SID).
-        if ((data[0].toInt() and 0xFF) == 0x59) offset++
-        // Optional report type (0x01, 0x02, 0x06, 0x0A ...) and the
-        // statusAvailabilityMask that follows it.
-        if (offset < data.size && (data[offset].toInt() and 0xFF) in DTC_REPORT_TYPES) offset += 2
+        val start = if (data.firstOrNull()?.toInt() == 0x59) 1 else 0
+        val report = data.getOrNull(start)?.toInt()
+        require(report == 0x02 || report == 0x0A) { "Expected a DTC list report" }
+        var offset = start + 2
+        require(data.size >= offset && (data.size - offset) % 4 == 0) { "Incomplete DTC list" }
         val records = mutableListOf<UdsDtcRecord>()
         // Each record is exactly four bytes: three DTC bytes then the
         // status-of-DTC byte. The DTC's low byte is its failure type byte.
@@ -274,9 +292,6 @@ object UdsDtcParser {
         }
         return records
     }
-
-    /** Report types whose body is followed by a statusAvailabilityMask. */
-    private val DTC_REPORT_TYPES = setOf(0x01, 0x02, 0x06, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E)
 
     /**
      * 3-byte UDS DTC -> P/C/B/U + four hex digits.

@@ -1,7 +1,7 @@
 package com.odeeby.core.simulator
 
 /**
- * How a real vLinker MC+ prints an ECU answer.
+ * Synthetic examples of MC+ response formatting. Still needs hardware captures.
  *
  * Kept separate from [FakeAdapter] and free of any coroutine so the framing
  * itself can be tested directly, line for line, against the shapes a real
@@ -23,6 +23,7 @@ object AdapterFraming {
      */
     fun canFrames(payload: ByteArray): List<ByteArray> {
         if (payload.isEmpty()) return emptyList()
+        require(payload.size <= 0xFFF)
         if (payload.size <= 7) {
             val frame = ByteArray(8)
             frame[0] = payload.size.toByte()
@@ -51,6 +52,7 @@ object AdapterFraming {
 
     /** The `n:` segments a real adapter prints when headers are off. */
     fun stnSegments(payload: ByteArray): List<String> {
+        require(payload.size in 1..0xFFF)
         val lines = mutableListOf("%03X".format(payload.size))
         // The adapter has removed the ISO-TP PCI bytes before numbering segments.
         var offset = 0
@@ -71,7 +73,10 @@ object AdapterFraming {
      */
     fun legacyHeader(protocol: String, address: Int, dataLength: Int): ByteArray = when (protocol.trim()) {
         "1" -> byteArrayOf(0x41, 0x6B, address.toByte())
-        "4", "5" -> byteArrayOf((0x80 or dataLength).toByte(), 0xF1.toByte(), address.toByte())
+        "4", "5" -> {
+            require(dataLength in 1..63)
+            byteArrayOf((0x80 or dataLength).toByte(), 0xF1.toByte(), address.toByte())
+        }
         else -> byteArrayOf(0x48, 0x6B, address.toByte())
     }
 
