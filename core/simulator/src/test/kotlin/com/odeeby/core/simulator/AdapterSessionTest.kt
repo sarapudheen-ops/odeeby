@@ -104,7 +104,7 @@ class AdapterSessionTest {
         // Nothing in the self-test may be a write: all probes are read-only.
         val payloads = fake.written.drop(probeStart)
             .filter { it.isNotBlank() && !it.startsWith("AT") && !it.startsWith("ST") && !it.startsWith("VT") }
-        val allowedPuts = setOf("0100", "22F190", "00FECA", "3E00") + SelfTestReport.CAPTURE_REQUESTS
+        val allowedPuts = SelfTestReport.CAPTURE_REQUESTS
         assertTrue(
             "unexpected payload: " + payloads.filterNot { it in allowedPuts },
             payloads.all { it in allowedPuts },

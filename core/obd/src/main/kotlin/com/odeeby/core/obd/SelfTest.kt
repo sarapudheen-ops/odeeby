@@ -163,7 +163,7 @@ class AdapterSelfTest(
         val started = clock()
         val original = checkNotNull(session.protocol.value) { "No verified protocol. Reconnect before testing." }
         check(original.supportsObdReads) { "No standard read format for this preset." }
-        val voltage = session.exchange("ATRV").firstLine
+        val voltage = session.query("ATRV")
         check((AdapterManager.parseVoltage(voltage) ?: 0.0) >= AdapterState.VOLTAGE_WARN) {
             "Self-test requires a verified battery reading of at least 12 V."
         }
@@ -206,33 +206,32 @@ class AdapterSelfTest(
             // ATH1/ATCAF1 are settings acknowledged at restoration, not queries.
             // Read the actual protocol again rather than stamping an old answer
             // on every entry, and abort if it changed under us.
-            check(session.readSelector(original) == selector) { "Protocol changed during capture" }
+            session.readSelector(original, selector)
             val state = mapOf(
-                "ATDP" to session.exchange("ATDP").firstLine,
-                "ATDPN" to if (original.source == ProtocolSource.ELM) selector else session.exchange("ATDPN").firstLine,
+                "ATDP" to session.query("ATDP").orEmpty(),
+                "ATDPN" to if (original.source == ProtocolSource.ELM) selector else session.query("ATDPN").orEmpty(),
                 "ATH1" to "OK (restore)",
                 "ATCAF1" to "OK (restore)",
             )
-            CaptureEntry(request, state, session.exchange(request).lines)
+            CaptureEntry(request, state, session.capture(request).lines)
         }
 
     private suspend fun testOne(protocol: Protocol): SelfTestEntry {
         val started = clock()
         val selection = if (protocol.source != ProtocolSource.VT) session.selectPreset(protocol) else null
         val selected = selection?.acknowledged == true
-        val stprs = if (selected && protocol.source == ProtocolSource.STN) session.exchange("STPRS").firstLine else null
-        val atdp = if (selected) session.exchange("ATDP").firstLine else null
-        val dpn = if (selected) session.exchange("ATDPN").firstLine else null
-        val note = when {
-            selection == null -> "Unverified vendor selector; not sent."
-            selection.unsupported -> "Selector not supported by this adapter."
-            !selected -> "Selector was not acknowledged."
-            !protocol.supportsObdReads -> "No verified request framing; vehicle probe skipped."
-            protocol.source == ProtocolSource.STN && stprs != protocol.preset -> "Preset could not be verified."
-            protocol.source == ProtocolSource.ELM && protocol.preset != "0" && dpn != protocol.preset -> "Preset could not be verified."
-            else -> null
-        }
-        val probe = if (note == null) runProbe(protocol) else ProbeResult("none", "", emptyList(), false, false, 0)
+        val stprs = if (selected && protocol.source == ProtocolSource.STN) session.query("STPRS") else null
+        val dpn = if (selected) session.query("ATDPN") else null
+        val automatic = protocol.id == "elm-0"
+        val note = selectionProblem(protocol, selection, stprs, dpn)
+        val reply = if (note == null) session.probe(protocol) else null
+        // ATSP0 negotiates on the first request. Parse with the resulting
+        // framing and report that selector, not the pre-probe A0 placeholder.
+        val detected = if (automatic && reply != null) session.query("ATDPN") else dpn
+        val bus = if (automatic) busFamilyOfDpn(detected.orEmpty()) else protocol.bus
+        val verified = !automatic || isAutomaticObd(detected)
+        val response = if (verified && reply != null) ObdReply.parse(reply, bus) else null
+        val atdp = if (selected) session.query("ATDP") else null
         return SelfTestEntry(
             protocolId = protocol.id,
             displayName = protocol.displayName,
@@ -241,21 +240,38 @@ class AdapterSelfTest(
             selected = selected,
             stprs = stprs,
             atdp = atdp,
-            atdpn = dpn,
-            probe = probe,
+            atdpn = detected,
+            probe = probeResult(reply, response),
             elapsedMs = (clock() - started).coerceAtLeast(0),
-            note = note,
+            note = note ?: probeNote(response),
         )
     }
 
-    private suspend fun runProbe(protocol: Protocol): ProbeResult {
-        val started = clock()
-        val reply = session.exchange("0100", AdapterCommand.LONG_TIMEOUT_MS)
-        val response = ResponseAssembler.assemble(reply.reply, protocol.bus)
-        val positive = response.answers.any { answer ->
-            val payload = answer.payload
-            payload.size == 6 && payload[0].toInt() == 0x41 && payload[1].toInt() == 0
-        }
-        return ProbeResult("obd-mode01", "0100", reply.lines, positive, reply.timedOut, (clock() - started).coerceAtLeast(0))
+    private fun selectionProblem(protocol: Protocol, selection: CommandResult?, stprs: String?, dpn: String?): String? = when {
+        selection == null -> "Unverified vendor selector; not sent."
+        selection.unsupported -> "Selector not supported by this adapter."
+        !selection.acknowledged -> "Selector was not acknowledged."
+        !protocol.supportsObdReads -> "No verified request framing; vehicle probe skipped."
+        protocol.source == ProtocolSource.STN && stprs != protocol.preset -> "Preset could not be verified."
+        protocol.id == "elm-0" -> if (dpn == "0" || dpn == "A0" || isAutomaticObd(dpn)) null else "Automatic selection unverified."
+        protocol.source == ProtocolSource.ELM && dpn != protocol.preset -> "Preset could not be verified."
+        else -> null
+    }
+
+    private fun probeNote(response: ObdReply?): String? {
+        if (response == null) return "No automatic OBD protocol confirmed."
+        return response.issues.firstOrNull()?.let { "Probe: ${it.state.name.lowercase().replace('_', ' ')}." }
+    }
+
+    private fun probeResult(reply: CommandResult?, response: ObdReply?): ProbeResult {
+        if (reply == null) return ProbeResult("none", "", emptyList(), false, false, 0)
+        return ProbeResult(
+            "obd-mode01",
+            reply.command,
+            reply.lines,
+            !response?.answers.isNullOrEmpty(),
+            reply.timedOut,
+            reply.elapsedMs,
+        )
     }
 }

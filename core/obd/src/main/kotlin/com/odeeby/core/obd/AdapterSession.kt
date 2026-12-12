@@ -1,5 +1,6 @@
 package com.odeeby.core.obd
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -68,6 +69,7 @@ class AdapterSession(
     val protocol: StateFlow<Protocol?> = _protocol.asStateFlow()
     private var header: String? = null
     private var receiveFilter: String? = null
+    private var negotiatedSelector: String? = null
 
     @Volatile
     var activeBus: BusFamily = BusFamily.UNKNOWN
@@ -99,8 +101,7 @@ class AdapterSession(
     }
 
     private fun canRead(command: String): Boolean {
-        val selected = _protocol.value
-        if (selected != null && !selected.supportsObdReads) return false
+        if (_protocol.value?.supportsObdReads != true) return false
         if (activeBus == BusFamily.J1939 || activeBus == BusFamily.USER_CAN) return false
         return when (command.take(2)) {
             "19", "22" -> activeBus.framing == BusFraming.CAN
@@ -183,29 +184,55 @@ class AdapterSession(
     }
 
     private fun recordDetection(dpn: String?) {
+        negotiatedSelector = dpn
         activeBus = busFamilyOfDpn(dpn.orEmpty())
         busDetectionSource = if (isNoProtocol(dpn.orEmpty())) "no protocol reported" else "ATDPN=$dpn"
     }
 
-    private suspend fun query(command: String): String? {
-        val result = exchange(command)
-        return result.reply.singleOrNull()?.takeIf { result.hasResponse }
+    // The sweep already owns the operation lock. It can ask for information,
+    // a single fixed probe on an eligible preset, or validated OBD captures;
+    // it never receives an unchecked send primitive.
+    internal suspend fun query(command: String): String? {
+        require(CommandBlocklist.isAdapterQuery(command))
+        return exchange(command).singleData
+    }
+
+    internal suspend fun probe(protocol: Protocol): CommandResult {
+        require(Protocols.byId(protocol.id) == protocol && protocol.supportsObdReads)
+        return exchange("0100", AdapterCommand.LONG_TIMEOUT_MS)
+    }
+
+    internal suspend fun capture(request: String): CommandResult {
+        require(CommandBlocklist.isObdRead(request) && canRead(request))
+        return exchange(request)
     }
 
     /** Configuration and sweep operations only. The caller must own [exclusive]. */
-    internal suspend fun exchange(text: String, timeoutMs: Long = AdapterCommand.DEFAULT_TIMEOUT_MS): CommandResult {
+    private suspend fun exchange(text: String, timeoutMs: Long = AdapterCommand.DEFAULT_TIMEOUT_MS): CommandResult {
         check(isOpen) { "Adapter disconnected" }
         val result = queue.send(text, timeoutMs)
         check(result.completed && isOpen) { result.error ?: "Adapter disconnected" }
         return result
     }
 
-    suspend fun selectProtocol(protocol: Protocol): CommandResult = exclusive { select(protocol) }
+    // The adapter might already have applied a setting when the caller is
+    // cancelled. Without the acknowledgement the previous state is unsafe.
+    private suspend fun configure(block: suspend () -> CommandResult): CommandResult = exclusive {
+        try {
+            block()
+        } catch (cancelled: CancellationException) {
+            close()
+            throw cancelled
+        }
+    }
+
+    suspend fun selectProtocol(protocol: Protocol): CommandResult = configure { select(protocol) }
 
     private suspend fun select(protocol: Protocol): CommandResult {
         val result = selectPreset(protocol)
         if (result.acknowledged) {
             _protocol.value = protocol
+            negotiatedSelector = null
             activeBus = protocol.bus
             busDetectionSource = if (activeBus == BusFamily.UNKNOWN) null else "selected protocol ${protocol.id}"
         }
@@ -217,24 +244,28 @@ class AdapterSession(
         return exchange(Protocols.selectCommand(protocol))
     }
 
-    suspend fun setHeader(header: String): CommandResult = exclusive {
+    suspend fun setHeader(header: String): CommandResult = configure {
         require(ADDRESS.matches(header))
         exchange("ATSH$header").also { if (it.acknowledged) this.header = header }
     }
 
-    suspend fun setReceiveFilter(filter: String?): CommandResult = exclusive {
+    suspend fun setReceiveFilter(filter: String?): CommandResult = configure {
         require(filter == null || ADDRESS.matches(filter))
         exchange(if (filter == null) "ATAR" else "ATCRA$filter").also { if (it.acknowledged) receiveFilter = filter }
     }
 
     /** Never infer the original bit rate, init variant or auto selection from a bus family. */
-    internal suspend fun readSelector(original: Protocol): String {
+    internal suspend fun readSelector(original: Protocol, expected: String? = negotiatedSelector): String {
         val selector = if (original.source == ProtocolSource.STN) query("STPRS") else query("ATDPN")
-        val matches = when {
-            original.id == "elm-0" -> selector?.matches(AUTO_DPN) == true
-            else -> selector == original.preset
+        val matches = if (original.id == "elm-0") {
+            isAutomaticObd(selector) && (expected == null || selector == expected)
+        } else {
+            selector == original.preset
         }
-        check(matches) { "Cannot verify the starting protocol. Reconnect the adapter." }
+        if (!matches) {
+            close()
+            error("Cannot verify the active protocol. Reconnect the adapter.")
+        }
         return requireNotNull(selector)
     }
 
@@ -246,7 +277,7 @@ class AdapterSession(
             header?.let { check(exchange("ATSH$it").acknowledged) }
             receiveFilter?.let { check(exchange("ATCRA$it").acknowledged) }
             if (original.id == "elm-0") exchange("0100", AdapterCommand.LONG_TIMEOUT_MS)
-            check(readSelector(original) == selector)
+            readSelector(original, selector)
             if (original.id == "elm-0") recordDetection(selector)
         } catch (e: Exception) {
             close()
@@ -257,7 +288,6 @@ class AdapterSession(
     private companion object {
         val nextId = AtomicLong()
         val ADDRESS = Regex("(?:[0-7][0-9A-F]{2}|[0-9A-F]{6}|[01][0-9A-F]{7})")
-        val AUTO_DPN = Regex("A[1-9A-C]")
         val SKIPPED_MACROS = listOf("VTTOST", "VTVLCW", "VTIMSP", "VTIIAP", "VTISOSI", "VTP291", "VTISO", "VTBR", "VTFACT", "VTBOOT")
     }
 }

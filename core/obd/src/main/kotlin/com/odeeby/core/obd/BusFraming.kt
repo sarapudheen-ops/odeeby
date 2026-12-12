@@ -56,3 +56,6 @@ fun isNoProtocol(answer: String): Boolean {
     val text = answer.trim().uppercase()
     return text.isEmpty() || text == "0" || text == "A0" || "AUTO" in text || "NO DATA" in text
 }
+
+/** Automatic J1939 (AA) and user-defined CAN (AB/AC) are not OBD selections. */
+internal fun isAutomaticObd(answer: String?): Boolean = answer?.length == 2 && answer[0] == 'A' && answer[1] in '1'..'9'

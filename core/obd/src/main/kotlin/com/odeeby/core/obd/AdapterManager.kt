@@ -161,7 +161,7 @@ class AdapterManager(
     suspend fun refreshVoltage(): Double? = currentSession?.let { readVoltage(it) }
 
     private suspend fun readVoltage(created: AdapterSession): Double? {
-        val volts = parseVoltage(created.sendRaw("ATRV").firstLine)
+        val volts = parseVoltage(created.sendRaw("ATRV").singleData)
         updateLive(created) { it.copy(voltage = volts) }
         return volts.takeIf { currentSession === created }
     }
@@ -211,12 +211,12 @@ class AdapterManager(
     companion object {
         const val VOLTAGE_POLL_MS = 5_000L
 
-        /** "12.6V", "12.6", "12,6V" -> 12.6. Never guesses. */
+        private val VOLTAGE = Regex("([0-9]{1,2}(?:[.,][0-9]{1,3})?) ?[Vv]?")
+
+        /** "12.6V", "12.6", "12,6V" -> 12.6. Reject exponents, type suffixes and unrelated digits. */
         fun parseVoltage(text: String?): Double? {
-            if (text == null) return null
-            val cleaned = text.trim().replace(',', '.').removeSuffix("V").removeSuffix("v").trim()
-            val value = cleaned.toDoubleOrNull() ?: return null
-            return value.takeIf { it in 0.0..30.0 }
+            val number = VOLTAGE.matchEntire(text.orEmpty().trim())?.groupValues?.get(1) ?: return null
+            return number.replace(',', '.').toDoubleOrNull()?.takeIf { it in 0.0..30.0 }
         }
     }
 }

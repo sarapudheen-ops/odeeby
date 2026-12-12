@@ -120,8 +120,11 @@ problem. The reference artifacts under
   The connection waits for subscription, then each write callback, using chunks of at
   most 20 bytes. Failed or interrupted exchanges require a new connection. Tests use
   simulated callbacks and blocking sockets; hardware/firmware compatibility is unverified.
-- **Adapter self-test (M1).** The app runs the full read-only preset sweep, shows progress,
-  and offers a text or JSON preview (`schemaVersion` 1.1). The summary omits adapter identity,
+- **Adapter self-test (M1).** The sweep requires one unambiguous reading of at least 12 V.
+  It verifies the original selector again after restoration and before each capture. A
+  mismatch closes the connection. Alternative bus labels share a test, not independent
+  confirmation of a pinout. Unverified VT macros are not sent. The screen offers a text
+  or JSON preview (`schemaVersion` 1.1). The summary omits adapter identity,
   raw replies and captures. **Include raw replies** adds the adapter data and standard reads.
   They may contain the VIN. Review the preview before copying to a trusted destination.
 - **Headers.** `ATH1` is on for the whole session and is not changed per read. ECU ids are

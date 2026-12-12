@@ -40,6 +40,12 @@ class SessionLifecycleTest {
             if (!intercept(text)) adapter.write(bytes)
         }
 
+        // ATI returns the injected deviceId verbatim, under the normal prompt.
+        suspend fun substitute(): Boolean {
+            adapter.write("ATI\r".encodeToByteArray())
+            return true
+        }
+
         suspend fun refuse(): Boolean {
             adapter.write("ATINVALID\r".encodeToByteArray())
             return true
@@ -199,6 +205,9 @@ class SessionLifecycleTest {
         assertTrue(manager.connect(link))
         val report = manager.runSelfTest()
         assertNotNull(report)
+        val automatic = requireNotNull(report).entries.single { it.protocolId == "elm-0" }
+        assertEquals("A6", automatic.atdpn)
+        assertTrue(automatic.probe.answered)
         assertEquals(1, link.sent.count { it == "STP51" })
         assertTrue(link.sent.none { it.startsWith("VT") && it != "VTVERS" })
         link.intercept = {
@@ -208,5 +217,105 @@ class SessionLifecycleTest {
         assertNull(manager.runSelfTest(listOf(preset("elm-1"))))
         assertFalse(manager.state.value.selfTestRunning)
         assertEquals("ATSP1", link.sent.last())
+    }
+
+    @Test
+    fun `vehicle traffic requires an acknowledged OBD selector even outside the UI`() = runTest {
+        val link = Link()
+        val session = AdapterSession(link, backgroundScope)
+        session.start()
+        assertTrue(session.sendRaw("010C").cancelled)
+        assertNull(ObdService(session).readPid(0x0C))
+        assertTrue(link.sent.isEmpty())
+        assertTrue(session.sendRaw("ATI").completed)
+        for (id in listOf("elm-a", "elm-b", "elm-c", "stn-31", "stn-32", "stn-51", "stn-61")) {
+            assertTrue(session.selectProtocol(preset(id)).acknowledged)
+            assertTrue(session.sendRaw("010C").cancelled)
+            assertTrue(session.sendRaw("22F190").cancelled)
+            assertNull(ObdService(session).readPid(0x0C))
+        }
+        assertTrue(link.adapter.busWrites.isEmpty())
+        session.close()
+    }
+
+    @Test
+    fun `an ambiguous or malformed voltage cannot authorize the sweep`() = runTest {
+        for (answer in listOf("12.6V\r10.5V", "12.6V\rERROR", "1.26E1V", "12.6fV")) {
+            val link = Link(FakeAdapter(deviceId = answer))
+            val manager = AdapterManager(backgroundScope)
+            assertTrue(manager.connect(link))
+            link.sent.clear()
+            link.intercept = { it == "ATRV" && link.substitute() }
+            assertNull(answer, manager.refreshVoltage())
+            assertNull(answer, manager.runSelfTest(listOf(preset("elm-1"))))
+            assertEquals(answer, listOf("ATRV", "ATRV"), link.sent)
+            manager.disconnect()
+        }
+    }
+
+    @Test
+    fun `a changed automatic selector retires the session before the next capture`() = runTest {
+        // A8 and A6 are both CAN 11-bit. Equal framing does not imply equal bit rate.
+        for (reply in listOf("A8", "AA", "AB", "A6\rERROR")) {
+            val link = Link(FakeAdapter(deviceId = reply))
+            val session = AdapterSession(link, backgroundScope)
+            assertTrue(session.initialize())
+            link.sent.clear()
+            var reads = 0
+            link.intercept = { it == "ATDPN" && ++reads == 4 && link.substitute() }
+            // Start, restore, first capture, then a different selector before RPM.
+            assertTrue(reply, runCatching { AdapterSelfTest(session).run(emptyList()) }.isFailure)
+            assertFalse(reply, session.isOpen)
+            assertEquals(reply, "ATDPN", link.sent.last())
+            assertFalse(reply, "010C" in link.sent)
+        }
+    }
+
+    @Test
+    fun `a non OBD auto result cannot be used for a sweep or standard capture`() = runTest {
+        for (dpn in listOf("AA", "AB", "AC")) {
+            val link = Link(FakeAdapter(deviceId = dpn))
+            link.intercept = { it == "ATDPN" && link.substitute() }
+            val session = AdapterSession(link, backgroundScope)
+            assertTrue(session.initialize())
+            link.sent.clear()
+            assertTrue(session.sendRaw("010C").cancelled)
+            assertTrue(dpn, runCatching { AdapterSelfTest(session).run(listOf(preset("elm-1"))) }.isFailure)
+            assertTrue(dpn, link.sent.none { it.startsWith("ATSP") || it.first().isDigit() })
+            session.close()
+        }
+    }
+
+    @Test
+    fun `conflicting protocol evidence suppresses the probe on the affected preset`() = runTest {
+        val link = Link(FakeAdapter(deviceId = "7\rERROR"))
+        val session = AdapterSession(link, backgroundScope)
+        assertTrue(session.initialize())
+        link.sent.clear()
+        link.intercept = { it == "ATDPN" && link.adapter.state.atSp == "7" && link.substitute() }
+        val report = AdapterSelfTest(session).run(listOf(preset("elm-7")))
+        assertEquals("none", report.entries.single().probe.kind)
+        assertFalse("0100" in link.sent.takeWhile { it != "ATSP0" })
+        assertTrue(session.isOpen)
+        session.close()
+    }
+
+    @Test
+    fun `abandoning a configuration change never leaves the previous routing available`() = runTest {
+        val link = Link()
+        val session = AdapterSession(link, backgroundScope)
+        assertTrue(session.initialize())
+        link.sent.clear()
+        link.intercept = { text ->
+            if (text == "ATSP7") CompletableDeferred<Unit>().await()
+            false
+        }
+        val change = launch { session.selectProtocol(preset("elm-7")) }
+        runCurrent()
+        assertEquals(listOf("ATSP7"), link.sent)
+        change.cancelAndJoin()
+        assertFalse(session.isOpen)
+        assertTrue(session.sendRaw("010C").cancelled)
+        assertEquals(listOf("ATSP7"), link.sent)
     }
 }

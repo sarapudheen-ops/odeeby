@@ -5,9 +5,8 @@ package com.odeeby.core.obd
  *
  * The STN preset numbering for MS-CAN and SW-CAN is *disputed*: OBDLink's
  * official reference says 51-54 = MS-CAN and 61-64 = SW-CAN, while an earlier
- * project used the opposite. Both maps are shipped as data; the correct one is
- * pinned by the owner after running the adapter self-test on real vehicles.
- * Nothing may assume one map is right.
+ * project used the opposite. Both maps are labels, not verified pinouts. The
+ * selector alone cannot establish which bus is actually in use.
  */
 enum class BusFamily {
     J1850_PWM,
@@ -46,8 +45,8 @@ data class PresetMapping(
 )
 
 /**
- * One selectable protocol entry. A single [id] is what the app remembers per
- * VIN; it is stable across releases even if the human-readable text changes.
+ * One protocol label. The [id] stays stable across releases even if its
+ * human-readable text changes. A selector can have more than one label.
  */
 data class Protocol(
     val id: String,
@@ -96,8 +95,7 @@ object Protocols {
 
     /**
      * OBDLink's official FRPM mapping: 51-54 = MS-CAN (125 kbit/s, pins 3/11).
-     * This is the documented mapping; [swCanFirstMapping] is the disputed
-     * alternative kept so both can be exercised on the self-test screen.
+     * This is the documented mapping; the self-test also labels the alternative.
      */
     val stnMsCanPresetsOfficial: List<Protocol> = listOf(
         stn("51", "STN MS-CAN 11/125 (official)", BusFamily.MS_CAN, "MS-CAN, 11-bit, 125 kbit/s, pins 3/11"),
@@ -114,34 +112,21 @@ object Protocols {
         stn("64", "STN SW-CAN 29/33.3 ISO-TP (official)", BusFamily.SW_CAN, "SW-CAN ISO-TP, 29-bit, 33.3 kbit/s"),
     )
 
-    /**
-     * Disputed alternative: the earlier puthus project used 51-54 for
-     * SW-CAN and 61-64 for MS-CAN. Kept as data so the self-test can compare
-     * both on a real vehicle. These are explicitly marked unverified.
-     */
-    val stnMsCanPresetsSwapped: List<Protocol> = stnSwCanPresetsOfficial.map { p ->
-        p.copy(
-            id = p.id + "-swapped",
-            displayName = p.displayName.replace("SW-CAN", "MS-CAN") + " [swapped map]",
-            bus = BusFamily.MS_CAN,
-            description = p.description.replace("SW-CAN", "MS-CAN"),
-            verifiedOnVehicle = false,
-            sourceDocumented = false,
-        )
-    }
+    // A hypothesis borrows the other bus's entire description, including its
+    // bit rate, but keeps the selector being disputed. It is not a second test.
+    val stnMsCanPresetsSwapped: List<Protocol> = stnSwCanPresetsOfficial.zip(stnMsCanPresetsOfficial, ::alternative)
+    val stnSwCanPresetsSwapped: List<Protocol> = stnMsCanPresetsOfficial.zip(stnSwCanPresetsOfficial, ::alternative)
 
-    val stnSwCanPresetsSwapped: List<Protocol> = stnMsCanPresetsOfficial.map { p ->
-        p.copy(
-            id = p.id + "-swapped",
-            displayName = p.displayName.replace("MS-CAN", "SW-CAN") + " [swapped map]",
-            bus = BusFamily.SW_CAN,
-            description = p.description.replace("MS-CAN", "SW-CAN"),
-            verifiedOnVehicle = false,
-            sourceDocumented = false,
-        )
-    }
+    private fun alternative(selector: Protocol, hypothesis: Protocol): Protocol = hypothesis.copy(
+        id = selector.id + "-swapped",
+        preset = selector.preset,
+        displayName = hypothesis.displayName.removeSuffix(" (official)") + " (alternative for STP${selector.preset})",
+        description = "Unverified alternative: ${hypothesis.description}",
+        verifiedOnVehicle = false,
+        sourceDocumented = false,
+    )
 
-    /** Vgate VT macro presets. Undocumented; probe, never require. */
+    /** Vgate VT macro presets. Undocumented; displayed but never sent. */
     val vtPresets: List<Protocol> = listOf(
         Protocol(
             "vt-291",

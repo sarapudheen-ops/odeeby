@@ -27,6 +27,18 @@ class ProtocolsTest {
     }
 
     @Test
+    fun `alternative labels do not claim the official pinout or the wrong bitrate`() {
+        val alternatives = Protocols.stnMsCanPresetsSwapped + Protocols.stnSwCanPresetsSwapped
+        for (entry in alternatives) {
+            val rate = if (entry.bus == BusFamily.MS_CAN) "125" else "33.3"
+            assertTrue(entry.displayName, "/$rate" in entry.displayName)
+            assertTrue(entry.description, "$rate kbit/s" in entry.description)
+            assertFalse("official" in entry.displayName)
+            assertTrue(Protocols.all.any { it.preset == entry.preset && it.bus != entry.bus })
+        }
+    }
+
+    @Test
     fun `select command uses the right command family`() {
         assertEquals("ATSP6", Protocols.selectCommand(Protocols.elmPresets.first { it.preset == "6" }))
         assertEquals("STP51", Protocols.selectCommand(Protocols.stnMsCanPresetsOfficial.first()))

@@ -55,6 +55,9 @@ data class CommandResult(
 
     val firstLine: String get() = reply.firstOrNull()?.trim().orEmpty()
 
+    /** A setting or measurement cannot be proven by just the first of several lines. */
+    internal val singleData: String? get() = reply.singleOrNull()?.trim()?.takeIf { completed && ResponseAssembler.statusWord(it) == null }
+
     val unsupported: Boolean get() = reply.any { it.trim() == "?" }
 
     val acknowledged: Boolean get() = completed && reply.singleOrNull()?.trim().equals("OK", ignoreCase = true)
