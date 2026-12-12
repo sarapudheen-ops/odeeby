@@ -106,8 +106,15 @@ index. Workshop profiles use shard 90. A newer database is refused, never replac
 is excluded from Android cloud backup. Android 12+ may transfer it directly to another device;
 this is not a guaranteed backup. There is no automatic merge with a future base catalog, or
 user-facing backup and restore yet. Do not uninstall or clear app data to troubleshoot a catalog
-problem. The reference artifacts under
-`carscanner_raw_db/` are not loaded by the app.
+problem.
+
+`python3 tools/verify_catalog.py` reproduces the size, digest, SQLite and count checks with
+about 140 MB of temporary storage. It also verifies both CSV inventories against the separate
+`carscanner_raw_db/` reference snapshot, which the app does not load. The archived digest
+list is unchanged: two README files and `manifest.csv` have checkout-specific hashes pinned
+in the verifier. The old `misc/Resources.resources` path maps to the byte-identical
+`misc/CarScannerMaui.Resources.resources`. This verifies the supplied snapshot, not its
+original extraction, licensing or accuracy on any particular vehicle.
 
 ## What works today
 

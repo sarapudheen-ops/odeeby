@@ -31,6 +31,9 @@ jobs:
       - name: Test CI tools
         run: python3 -m unittest discover -s tools
 
+      - name: Verify bundled catalog and archived resource inventory
+        run: python3 tools/verify_catalog.py
+
       - uses: ./.github/actions/setup-android
 
       - name: Assemble debug APK
