@@ -56,7 +56,11 @@ def launch_catalog(code):
     installed = adb("shell", "dumpsys", "package", PACKAGE)
     if not re.search(rf"\bversionCode={code}\b", installed):
         raise RuntimeError(f"Expected installed versionCode={code}")
-    adb("shell", "am", "start", "-W", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", PACKAGE)
+    # Launch the exact component already checked in both APK manifests. A
+    # package-only implicit start can require CATEGORY_DEFAULT, which a
+    # MAIN/LAUNCHER activity does not have to advertise.
+    adb("shell", "am", "start", "-W", "-a", "android.intent.action.MAIN",
+        "-c", "android.intent.category.LAUNCHER", "-n", f"{PACKAGE}/.MainActivity")
     wait_for("ODEEBY")
     wait_for("Database", tap=True)
 
