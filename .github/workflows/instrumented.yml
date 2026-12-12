@@ -66,8 +66,9 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
-          # The API 26 Google image can put a system crash dialog over the permission UI.
-          target: ${{ matrix.api == 26 && 'default' || 'google_apis' }}
+          target: google_apis
+          # Use a phone profile with on-screen navigation rather than the generic AVD.
+          profile: pixel
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
@@ -106,9 +107,13 @@ jobs:
           def publish(title, path, fallback):
               source = pathlib.Path(path)
               lines = source.read_text(errors="replace").splitlines() if source.exists() else [fallback]
-              picked = [line for line in lines if interesting.search(line)][-8:]
-              if not picked:
-                  picked = lines[-8:]
+              # Include the exception type and the first stack frames even when the
+              # platform throws an exception with no message.
+              crashes = [i for i, line in enumerate(lines) if "FATAL EXCEPTION:" in line]
+              if crashes:
+                  picked = lines[crashes[-1]:crashes[-1] + 10]
+              else:
+                  picked = [line for line in lines if interesting.search(line)][-8:] or lines[-8:]
               for line in picked:
                   text = line.strip().replace("%", "%25").replace("\r", "%0D")
                   print(f"::error title={title}::{text[:900]}")
