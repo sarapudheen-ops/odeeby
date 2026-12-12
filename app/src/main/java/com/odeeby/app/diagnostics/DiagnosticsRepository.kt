@@ -141,7 +141,8 @@ class DiagnosticsRepository(
         val prior = active
         val sameSession = _snapshot.value.sessionId == service.sessionId
         // Drop redundant polls and button taps. A scan can preempt a live poll.
-        if (sameSession && prior != null && (!scan || prior.scan)) return null
+        val redundant = prior != null && (!scan || prior.scan)
+        if (sameSession && redundant) return null
         val flight = Flight(service, job, scan)
         active = flight
         prior?.job?.cancel()
@@ -263,9 +264,9 @@ class DiagnosticsRepository(
         val values = mutableMapOf<Int, PidValue>()
         val times = mutableMapOf<Int, Long>()
         val problems = mutableListOf<String>()
-        for (pid in pids.distinct()) {
+        val targets = pids.distinct().filter { !before.supportVerified || it in before.supported }
+        for (pid in targets) {
             if (!flight.service.isConnected) break
-            if (before.supportVerified && pid !in before.supported) continue
             val value = flight.service.readPid(pid)
             if (value != null) {
                 values[pid] = value

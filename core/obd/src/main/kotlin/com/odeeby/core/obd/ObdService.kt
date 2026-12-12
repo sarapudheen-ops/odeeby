@@ -214,8 +214,8 @@ class ObdService(
         val source = selected.ecuId
         val legacy = selected.framing == BusFraming.LEGACY
         var info = VehicleInfo(null, null, emptyList(), emptyList(), null, supported, source)
-        for (type in ObdDecode.InfoType.entries) {
-            if (type.pid !in supported || (legacy && type.countPid !in supported)) continue
+        val advertised = ObdDecode.InfoType.entries.filter { it.pid in supported && (!legacy || it.countPid in supported) }
+        for (type in advertised) {
             val items = identityItems(type, legacy)
             val data = items[source] ?: continue
             info = when (type) {
