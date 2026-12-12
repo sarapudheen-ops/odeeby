@@ -75,7 +75,7 @@
       "required": ["id", "name", "address", "provenance"],
       "additionalProperties": false,
       "properties": {
-        "id": { "type": "string" },
+        "id": { "type": "string", "minLength": 1 },
         "name": { "type": "string", "minLength": 1 },
         "address": { "type": "string", "pattern": "^[0-9A-Fa-f]{3,8}$" },
         "bus": { "type": "string", "enum": ["HS-CAN", "MS-CAN", "SW-CAN", "K-LINE", "J1850", "J1939"] },

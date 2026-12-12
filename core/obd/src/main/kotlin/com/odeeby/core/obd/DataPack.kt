@@ -7,6 +7,8 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
+import java.time.LocalDate
+import java.time.format.DateTimeParseException
 
 /**
  * Data pack model and all-or-nothing import validation.
@@ -127,8 +129,8 @@ object DataPackValidator {
         requireString(root, "version", "$", errors) { value ->
             expect(versionPattern.matches(value), "must be semantic version x.y.z")
         }
-        optionalString(root, "displayName", "$", errors, maxLength = 120)
-        optionalString(root, "brand", "$", errors, maxLength = 80)
+        optionalString(root, "displayName", "$", errors, maxLength = 120) { expect(it.isNotEmpty(), "must not be empty") }
+        optionalString(root, "brand", "$", errors, maxLength = 80) { expect(it.isNotEmpty(), "must not be empty") }
         validateProvenance(root["provenance"], "$.provenance", errors)
 
         validateArray(root, "pids", "$", errors) { element, path -> validatePid(element, path, errors) }
@@ -203,11 +205,17 @@ object DataPackValidator {
         rejectUnknown(element, setOf("source", "license", "date", "verification", "notes"), path, errors)
         requireString(element, "source", path, errors) { value -> expect(value.isNotEmpty(), "must not be empty") }
         requireString(element, "license", path, errors) { value -> expect(value.isNotEmpty(), "must not be empty") }
-        requireString(element, "date", path, errors) { value -> expect(datePattern.matches(value), "must be YYYY-MM-DD") }
+        requireString(element, "date", path, errors) { value -> expect(validDate(value), "must be a valid YYYY-MM-DD date") }
         requireString(element, "verification", path, errors) { value ->
             expect(value in verifications, "must be one of $verifications")
         }
         optionalString(element, "notes", path, errors)
+    }
+
+    private fun validDate(text: String): Boolean = try {
+        datePattern.matches(text) && LocalDate.parse(text).year > 0
+    } catch (_: DateTimeParseException) {
+        false
     }
 
     private fun validateArray(
@@ -277,7 +285,7 @@ object DataPackValidator {
             return
         }
         val value = primitive.content
-        if (maxLength != null && value.length > maxLength) {
+        if (maxLength != null && value.codePointCount(0, value.length) > maxLength) {
             errors.add(ImportError("$path.$key", "Must be at most $maxLength characters"))
         }
         val result = check(value)
@@ -313,7 +321,7 @@ object DataPackValidator {
     ) {
         val element = obj[key] ?: return
         val primitive = element as? JsonPrimitive
-        if (primitive == null || primitive.isString || primitive.contentOrNull?.toDoubleOrNull() == null) {
+        if (primitive == null || primitive.isString || primitive.contentOrNull?.toDoubleOrNull()?.isFinite() != true) {
             errors.add(ImportError("$path.$key", "Must be a number"))
         }
     }

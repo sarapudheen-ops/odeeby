@@ -71,6 +71,17 @@ class DataPackTest {
     """.trimIndent()
 
     @Test
+    fun `optional labels cannot be empty and provenance dates must be real calendar days`() {
+        val bad = valid.replace("Toyota generic", "").replace("Toyota", "").replace("2026-01-01", "2026-02-29")
+        val paths = (DataPackValidator.validate(bad) as ImportResult.Rejected).errors.map { it.path }
+        assertTrue("$.displayName" in paths)
+        assertTrue("$.brand" in paths)
+        assertTrue("$.provenance.date" in paths)
+        assertTrue("$.pids[0].provenance.date" in paths)
+        assertTrue(DataPackValidator.validate(valid.replace("2026-01-01", "2024-02-29")) is ImportResult.Success)
+    }
+
+    @Test
     fun `valid pack imports`() {
         val result = DataPackValidator.validate(valid)
         assertTrue(result is ImportResult.Success)
@@ -240,9 +251,24 @@ class SelfTestJsonTest {
 
     @Test
     fun `adapter control bytes round trip as valid JSON`() {
-        val noisy = "\u0000ELM\u0001\u001b\n\t"
+        val noisy = (0..31).joinToString("") { it.toChar().toString() } + "\\\"ELM"
         val json = report().copy(adapter = noisy).toJson()
         assertEquals(noisy, Json.parseToJsonElement(json).jsonObject.getValue("adapter").jsonPrimitive.content)
+    }
+
+    @Test
+    fun `the summary omits entire response fields even for segmented or hex encoded identifiers`() {
+        val full = report()
+        val summary = full.withoutRawData()
+        for (doc in listOf(summary.toJson(), summary.toText())) {
+            assertTrue("stn-51" in doc || "STN 51" in doc)
+            assertTrue("vLinker" !in doc)
+            assertTrue("7E8" !in doc)
+            assertTrue("ISO 15765-4" !in doc)
+        }
+        assertTrue(summary.captures.isEmpty())
+        assertTrue(summary.rawLog.isEmpty())
+        assertTrue(full.toJson().contains("7E8 10 14 62 F1 90"))
     }
 
     @Test

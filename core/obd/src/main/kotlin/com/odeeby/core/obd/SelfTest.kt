@@ -2,7 +2,8 @@ package com.odeeby.core.obd
 
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 
 /**
  * Adapter & Protocol Self-Test.
@@ -15,6 +16,7 @@ import kotlinx.serialization.json.JsonPrimitive
  * No diagnostic traffic on unverified presets. A successful adapter
  * selection is distinct from a validated ECU response.
  */
+@Serializable
 data class SelfTestEntry(
     val protocolId: String,
     val displayName: String,
@@ -29,6 +31,7 @@ data class SelfTestEntry(
     val note: String? = null,
 )
 
+@Serializable
 data class ProbeResult(
     val kind: String,
     val request: String,
@@ -36,6 +39,20 @@ data class ProbeResult(
     val answered: Boolean,
     val timedOut: Boolean,
     val elapsedMs: Long,
+)
+
+// Separate from the in-memory report so that new private fields (notably
+// the rolling raw log) cannot leak into an export by accident.
+@Serializable
+private data class ReportDocument(
+    val schemaVersion: String,
+    val adapter: String?,
+    val firmware: String?,
+    val batteryVoltage: String?,
+    val startedAtMs: Long,
+    val finishedAtMs: Long,
+    val entries: List<SelfTestEntry>,
+    val captures: List<CaptureEntry>,
 )
 
 data class SelfTestReport(
@@ -49,65 +66,31 @@ data class SelfTestReport(
     /** Raw adapter lines for the standard reads, see [SelfTestReport.CAPTURE_REQUESTS]. */
     val captures: List<CaptureEntry> = emptyList(),
 ) {
-    /** Keep the versioned field names and escape even control bytes in adapter text. */
-    fun toJson(): String = buildString {
-        appendLine("{")
-        appendLine("  \"schemaVersion\": \"$SCHEMA_VERSION\",")
-        appendLine("  \"adapter\": " + jsonString(adapter) + ",")
-        appendLine("  \"firmware\": " + jsonString(firmware) + ",")
-        appendLine("  \"batteryVoltage\": " + jsonString(batteryVoltage) + ",")
-        appendLine("  \"startedAtMs\": $startedAtMs,")
-        appendLine("  \"finishedAtMs\": $finishedAtMs,")
-        appendLine("  \"entries\": [")
-        entries.forEachIndexed { index, entry ->
-            appendLine(entryJson(entry) + if (index == entries.lastIndex) "" else ",")
-        }
-        appendLine("  ],")
-        appendLine("  \"captures\": [")
-        captures.forEachIndexed { index, capture ->
-            appendLine(captureJson(capture) + if (index == captures.lastIndex) "" else ",")
-        }
-        appendLine("  ]")
-        append("}")
-    }
+    fun toJson(): String = exportFormat.encodeToString(
+        ReportDocument.serializer(),
+        ReportDocument(SCHEMA_VERSION, adapter, firmware, batteryVoltage, startedAtMs, finishedAtMs, entries, captures),
+    )
 
-    /** One raw capture: the request, the adapter state, and the lines it printed. */
-    private fun captureJson(capture: CaptureEntry): String =
-        "    { \"request\": " + jsonString(capture.request) +
-            ", \"state\": " + stateJson(capture.state) +
-            ", \"lines\": " + jsonArray(capture.lines) + " }"
-
-    private fun stateJson(state: Map<String, String>): String =
-        state.entries.joinToString(", ", "{", "}") { (key, value) ->
-            jsonString(key) + ": " + jsonString(value)
-        }
-
-    /** One entry, shaped exactly like `schemas/self-test-report.schema.json`. */
-    private fun entryJson(entry: SelfTestEntry): String =
-        "    { \"protocolId\": " + jsonString(entry.protocolId) +
-            ", \"displayName\": " + jsonString(entry.displayName) +
-            ", \"preset\": " + jsonString(entry.preset) +
-            ", \"source\": " + jsonString(entry.source) +
-            ", \"selected\": " + entry.selected +
-            ", \"stprs\": " + jsonString(entry.stprs) +
-            ", \"atdp\": " + jsonString(entry.atdp) +
-            ", \"atdpn\": " + jsonString(entry.atdpn) +
-            ", \"probe\": " + probeJson(entry.probe) +
-            ", \"elapsedMs\": " + entry.elapsedMs +
-            ", \"note\": " + jsonString(entry.note) + " }"
-
-    private fun probeJson(probe: ProbeResult): String =
-        "{ \"kind\": " + jsonString(probe.kind) +
-            ", \"request\": " + jsonString(probe.request) +
-            ", \"response\": " + jsonArray(probe.response) +
-            ", \"answered\": " + probe.answered +
-            ", \"timedOut\": " + probe.timedOut +
-            ", \"elapsedMs\": " + probe.elapsedMs + " }"
-
-    private fun jsonString(value: String?): String = JsonPrimitive(value).toString()
-
-    private fun jsonArray(values: List<String>): String =
-        values.joinToString(", ", "[", "]") { jsonString(it) }
+    /**
+     * Keep local preset labels, request names, verdicts and timings only. Do
+     * not try to find VINs in potentially fragmented or hex-encoded replies.
+     */
+    fun withoutRawData(): SelfTestReport = copy(
+        adapter = null,
+        firmware = null,
+        batteryVoltage = null,
+        rawLog = emptyList(),
+        captures = emptyList(),
+        entries = entries.map { entry ->
+            entry.copy(
+                stprs = null,
+                atdp = null,
+                atdpn = null,
+                note = null,
+                probe = entry.probe.copy(response = emptyList()),
+            )
+        },
+    )
 
     fun toText(): String = buildString {
         appendLine("Odeeby adapter & protocol self-test")
@@ -139,6 +122,11 @@ data class SelfTestReport(
     }
 
     companion object {
+        private val exportFormat = Json {
+            prettyPrint = true
+            encodeDefaults = true
+        }
+
         /** Report format; the schema accepts exactly this value. */
         const val SCHEMA_VERSION = "1.1"
 
@@ -157,6 +145,7 @@ data class SelfTestReport(
 }
 
 /** One standard read, with the adapter state it was taken under. */
+@Serializable
 data class CaptureEntry(
     val request: String,
     val state: Map<String, String>,
@@ -254,7 +243,7 @@ class AdapterSelfTest(
             atdp = atdp,
             atdpn = dpn,
             probe = probe,
-            elapsedMs = clock() - started,
+            elapsedMs = (clock() - started).coerceAtLeast(0),
             note = note,
         )
     }
@@ -267,6 +256,6 @@ class AdapterSelfTest(
             val payload = answer.payload
             payload.size == 6 && payload[0].toInt() == 0x41 && payload[1].toInt() == 0
         }
-        return ProbeResult("obd-mode01", "0100", reply.lines, positive, reply.timedOut, clock() - started)
+        return ProbeResult("obd-mode01", "0100", reply.lines, positive, reply.timedOut, (clock() - started).coerceAtLeast(0))
     }
 }

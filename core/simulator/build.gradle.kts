@@ -12,5 +12,13 @@ dependencies {
     implementation(libs.kotlinx.coroutines.core)
 
     testImplementation(libs.junit)
+    testImplementation(libs.jsonschema)
     testImplementation(libs.kotlinx.coroutines.test)
+}
+
+// Exercise the exported documents against the same schemas as garage tooling.
+sourceSets {
+    test {
+        resources.srcDir(rootProject.file("schemas"))
+    }
 }
