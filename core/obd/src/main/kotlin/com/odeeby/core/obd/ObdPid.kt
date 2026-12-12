@@ -18,11 +18,12 @@ data class PidValue(
     val unit: String,
     val raw: ByteArray,
     val formatted: String,
+    val ecuId: String? = null,
 ) {
     override fun equals(other: Any?): Boolean =
         other is PidValue && pid == other.pid && name == other.name &&
             value == other.value && unit == other.unit &&
-            raw.contentEquals(other.raw) && formatted == other.formatted
+            raw.contentEquals(other.raw) && formatted == other.formatted && ecuId == other.ecuId
 
     override fun hashCode(): Int {
         var r = pid
@@ -31,6 +32,7 @@ data class PidValue(
         r = 31 * r + unit.hashCode()
         r = 31 * r + raw.contentHashCode()
         r = 31 * r + formatted.hashCode()
+        r = 31 * r + (ecuId?.hashCode() ?: 0)
         return r
     }
 }
@@ -202,7 +204,8 @@ object ObdPids {
         val mode = payload[0].toInt() and 0xFF
         if (mode != 0x41 && mode != 0x42) return null
         val pid = payload[1].toInt() and 0xFF
-        return decode(pid, payload.copyOfRange(2, payload.size))
+        val data = ObdDecode.stripEcho(payload, if (mode == 0x42) 3 else 2) ?: return null
+        return decode(pid, data)
     }
 
     /** Converts a standard two-byte DTC encoding into "P0301" form. */

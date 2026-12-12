@@ -10,6 +10,11 @@ import com.odeeby.app.diagnostics.DiagnosticsRepository
 import com.odeeby.app.ui.diagnostics.VehicleActions
 import com.odeeby.app.ui.diagnostics.VehicleScreen
 import com.odeeby.app.ui.theme.OdeebyTheme
+import com.odeeby.core.obd.CodeMode
+import com.odeeby.core.obd.CodeRead
+import com.odeeby.core.obd.ObdService
+import com.odeeby.core.obd.ReadIssue
+import com.odeeby.core.obd.ReadState
 import org.junit.Rule
 import org.junit.Test
 
@@ -92,9 +97,11 @@ class VehicleScreenTest {
             OdeebyTheme {
                 VehicleScreen(
                     snapshot = DiagnosticsRepository.Snapshot(
-                        storedCodes = listOf(DiagnosticsRepository.CodeEntry("P0301", "7E8")),
-                        pendingCodes = listOf(DiagnosticsRepository.CodeEntry("P0715", "7E9")),
-                        permanentCodes = listOf(DiagnosticsRepository.CodeEntry("P0716", "7E9")),
+                        codeReads = mapOf(
+                            CodeMode.STORED to verified(CodeMode.STORED, "P0301", "7E8"),
+                            CodeMode.PENDING to verified(CodeMode.PENDING, "P0715", "7E9"),
+                            CodeMode.PERMANENT to verified(CodeMode.PERMANENT, "P0716", "7E9"),
+                        ),
                     ),
                     connected = true,
                     actions = noActions,
@@ -153,7 +160,7 @@ class VehicleScreenTest {
             }
         }
         shows("On-board monitor tests (mode 06)")
-        shows("MID 01 · TID 01 · 100 (limits 80..200) · ECU 7E8")
+        shows("MID 01 · TID 01 · 100 (limits 80..200) · raw, scale ID 09 · ECU 7E8")
         shows("Module identity")
         shows("ECU name: ECM")
         shows("Calibration IDs: CAL-001")
@@ -161,16 +168,33 @@ class VehicleScreenTest {
     }
 
     @Test
-    fun names_the_ecu_live_values_come_from() {
+    fun names_the_ecu_readiness_came_from() {
         compose.setContent {
             OdeebyTheme {
                 VehicleScreen(
-                    snapshot = DiagnosticsRepository.Snapshot(liveEcuId = "7E8"),
+                    snapshot = DiagnosticsRepository.Snapshot(readinessEcuId = "7E9"),
                     connected = true,
                     actions = noActions,
                 )
             }
         }
-        shows("Live values and readiness are read from ECU 7E8; codes are merged from every ECU.")
+        shows("Readiness and MIL: ECU 7E9")
+    }
+
+    private fun verified(mode: CodeMode, code: String, ecu: String) =
+        CodeRead(mode, listOf(ObdService.Dtc(code, ecu)), setOf(ecu), emptyList())
+
+    @Test
+    fun distinguishes_verified_zero_no_data_and_an_unread_mode() {
+        val results = mapOf(
+            CodeMode.STORED to CodeRead(CodeMode.STORED, emptyList(), setOf("7E8"), emptyList()),
+            CodeMode.PENDING to CodeRead(CodeMode.PENDING, emptyList(), emptySet(), listOf(ReadIssue(ReadState.NO_DATA, "NO DATA"))),
+        )
+        compose.setContent {
+            OdeebyTheme {
+                VehicleScreen(DiagnosticsRepository.Snapshot(codeReads = results), connected = true, actions = noActions)
+            }
+        }
+        shows("Stored: 0 · Pending: no reply · Permanent: not read")
     }
 }

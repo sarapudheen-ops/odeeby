@@ -159,61 +159,38 @@ class ObdEcu(
         return when (pid) {
             0x00 -> byteArrayOf(0x49, 0x00, 0x55, 0x55, 0x55, 0x55)
             0x02 -> {
-                val count = 5
-                val vinBytes = vin.toByteArray(Charsets.US_ASCII)
-                byteArrayOf(0x49, 0x02, count.toByte()) + vinBytes
+                byteArrayOf(0x49, 0x02, 0x01) + vin.toByteArray(Charsets.US_ASCII)
             }
             0x04 -> {
                 val cal = "CAL-001".toByteArray(Charsets.US_ASCII)
-                byteArrayOf(0x49, 0x04, 0x01) + cal
+                byteArrayOf(0x49, 0x04, 0x01) + cal.copyOf(16)
             }
             0x06 -> byteArrayOf(0x49, 0x06, 0x01, 0x12, 0x34, 0x56, 0x78)
             0x0A -> {
                 val name = "ECM".toByteArray(Charsets.US_ASCII)
-                byteArrayOf(0x49, 0x0A, 0x01) + name
+                byteArrayOf(0x49, 0x0A, 0x01) + name.copyOf(20)
             }
             else -> null
         }
     }
 
-    /**
-     * Legacy mode 09. The message-count PID answers with the number of data
-     * messages; each data message is "49 <pid> <n> <bytes>" and holds at most
-     * four bytes (VIN) or one 16-byte item (calibration id).
-     *
-     * One request can produce several messages, so this returns them joined
-     * by the separators the adapter prints between them.
-     */
+    /** Legacy data is numbered in four-byte messages, not CAN item counts. */
     private fun legacyMode09(pid: Int): ByteArray? {
-        val countPid = when (pid) {
-            0x01, 0x02 -> 0x01
-            0x03, 0x04 -> 0x03
-            0x05, 0x06 -> 0x05
-            0x09, 0x0A -> 0x09
+        if (pid == 0) return byteArrayOf(0x49, 0x00, 0xFC.toByte(), 0xC0.toByte(), 0, 0)
+        val data = when (pid) {
+            0x01, 0x02 -> ByteArray(3) + vin.toByteArray(Charsets.US_ASCII)
+            0x03, 0x04 -> "CAL-001".encodeToByteArray().copyOf(16)
+            0x05, 0x06 -> byteArrayOf(0x12, 0x34, 0x56, 0x78)
+            0x09, 0x0A -> "ECM".encodeToByteArray().copyOf(20)
             else -> return null
         }
-        if (pid == countPid) {
-            val count = when (pid) {
-                0x01 -> (vin.length + 3) / 4
-                0x03 -> 1
-                0x05 -> 1
-                else -> 1
-            }
-            return byteArrayOf(0x49, pid.toByte(), count.toByte())
-        }
-        return when (pid) {
-            0x02 -> {
-                val data = vin.toByteArray(Charsets.US_ASCII)
-                val messages = data.toList().chunked(4).mapIndexed { index, chunk ->
-                    byteArrayOf(0x49, 0x02, (index + 1).toByte()) + chunk.toByteArray()
-                }
-                joinMessages(messages)
-            }
-            0x04 -> byteArrayOf(0x49, 0x04, 0x01) + "CAL-001".toByteArray(Charsets.US_ASCII)
-            0x06 -> byteArrayOf(0x49, 0x06, 0x01, 0x12, 0x34, 0x56, 0x78)
-            0x0A -> byteArrayOf(0x49, 0x0A, 0x01) + "ECM".toByteArray(Charsets.US_ASCII)
-            else -> null
-        }
+        val chunks = data.toList().chunked(4)
+        if (pid % 2 == 1) return byteArrayOf(0x49, pid.toByte(), chunks.size.toByte())
+        return joinMessages(
+            chunks.mapIndexed { index, chunk ->
+                byteArrayOf(0x49, pid.toByte(), (index + 1).toByte()) + chunk.toByteArray()
+            },
+        )
     }
 
     /** Separator the fake prints between the messages of one legacy answer. */

@@ -170,7 +170,7 @@ class ResponseAssemblerTest {
     // Test 11 (assembly half): the mode 06 payload keeps its raw bytes.
     @Test
     fun `mode 06 payload is carried whole`() {
-        val response = can("7E8 0A 46 01 01 09 00 64 00 50 00 C8")
+        val response = can("7E8 10 0A 46 01 01 09 00 64", "7E8 21 00 50 00 C8")
         val answer = response.answers.single()
         assertEquals("460101090064005000C8", hex(answer))
     }

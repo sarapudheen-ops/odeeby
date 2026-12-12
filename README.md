@@ -34,7 +34,7 @@ app's runtime permissions and leaves them granted until the app is uninstalled.
 | `:core:obd` | Pure-Kotlin protocol model, command queue, safety gate |
 | `:core:simulator` | Fake vLinker MC+ and stateful simulated ECUs for tests |
 | `:core:transport-bt` | Bluetooth Classic SPP (preferred) and BLE transports |
-| `:core:data` | Room user data, DataStore settings, bundled editable vehicle catalog |
+| `:core:data` | Writable SQLite vehicle catalog, installed from a bundled asset |
 
 Formatting rules live in `.editorconfig` and detekt thresholds in `config/detekt/detekt.yml`.
 
@@ -100,25 +100,27 @@ and persistence against a real SQLite database. The raw extraction artifacts und
   a handoff.
 - **Headers.** `ATH1` is on for the whole session and is not changed per read. ECU ids are
   needed to keep two modules apart and to merge their codes, and ISO-TP reassembly needs the
-  frames grouped by ECU. The read path also accepts headers-off output (bare `0N ...` frames,
-  and an STN length line with `n:` segments), so the setting can be reversed without breaking
-  the screen, but one policy — headers on — is what the app actually runs.
-- **Raw terminal (M1).** Expert-only, read-only terminal: adapter commands and read-only
-  diagnostic messages only. Every refusal is shown with its reason and never reaches the bus.
-- **Vehicle screen (M3).** Reads VIN, supported PIDs, MIL state, stored/pending/permanent
-  codes, readiness, the freeze frame, the mode 06 monitoring tests and the module identity
-  once, then polls a nine-value dashboard every two seconds. A PID the car does not answer
-  shows a dash, never a zero. Calibration IDs, CVNs and the ECU name appear under
-  "Module identity".
-  All of this is proven against the simulated car only; nothing has run on a real vehicle.
+  frames grouped by ECU. Some headerless shapes are recognized, but conflicting values
+  without a source are rejected, not attributed to an assumed engine ECU.
+- **Raw terminal (M1).** The same read-only restrictions apply to direct session calls.
+- **Vehicle (M3).** Opening the tab starts a scan for the current connection. **Read again**
+  starts another scan. Only a verified reply can show zero stored, pending or permanent
+  codes. Unread, rejected, unanswered and partial results are identified separately;
+  a successful live read cannot clear a code-scan warning. The evidence section identifies
+  the reporting ECU where known. Mode 06 values are raw counts, not converted units.
+- **Live readings.** After the scan the visible tab waits two seconds between polls of up
+  to nine PIDs. Polling pauses during self-test. A failed PID or a value older than six
+  seconds shows a dash, not zero. A scan has a 30-second budget; a live poll has 12 seconds.
+  A scan can keep verified partial results on the same connection. Losing the connection
+  clears its evidence. No readings carry over to the next connection.
 
 ## Milestones
 
 | # | Milestone | State |
 | --- | --- | --- |
-| M0 | Build, CI, protocol core, safety gate | Done, green in CI |
-| M1 | Real adapter connection, self-test, raw terminal | Done, green in CI |
-| M3 | Generic read path and vehicle screen | Core and first screen done, green in CI |
+| M0 | Build, CI, protocol core, safety gate | Implemented; see CI for this revision |
+| M1 | Real adapter connection, self-test, raw terminal | Implemented; see CI for this revision |
+| M3 | Generic read path and vehicle screen | Implemented; simulated inputs only |
 | M2/M4 | Manufacturer data packs, VIN decode, guided tests | Not started |
 
 ## Verification status
@@ -127,18 +129,18 @@ The JVM tests cover protocol codecs, the command queue, the safety gate, adapter
 read paths, adapter response assembly and terminal rules using simulated inputs. The CI
 summary reports how many tests actually executed and how many were skipped.
 
-The read path was corrected against real adapter output. A vLinker MC+ prints an ISO-TP PCI
-byte and padding on CAN (`7E8 04 41 0C 1A F8`) and splits long answers into first and
-consecutive frames; the legacy protocols print a three-byte header and a check byte
+The read path and simulator include common adapter output shapes: an ISO-TP PCI
+byte on CAN (`7E8 04 41 0C 1A F8`), multi-frame answers, and legacy three-byte headers
+with a check byte
 (`48 6B 10 41 0C 5F 40 AF`). The app now assembles both shapes, verifies the legacy check
 byte instead of trusting it, and reads the bus family from `ATDPN` rather than guessing. The
-simulator emits the same shapes, so the unit tests exercise real framing.
+tests also inject malformed, conflicting, timed-out and cross-session replies.
 
 `MainActivityLaunchTest` opens the installed debug app's launcher intent without supplying
 any screen content. It checks the five selectable tabs, offline navigation with Bluetooth
 permissions denied, returning to the app after granting permissions, launching again with
 permissions granted and retaining a selection across activity recreation. The other Compose
-tests exercise the Adapter and Vehicle screens in isolation.
+tests exercise the Adapter, Self-test and Vehicle screens in isolation.
 
 Still unproven: real Bluetooth adapters and real vehicles. The self-test report, with its
 raw captures of the standard reads, is the handoff artifact for that first garage run.

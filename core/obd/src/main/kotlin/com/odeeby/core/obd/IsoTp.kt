@@ -4,9 +4,8 @@ package com.odeeby.core.obd
  * ISO 15765-2 (ISO-TP) framing.
  *
  * Handles single frames, first frames, consecutive frames and flow-control
- * frames for both 11-bit normal addressing and 29-bit extended addressing.
- * Reassembly is strict: sequence errors, overflow and timeouts produce an
- * error rather than a truncated message that could be mistaken for valid data.
+ * frames with either normal addressing or an extra target address byte.
+ * Reassembly rejects gaps and overflow. The enclosing exchange owns timeouts.
  */
 sealed interface IsoTpFrame {
     data class Single(
@@ -67,14 +66,14 @@ object IsoTpCodec {
      * Parses one CAN data field into an ISO-TP frame.
      *
      * @param data CAN payload, 8 bytes for classic CAN.
-     * @param extendedAddressing true for 29-bit ISO-TP with the target address
+     * @param extendedAddressing true for ISO-TP with the target address
      *        in the first payload byte (ISO 15765-2 extended addressing).
      */
     fun parse(
         data: ByteArray,
         extendedAddressing: Boolean = false,
     ): IsoTpFrame? {
-        if (data.isEmpty()) return null
+        if (data.isEmpty() || data.size > 8) return null
         val offset = if (extendedAddressing) 1 else 0
         if (data.size <= offset) return null
         val ext = if (extendedAddressing) data[0].toInt() and 0xFF else null
@@ -96,15 +95,15 @@ object IsoTpCodec {
     }
 
     private fun parseFirst(data: ByteArray, offset: Int, ext: Int?): IsoTpFrame? {
-        if (data.size < offset + 2) return null
+        if (data.size != 8) return null
         val length = ((data[offset].toInt() and 0x0F) shl 8) or (data[offset + 1].toInt() and 0xFF)
-        if (length < 8) return null
+        if (length < 8 - offset) return null
         val firstData = data.copyOfRange(offset + 2, data.size)
         return IsoTpFrame.First(length, firstData, ext)
     }
 
     private fun parseConsecutive(data: ByteArray, offset: Int, ext: Int?): IsoTpFrame? {
-        if (data.size < offset + 1) return null
+        if (data.size <= offset + 1) return null
         val seq = data[offset].toInt() and 0x0F
         return IsoTpFrame.Consecutive(seq, data.copyOfRange(offset + 1, data.size), ext)
     }
@@ -127,36 +126,34 @@ object IsoTpCodec {
 
     /** Builds a single-frame payload for a short request. */
     fun singleFrame(payload: ByteArray, extendedAddress: Int? = null): ByteArray {
-        require(payload.size <= 7) { "Single frame payload must be <= 7 bytes, was ${payload.size}" }
-        val prefix = if (extendedAddress != null) byteArrayOf(extendedAddress.toByte()) else ByteArray(0)
+        val prefix = addressPrefix(extendedAddress)
+        require(payload.size in 1..(7 - prefix.size)) { "Payload does not fit a classic CAN single frame" }
         val pci = (payload.size and 0x0F).toByte()
         return prefix + byteArrayOf(pci) + payload
     }
 
     /** Builds the first frame of a multi-frame message. */
     fun firstFrame(payload: ByteArray, extendedAddress: Int? = null): ByteArray {
-        require(payload.size in 8..MAX_CLASSIC_PAYLOAD) {
-            "First frame payload must be 8..$MAX_CLASSIC_PAYLOAD bytes"
-        }
-        val prefix = if (extendedAddress != null) byteArrayOf(extendedAddress.toByte()) else ByteArray(0)
+        val prefix = addressPrefix(extendedAddress)
+        require(payload.size in (8 - prefix.size)..MAX_CLASSIC_PAYLOAD) { "Invalid classic CAN multi-frame length" }
         val length = payload.size
         val pci = byteArrayOf(
             (0x10 or ((length ushr 8) and 0x0F)).toByte(),
             (length and 0xFF).toByte(),
         )
-        val firstDataLength = 6
+        val firstDataLength = 6 - prefix.size
         return prefix + pci + payload.copyOfRange(0, minOf(firstDataLength, payload.size))
     }
 
     /** Builds consecutive frames for the remainder of a multi-frame message. */
     fun consecutiveFrames(payload: ByteArray, extendedAddress: Int? = null): List<ByteArray> {
-        require(payload.size > 6) { "No consecutive frames needed for a short payload" }
-        val prefix = if (extendedAddress != null) byteArrayOf(extendedAddress.toByte()) else ByteArray(0)
+        val prefix = addressPrefix(extendedAddress)
+        require(payload.size in (8 - prefix.size)..MAX_CLASSIC_PAYLOAD) { "Invalid classic CAN multi-frame length" }
         val frames = mutableListOf<ByteArray>()
-        var offset = 6
+        var offset = 6 - prefix.size
         var sequence = 1
         while (offset < payload.size) {
-            val end = minOf(offset + 7, payload.size)
+            val end = minOf(offset + 7 - prefix.size, payload.size)
             val chunk = payload.copyOfRange(offset, end)
             frames.add(prefix + byteArrayOf((0x20 or (sequence and 0x0F)).toByte()) + chunk)
             offset = end
@@ -165,13 +162,19 @@ object IsoTpCodec {
         return frames
     }
 
+    private fun addressPrefix(address: Int?): ByteArray {
+        if (address == null) return ByteArray(0)
+        require(address in 0..255)
+        return byteArrayOf(address.toByte())
+    }
+
     fun flowControlFrame(
         flag: IsoTpFrame.FlowFlag,
         blockSize: Int = 0,
         separationTimeMs: Int = 0,
         extendedAddress: Int? = null,
     ): ByteArray {
-        val prefix = if (extendedAddress != null) byteArrayOf(extendedAddress.toByte()) else ByteArray(0)
+        val prefix = addressPrefix(extendedAddress)
         val flagByte = when (flag) {
             IsoTpFrame.FlowFlag.CONTINUE -> 0x30
             IsoTpFrame.FlowFlag.WAIT -> 0x31
@@ -204,11 +207,14 @@ class IsoTpReassembler(
     private val extendedAddressing: Boolean = false,
     private val maxPayload: Int = IsoTpCodec.MAX_CLASSIC_PAYLOAD,
 ) {
+    private val dataCapacity = if (extendedAddressing) 6 else 7
+    private var target: Int? = null
     private var expectedLength = -1
     private var buffer = ByteArray(0)
     private var nextSequence = 1
 
     fun reset() {
+        target = null
         expectedLength = -1
         buffer = ByteArray(0)
         nextSequence = 1
@@ -218,7 +224,9 @@ class IsoTpReassembler(
         return when (frame) {
             is IsoTpFrame.Single -> {
                 reset()
-                if (frame.dataLength > frame.data.size) {
+                val valid = frame.dataLength in 1..minOf(maxPayload, dataCapacity) &&
+                    (frame.extendedAddress != null) == extendedAddressing && frame.dataLength <= frame.data.size
+                if (!valid) {
                     ReassemblyResult.Failed("Single frame declares ${frame.dataLength} bytes but carries ${frame.data.size}")
                 } else {
                     ReassemblyResult.Complete(frame.data.copyOf(frame.dataLength))
@@ -231,20 +239,17 @@ class IsoTpReassembler(
     }
 
     private fun startFirst(frame: IsoTpFrame.First): ReassemblyResult {
-        if (frame.totalLength > maxPayload) {
-            reset()
-            return ReassemblyResult.Failed("Declared length ${frame.totalLength} exceeds $maxPayload")
+        reset()
+        val limit = minOf(maxPayload, IsoTpCodec.MAX_CLASSIC_PAYLOAD)
+        if (frame.totalLength !in (dataCapacity + 1)..limit || frame.data.size != dataCapacity - 1 ||
+            (frame.extendedAddress != null) != extendedAddressing
+        ) {
+            return ReassemblyResult.Failed("Invalid first frame for ${frame.totalLength} bytes (limit $limit)")
         }
+        target = frame.extendedAddress
         expectedLength = frame.totalLength
         buffer = frame.data.copyOf()
-        nextSequence = 1
-        return if (buffer.size >= expectedLength) {
-            val complete = buffer.copyOf(expectedLength)
-            reset()
-            ReassemblyResult.Complete(complete)
-        } else {
-            ReassemblyResult.InProgress(buffer.size, expectedLength)
-        }
+        return ReassemblyResult.InProgress(buffer.size, expectedLength)
     }
 
     private fun acceptConsecutive(frame: IsoTpFrame.Consecutive): ReassemblyResult {
@@ -256,8 +261,12 @@ class IsoTpReassembler(
             reset()
             return ReassemblyResult.Failed("Sequence error: expected $expected, got ${frame.sequence}")
         }
-        nextSequence = (nextSequence + 1) and 0x0F
         val remaining = expectedLength - buffer.size
+        if (frame.extendedAddress != target || frame.data.size !in minOf(remaining, dataCapacity)..dataCapacity) {
+            reset()
+            return ReassemblyResult.Failed("Address changed or consecutive frame is truncated")
+        }
+        nextSequence = (nextSequence + 1) and 0x0F
         val take = minOf(remaining, frame.data.size)
         buffer += frame.data.copyOf(take)
         return if (buffer.size >= expectedLength) {

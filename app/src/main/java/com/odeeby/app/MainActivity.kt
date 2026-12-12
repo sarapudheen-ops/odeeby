@@ -32,7 +32,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -42,9 +44,12 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.odeeby.app.adapter.BLUETOOTH_PERMISSIONS
+import com.odeeby.app.diagnostics.DiagnosticsRepository.Snapshot
 import com.odeeby.app.ui.adapter.AdapterActions
 import com.odeeby.app.ui.adapter.AdapterList
 import com.odeeby.app.ui.adapter.AdapterScreen
@@ -65,7 +70,9 @@ import com.odeeby.app.ui.theme.OdeebyTheme
 import com.odeeby.app.ui.theme.OdeebyType
 import com.odeeby.app.ui.theme.Space
 import com.odeeby.core.obd.LinkState
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -236,28 +243,7 @@ private fun TabContent(
                 onDatabase = { onNavigate(AppTab.Database) },
             ),
         )
-        AppTab.Vehicle -> {
-            val snapshot by viewModel.diagnostics.collectAsStateWithLifecycle()
-            // Refresh the fast values every two seconds while the screen is
-            // actually in front of the mechanic.
-            LaunchedEffect(tab, connected, ui.adapter.sessionId, ui.selfTestRunning) {
-                if (connected && !ui.selfTestRunning) {
-                    while (true) {
-                        delay(POLL_INTERVAL_MS)
-                        viewModel.pollLive()
-                    }
-                }
-            }
-            VehicleScreen(
-                snapshot = snapshot,
-                connected = connected,
-                actions = VehicleActions(
-                    onRefresh = { viewModel.readVehicle() },
-                    onBack = { onNavigate(AppTab.Adapter) },
-                ),
-                busLabel = ui.adapter.protocol?.displayName,
-            )
-        }
+        AppTab.Vehicle -> VehicleTab(viewModel, ui, onNavigate)
         AppTab.Terminal -> {
             val lines by viewModel.terminal.collectAsStateWithLifecycle()
             TerminalScreen(
@@ -279,6 +265,51 @@ private fun TabContent(
         )
         AppTab.Database -> DatabaseScreen(onBack = { onNavigate(AppTab.Adapter) })
     }
+}
+
+@Composable
+private fun VehicleTab(viewModel: AdapterViewModel, ui: AdapterUiState, onNavigate: (AppTab) -> Unit) {
+    val snapshot by viewModel.diagnostics.collectAsStateWithLifecycle()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val sessionId = ui.adapter.sessionId.takeIf { ui.adapter.link == LinkState.CONNECTED }
+    val refresh = remember(sessionId) { Channel<Unit>(Channel.CONFLATED) }
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(lifecycle, sessionId, ui.selfTestRunning) {
+        if (sessionId == null) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            // Expire old gauges even during a slow scan or a self-test.
+            launch {
+                while (true) {
+                    now = System.currentTimeMillis()
+                    delay(1_000)
+                }
+            }
+            if (!ui.selfTestRunning) {
+                launch {
+                    while (refresh.receiveCatching().isSuccess) viewModel.readVehicle()
+                }
+                val previous = viewModel.diagnostics.value
+                if (previous.sessionId != sessionId || !previous.scanAttempted) viewModel.readVehicle()
+                while (true) {
+                    delay(POLL_INTERVAL_MS)
+                    viewModel.pollLive()
+                }
+            }
+        }
+    }
+    // The two StateFlows can deliver a new connection and an old snapshot in
+    // successive frames. Never draw evidence from the other generation.
+    val sameVehicle = sessionId != null && sessionId == snapshot.sessionId
+    VehicleScreen(
+        snapshot = if (sameVehicle) snapshot.fresh(maxOf(now, System.currentTimeMillis())) else Snapshot(),
+        connected = sessionId != null,
+        actions = VehicleActions(
+            onRefresh = { if (!ui.selfTestRunning) refresh.trySend(Unit) },
+            onBack = { onNavigate(AppTab.Adapter) },
+        ),
+        busLabel = ui.adapter.protocol?.displayName,
+        paused = ui.selfTestRunning,
+    )
 }
 
 private const val POLL_INTERVAL_MS = 2_000L

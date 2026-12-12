@@ -340,22 +340,25 @@ class ObdServiceTest {
         }
     }
 
-    // Section 4.4: the read path works with headers off as well.
+    // Emulate adapters which ignore ATH1, without allowing the terminal to change it.
     @Test
-    fun `a headers-off session still decodes rpm`() = runTest {
-        val fake = twoCars()
-        fake.connect()
-        val session = AdapterSession(fake, CoroutineScope(Dispatchers.Unconfined))
-        session.initialize()
-        try {
-            // Emulate an adapter which ignores ATH1, without allowing the terminal to change it.
+    fun `a headers-off session still decodes an unambiguous rpm`() = runTest {
+        val fake = car(rpm = 1726)
+        service(fake) { obd, _ ->
             fake.write("ATH0\r".encodeToByteArray())
-            val obd = ObdService(session)
-            val value = obd.readPid(0x0C)
-            assertNotNull(value)
-            assertEquals(1726.0, value!!.value!!, 0.001)
-        } finally {
-            session.close()
+            val value = requireNotNull(obd.readPid(0x0C))
+            assertEquals(1726.0, value.value!!, 0.001)
+            assertNull(value.ecuId)
+        }
+    }
+
+    @Test
+    fun `headers off cannot identify the engine from conflicting rpms`() = runTest {
+        val fake = twoCars()
+        service(fake) { obd, _ ->
+            fake.write("ATH0\r".encodeToByteArray())
+            assertNull(obd.readPid(0x0C))
+            assertNotNull(obd.problemFor("010C"))
         }
     }
 }

@@ -45,6 +45,7 @@ import com.odeeby.app.ui.theme.Corners
 import com.odeeby.app.ui.theme.Odeeby
 import com.odeeby.app.ui.theme.OdeebyType
 import com.odeeby.app.ui.theme.Space
+import com.odeeby.core.obd.CodeMode
 import com.odeeby.core.obd.ObdPids
 import com.odeeby.core.obd.PidValue
 
@@ -70,6 +71,7 @@ fun VehicleScreen(
     connected: Boolean,
     actions: VehicleActions,
     busLabel: String? = null,
+    paused: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     LazyColumn(
@@ -86,6 +88,7 @@ fun VehicleScreen(
             LinkStrip(
                 connected = connected,
                 reading = snapshot.reading,
+                paused = paused,
                 busLabel = busLabel,
                 onRefresh = actions.onRefresh,
             )
@@ -99,7 +102,7 @@ fun VehicleScreen(
         }
         snapshot.lastReadProblem?.let { problem ->
             // Pinned by VehicleScreenTest: the exact sentence the mechanic looks for.
-            item { ProblemNote(text = "Last read problem: $problem", title = "A decode was refused") }
+            item { ProblemNote(text = "Last read problem: $problem", title = "Some replies could not be verified") }
         }
 
         if (connected) {
@@ -112,7 +115,7 @@ fun VehicleScreen(
                 SectionLabel("Live values")
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    "A dash means the car did not answer that PID; it is not shown as zero.",
+                    "A dash means no verified value in the last 6 seconds. It does not mean zero.",
                     style = OdeebyType.caption,
                     color = Odeeby.colors.faint,
                 )
@@ -120,6 +123,9 @@ fun VehicleScreen(
         }
         item { LiveHero(snapshot) }
         item { LiveTiles(snapshot) }
+        snapshot.liveProblem?.let { problem ->
+            item { ProblemNote(text = problem, title = "Live data incomplete") }
+        }
 
         if (snapshot.storedCodes.isNotEmpty()) {
             item { CodeCard("Stored codes", snapshot.storedCodes, Tone.Danger) }
@@ -141,6 +147,7 @@ fun VehicleScreen(
 private fun LinkStrip(
     connected: Boolean,
     reading: Boolean,
+    paused: Boolean,
     busLabel: String?,
     onRefresh: () -> Unit,
 ) {
@@ -167,7 +174,11 @@ private fun LinkStrip(
             .padding(top = Space.card),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RefreshAction(connected = connected, reading = reading, onRefresh = onRefresh)
+        if (paused) {
+            Text("Reads paused during self-test", style = OdeebyType.caption, color = Odeeby.colors.dim)
+        } else {
+            RefreshAction(connected = connected, reading = reading, onRefresh = onRefresh)
+        }
     }
 }
 
@@ -244,8 +255,8 @@ private fun CheckEngineCard(snapshot: Snapshot) {
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "${snapshot.storedCodes.size} stored · ${snapshot.pendingCodes.size} pending · " +
-                        "${snapshot.permanentCodes.size} permanent",
+                    "Stored: ${snapshot.countLabel(CodeMode.STORED)} · Pending: ${snapshot.countLabel(CodeMode.PENDING)} · " +
+                        "Permanent: ${snapshot.countLabel(CodeMode.PERMANENT)}",
                     style = OdeebyType.caption,
                     color = if (mil == true) colors.content else Odeeby.colors.dim,
                 )
@@ -500,7 +511,7 @@ private fun CodeCard(title: String, codes: List<DiagnosticsRepository.CodeEntry>
                 modifier = Modifier.weight(1f),
             )
             Text(
-                codes.size.toString(),
+                "${codes.size} found",
                 style = OdeebyType.micro.copy(fontWeight = FontWeight.Bold),
                 color = colors.content,
             )
@@ -525,13 +536,20 @@ private fun CodeCard(title: String, codes: List<DiagnosticsRepository.CodeEntry>
 private fun EvidenceSection(snapshot: Snapshot) {
     Column(verticalArrangement = Arrangement.spacedBy(Space.card)) {
         SectionLabel("Evidence")
-        snapshot.liveEcuId?.let { ecu ->
-            // Pinned by VehicleScreenTest, word for word.
-            Text(
-                "Live values and readiness are read from ECU $ecu; codes are merged from every ECU.",
-                style = OdeebyType.caption,
-                color = Odeeby.colors.faint,
-            )
+        snapshot.readinessEcuId?.let { ecu ->
+            Text("Readiness and MIL: ECU $ecu", style = OdeebyType.caption, color = Odeeby.colors.dim)
+        }
+        for ((pid, value) in snapshot.values) {
+            val source = value.ecuId?.let { "ECU $it" } ?: "unknown ECU"
+            val time = snapshot.liveTimes[pid]?.let { " · ${clockText(it)} UTC" }.orEmpty()
+            Text("${value.name}: $source$time", style = OdeebyType.caption, color = Odeeby.colors.dim)
+        }
+        for ((mode, result) in snapshot.codeReads) {
+            if (result.responders.isNotEmpty()) {
+                val modules = result.responders.joinToString { it ?: "unknown" }
+                val time = snapshot.codeTimes[mode]?.let { " · ${clockText(it)} UTC" } ?: " · partial"
+                Text("Mode ${mode.request}: ECU $modules$time", style = OdeebyType.caption, color = Odeeby.colors.dim)
+            }
         }
         FreezeFrameCard(snapshot)
         Mode06Card(snapshot)
@@ -553,6 +571,7 @@ private fun FreezeFrameCard(snapshot: Snapshot) {
             color = Odeeby.colors.dim,
         )
         Spacer(Modifier.height(Space.card))
+        frame.ecuId?.let { LabelValueRow("Source ECU", it, mono = true) }
         if (frame.values.isEmpty()) {
             EmptyNote("The car did not report any captured values.")
         } else {
@@ -605,6 +624,7 @@ private fun ModuleInfoCard(snapshot: Snapshot) {
     OdeebyCard {
         CardHeading("Module identity")
         Spacer(Modifier.height(Space.card))
+        snapshot.identityEcuId?.let { LabelValueRow("Module ECU", it, mono = true) }
         snapshot.ecuName?.let { LabelValueRow("ECU name", it) }
         if (snapshot.calibrationIds.isNotEmpty()) {
             LabelValueRow("Calibration IDs", snapshot.calibrationIds.joinToString(", "), mono = true)
@@ -627,8 +647,9 @@ private fun VehicleCard(snapshot: Snapshot) {
         )
         Spacer(Modifier.height(Space.snug))
         Text(
-            "${snapshot.supported.size} PIDs supported" +
-                (snapshot.lastReadAtMs?.let { " · read at ${clockText(it)}" } ?: ""),
+            (if (snapshot.supportVerified) "${snapshot.supported.size} PIDs supported" else "PID support not verified") +
+                (snapshot.vinEcuId?.let { " · VIN from ECU $it" } ?: "") +
+                (snapshot.lastReadAtMs?.let { " · codes read at ${clockText(it)} UTC" } ?: ""),
             style = OdeebyType.caption,
             color = Odeeby.colors.faint,
         )

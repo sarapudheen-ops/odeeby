@@ -123,10 +123,10 @@ class ObdDecodeTest {
     @Test
     fun `pending and permanent answers decode under their own service id`() {
         // CAN shape: service, count, then whole pairs. 0x0101 is P0101.
-        val pending = ObdDecode.dtcs(Hex.decode("47020101"), "7E8", canBus = true, service = 0x47)
+        val pending = ObdDecode.dtcs(Hex.decode("47010101"), "7E8", canBus = true, service = 0x47)
         assertEquals(listOf("P0101"), pending.codes.map { it.code })
         assertNull(pending.malformed)
-        val permanent = ObdDecode.dtcs(Hex.decode("4A020000"), "7E8", canBus = true, service = 0x4A)
+        val permanent = ObdDecode.dtcs(Hex.decode("4A000000"), "7E8", canBus = true, service = 0x4A)
         assertEquals(emptyList<String>(), permanent.codes.map { it.code })
         assertNull(permanent.malformed)
         // A legacy ECU with nothing to report answers with the service byte
@@ -142,7 +142,7 @@ class ObdDecodeTest {
         val storedAsPending = ObdDecode.dtcs(Hex.decode("43020101"), "7E8", canBus = true, service = 0x47)
         assertNotNull(storedAsPending.malformed)
         assertTrue(storedAsPending.codes.isEmpty())
-        val pendingAsStored = ObdDecode.dtcs(Hex.decode("47020101"), "7E8", canBus = true)
+        val pendingAsStored = ObdDecode.dtcs(Hex.decode("47010101"), "7E8", canBus = true)
         assertNotNull(pendingAsStored.malformed)
         assertTrue(pendingAsStored.codes.isEmpty())
         val garbage = ObdDecode.dtcs(Hex.decode("480101"), "7E8", canBus = true, service = 0x4A)
@@ -151,13 +151,28 @@ class ObdDecodeTest {
 
     @Test
     fun `unused code slots are skipped`() {
-        val decoded = ObdDecode.dtcs(Hex.decode("4304014300000000"), "7E8", canBus = true)
+        val decoded = ObdDecode.dtcs(Hex.decode("4301014300000000"), "7E8", canBus = true)
         assertEquals(listOf("P0143"), decoded.codes.map { it.code })
+        assertNull(decoded.malformed)
+    }
+
+    @Test
+    fun `every CAN code mode checks the declared record count before decoding`() {
+        for (sid in listOf(0x43, 0x47, 0x4A)) {
+            fun read(body: String) = ObdDecode.dtcs(byteArrayOf(sid.toByte()) + Hex.decode(body), "7E9", true, sid)
+            for (body in listOf("", "01", "000301", "020301", "010000", "0103010302", "01030100")) {
+                assertNotNull(body, read(body).malformed)
+                assertTrue(body, read(body).codes.isEmpty())
+            }
+            assertNull(read("00").malformed)
+            assertEquals("P0301", read("010301").codes.single().code)
+        }
     }
 
     @Test
     fun `VIN must be exactly seventeen alphanumerics`() {
         assertNull(ObdDecode.vin(listOf("1G1JC5444R725236".toByteArray())))
+        assertNull(ObdDecode.vin(listOf("1G1JC5444R72523678".toByteArray())))
         assertNull(ObdDecode.vin(listOf("1G1JC5444R72523-X".toByteArray())))
         assertEquals("1G1JC5444R7252367", ObdDecode.vin(listOf("1G1JC5444R7252367".toByteArray())))
     }
@@ -206,7 +221,8 @@ class ObdDecodeTest {
     fun `mode 09 data PIDs still strip the item count`() {
         // VIN carries "<service> <pid> <count> <data>", so the count byte is
         // not data and the existing behaviour must not change.
-        val payload = Hex.decode("490205314731")
+        assertEquals("05", Hex.encode(ObdDecode.mode09Items(Hex.decode("490105"), 1)!!))
+        val payload = Hex.decode("490201314731")
         assertEquals("314731", Hex.encode(ObdDecode.mode09Items(payload, 0x02)!!))
     }
 

@@ -174,30 +174,10 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
     /** State of the last read of the car, for the vehicle screen. */
     val diagnostics: StateFlow<DiagnosticsRepository.Snapshot> get() = app.diagnostics.snapshot
 
-    /** One-off: supported PIDs, VIN, codes, MIL and readiness. */
-    fun readVehicle() {
-        viewModelScope.launch {
-            val session = connections.adapter.currentSession
-            if (session == null) {
-                _ui.value = _ui.value.copy(problem = "Connect an adapter first.")
-                return@launch
-            }
-            app.diagnostics.readIdentityAndCodes()
-            if (connections.adapter.currentSession === session) app.diagnostics.readLiveValues()
-        }
-    }
+    /** Both calls are children of the visible Vehicle destination, not the process. */
+    suspend fun readVehicle() = app.diagnostics.refresh()
 
-    /**
-     * Live values only, for the polling loop while the vehicle screen is open.
-     *
-     * Suspending on purpose: a slow adapter can take longer than the poll
-     * interval to answer nine PIDs, and a fire-and-forget call would queue a
-     * second read on top of the first until the bus falls behind. The caller
-     * waits for the read, then waits out the rest of its interval.
-     */
-    suspend fun pollLive() {
-        app.diagnostics.readLiveValues()
-    }
+    suspend fun pollLive() = app.diagnostics.readLiveValues()
 
     fun runSelfTest() {
         val session = connections.adapter.currentSession ?: return

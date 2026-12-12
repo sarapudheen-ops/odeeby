@@ -12,10 +12,11 @@ data class EcuAnswer(
     val ecuId: String?,
     val payload: ByteArray,
     val source: String,
+    val framing: BusFraming = BusFraming.UNSPECIFIED,
 ) {
     override fun equals(other: Any?): Boolean =
         other is EcuAnswer && ecuId == other.ecuId &&
-            payload.contentEquals(other.payload) && source == other.source
+            payload.contentEquals(other.payload) && source == other.source && framing == other.framing
 
     override fun hashCode(): Int =
         31 * (31 * (ecuId?.hashCode() ?: 0) + payload.contentHashCode()) + source.hashCode()
@@ -24,7 +25,7 @@ data class EcuAnswer(
 }
 
 /** A line the adapter printed that is not data, with a reason when it is a fault. */
-data class StatusLine(val text: String, val reason: String? = null)
+data class StatusLine(val text: String, val reason: String? = null, val ecuId: String? = null)
 
 /**
  * The result of assembling one command's printed lines.
@@ -58,7 +59,7 @@ data class AssembledResponse(
  * message is handed on byte-for-byte so the decoder above sees exactly what
  * the ECU said, and padding is never data.
  *
- * Shapes handled (all verified against real captures):
+ * Supported shapes (hardware validation still required):
  * - CAN with headers: `7E8 04 41 0C 1A F8`. ISO-TP single, first and
  *   consecutive frames are grouped by CAN id and reassembled per ECU.
  * - CAN without headers (STN auto-format): a `014` total-length line, then
@@ -109,7 +110,7 @@ object ResponseAssembler {
                 val entry = classify(line, bus)
                 when {
                     entry == null -> status.add(StatusLine(line.trim()))
-                    entry.rejected -> rejected.add(StatusLine(line.trim(), entry.reason))
+                    entry.rejected -> rejected.add(StatusLine(line.trim(), entry.reason, entry.headerBytes?.let { legacyId(it) }))
                     else -> parsed.add(entry)
                 }
             }
@@ -117,168 +118,96 @@ object ResponseAssembler {
         return AssembledResponse(dedupe(collect(parsed, bus, rejected)), status, rejected)
     }
 
-    private fun collect(parsed: List<ParsedLine>, bus: BusFamily, rejected: MutableList<StatusLine>): List<EcuAnswer> =
-        when (bus.framing) {
-            BusFraming.CAN -> collectCanOrFrames(parsed, rejected)
-            BusFraming.LEGACY -> collectLegacy(parsed, rejected)
-            BusFraming.UNSPECIFIED -> collectUnspecified(parsed, rejected)
-        }
-
-    /** Headers on: group by ECU id. Headers off: the lines are bare frames. */
-    private fun collectCanOrFrames(parsed: List<ParsedLine>, rejected: MutableList<StatusLine>): List<EcuAnswer> =
-        if (isHeaderlessFrames(parsed)) {
-            reassembleCan(null, parsed, rejected)
-        } else {
-            collectCan(parsed, rejectUnframed(parsed, rejected))
-        }
-
-    private fun isHeaderlessFrames(parsed: List<ParsedLine>): Boolean =
-        !parsed.any { it.headerId != null || it.bareHexLength != null || it.segmentIndex != null } &&
-            allFrames(parsed)
-
-    private fun dedupe(answers: List<EcuAnswer>): List<EcuAnswer> {
-        val seen = mutableSetOf<String>()
-        return answers.filter { seen.add("${it.ecuId}:${Hex.encode(it.payload)}") }
-    }
-
-    // ---------------------------------------------------------------- CAN ---
-
-    private fun collectCan(parsed: List<ParsedLine>, rejected: MutableList<StatusLine>): List<EcuAnswer> {
-        if (parsed.none { it.headerId != null }) return collectHeaderless(parsed, rejected)
+    private fun collect(parsed: List<ParsedLine>, bus: BusFamily, rejected: MutableList<StatusLine>): List<EcuAnswer> {
+        // The verified frame, not a guessed default for an unknown bus, decides
+        // whether the message contains a CAN code count or legacy pairs.
+        val legacy = parsed.filter { it.headerBytes != null }
+        val can = parsed.filter { it.headerId != null }
+        val bare = parsed.filter { it.headerBytes == null && it.headerId == null }
         val answers = mutableListOf<EcuAnswer>()
-        val groups = LinkedHashMap<String, MutableList<ParsedLine>>()
-        for (line in parsed.filter { it.headerId != null }) {
-            groups.getOrPut(line.headerId!!) { mutableListOf() }.add(line)
+        for (entry in legacy) {
+            val id = legacyId(requireNotNull(entry.headerBytes))
+            answers += EcuAnswer(id, entry.data, entry.raw, BusFraming.LEGACY)
         }
-        for ((id, group) in groups) answers.addAll(reassembleCan(id, group, rejected))
+        for ((id, frames) in can.groupBy { it.headerId }) {
+            if (bus.framing == BusFraming.LEGACY) {
+                rejected += StatusLine(frames.first().raw, "CAN frame on a legacy bus", id)
+            } else {
+                answers += reassembleCan(id, frames, rejected)
+            }
+        }
+        if (bare.isNotEmpty()) {
+            when {
+                legacy.isNotEmpty() || can.isNotEmpty() -> rejected += StatusLine(bare.first().raw, "mixed header formats")
+                bus.framing == BusFraming.LEGACY -> answers += bare.mapNotNull { headerlessAnswer(it) }
+                bare.any { it.bareHexLength != null || it.segmentIndex != null } -> answers += collectSegments(bare, rejected)
+                else -> answers += reassembleCan(null, bare, rejected)
+            }
+        }
         return answers
     }
 
-    private fun collectUnspecified(parsed: List<ParsedLine>, rejected: MutableList<StatusLine>): List<EcuAnswer> =
-        if (parsed.any { it.headerId != null }) collectCan(parsed, rejected) else collectHeaderless(parsed, rejected)
+    private fun legacyId(header: ByteArray) = "%02X".format(header[2].toInt() and 0xFF)
 
-    /**
-     * Reassembles one ECU's frames. A single frame is a whole message; a first
-     * frame plus consecutive frames is one message; anything out of sequence
-     * or overrunning is rejected with the reason.
-     */
+    private fun dedupe(answers: List<EcuAnswer>): List<EcuAnswer> {
+        val seen = mutableSetOf<Pair<String?, String>>()
+        // Preserve duplicate Mode 09 sequence numbers so identity validation
+        // can reject ambiguous or repeated messages rather than hide them.
+        return answers.filter { it.payload.firstOrNull()?.toInt() == 0x49 || seen.add(it.ecuId to Hex.encode(it.payload)) }
+    }
+
     private fun reassembleCan(
         id: String?,
         frames: List<ParsedLine>,
         rejected: MutableList<StatusLine>,
     ): List<EcuAnswer> {
         val answers = mutableListOf<EcuAnswer>()
-        val pending = mutableListOf<ParsedLine>()
-        for (frame in frames) {
-            acceptFrame(id, frame, pending, answers, rejected)
+        val pending = mutableListOf<String>()
+        val reassembler = IsoTpReassembler()
+        for (line in frames) {
+            val frame = IsoTpCodec.parse(line.data)
+            if (pending.isNotEmpty() && frame !is IsoTpFrame.Consecutive) {
+                rejected += StatusLine(pending.first(), "incomplete multi-frame message", id)
+                pending.clear()
+                reassembler.reset()
+            }
+            if (frame == null) {
+                rejected += StatusLine(line.raw, "not an ISO-TP frame", id)
+                continue
+            }
+            pending += line.raw
+            when (val outcome = reassembler.accept(frame)) {
+                is ReassemblyResult.Complete -> {
+                    answers += EcuAnswer(id, outcome.payload, pending.joinToString(" / "), BusFraming.CAN)
+                    pending.clear()
+                }
+                is ReassemblyResult.Failed -> {
+                    rejected += StatusLine(pending.first(), outcome.reason, id)
+                    pending.clear()
+                }
+                is ReassemblyResult.InProgress -> Unit
+            }
         }
-        if (pending.isNotEmpty()) {
-            rejected.add(StatusLine(pending.first().raw, "incomplete multi-frame message"))
-        }
+        if (pending.isNotEmpty()) rejected += StatusLine(pending.first(), "incomplete multi-frame message", id)
         return answers
     }
 
-    /**
-     * Feeds one frame into the reassembly state: a single frame is a whole
-     * message, a first frame starts one, a flow-control frame is ignored, and
-     * a consecutive frame completes or fails the message in progress.
-     */
-    private fun acceptFrame(
-        id: String?,
-        frame: ParsedLine,
-        pending: MutableList<ParsedLine>,
-        answers: MutableList<EcuAnswer>,
-        rejected: MutableList<StatusLine>,
-    ) {
-        val pci = IsoTpCodec.parse(frame.data)
-        if (pci == null) {
-            rejected.add(StatusLine(frame.raw, "not an ISO-TP frame"))
-            return
+    /** STN prints a length, then consecutive segments with the PCI already removed. */
+    private fun collectSegments(parsed: List<ParsedLine>, rejected: MutableList<StatusLine>): List<EcuAnswer> {
+        val length = parsed.first().bareHexLength
+        if (length == null || length == 0 || parsed.size < 2) {
+            rejected += StatusLine(parsed.first().raw, "invalid segmented message")
+            return emptyList()
         }
-        if (pci is IsoTpFrame.Single) {
-            pending.clear()
-            answers.add(EcuAnswer(id, pci.data, frame.raw))
-            return
-        }
-        if (pci is IsoTpFrame.First) {
-            pending.clear()
-            pending.add(frame)
-            return
-        }
-        if (pci is IsoTpFrame.FlowControl) {
-            pending.clear()
-            return
-        }
-        if (pending.isEmpty()) {
-            rejected.add(StatusLine(frame.raw, "consecutive frame without a first frame"))
-            return
-        }
-        pending.add(frame)
-        when (val outcome = finish(pending)) {
-            is ReassemblyResult.Complete -> {
-                answers.add(EcuAnswer(id, outcome.payload, pending.joinToString(" / ") { it.raw }))
-                pending.clear()
-            }
-            is ReassemblyResult.Failed -> {
-                rejected.add(StatusLine(pending.first().raw, outcome.reason))
-                pending.clear()
-            }
-            is ReassemblyResult.InProgress -> Unit
-        }
-    }
-
-    private fun finish(pending: List<ParsedLine>): ReassemblyResult {
-        val reassembler = IsoTpReassembler()
-        var last: ReassemblyResult = ReassemblyResult.InProgress(0, 0)
-        for (line in pending) {
-            val frame = IsoTpCodec.parse(line.data) ?: return ReassemblyResult.Failed("unreadable frame")
-            last = reassembler.accept(frame)
-            if (last is ReassemblyResult.Failed || last is ReassemblyResult.Complete) return last
-        }
-        return last
-    }
-
-    // -------------------------------------------------- headerless / STN ---
-
-    /**
-     * With headers off, a CAN line is still ISO-TP: `0N <data> <pad>` for a
-     * single frame and a length line with `n:` segments for a long one. The
-     * PCI byte and the padding are framing, never data, so a bare line on a
-     * CAN bus is parsed as a frame. Anything that does not parse is rejected.
-     */
-    private fun rejectUnframed(parsed: List<ParsedLine>, rejected: MutableList<StatusLine>): MutableList<StatusLine> {
-        for (entry in parsed) {
-            if (entry.headerId != null || entry.segmentIndex != null || entry.bareHexLength != null) continue
-            if (IsoTpCodec.parse(entry.data) == null) {
-                rejected.add(StatusLine(entry.raw, "not an ISO-TP frame"))
-            }
-        }
-        return rejected
-    }
-
-    /** True when every headerless line is an ISO-TP frame, i.e. the bus is CAN. */
-    private fun allFrames(parsed: List<ParsedLine>): Boolean =
-        parsed.isNotEmpty() && parsed.all { entry ->
-            entry.headerId == null && entry.segmentIndex == null && entry.bareHexLength == null &&
-                IsoTpCodec.parse(entry.data) != null
-        }
-
-    private fun collectHeaderless(parsed: List<ParsedLine>, rejected: MutableList<StatusLine>): List<EcuAnswer> {
-        val length = parsed.firstOrNull()?.bareHexLength
-        val segments = parsed.filter { it.segmentIndex != null }.sortedBy { it.segmentIndex }
-        if (length == null || segments.isEmpty()) {
-            if (length != null) rejected.add(StatusLine(parsed.first().raw, "length line without segments"))
-            // A headerless bus prints complete messages, one per line.
-            return parsed.mapNotNull { entry -> headerlessAnswer(entry) }
-        }
-        val joined = joinSegments(segments, length, rejected)
-        return if (joined == null) emptyList() else listOf(EcuAnswer(null, joined, segments.joinToString(" / ") { it.raw }))
+        val segments = parsed.drop(1)
+        val joined = joinSegments(segments, length, rejected) ?: return emptyList()
+        return listOf(EcuAnswer(null, joined, segments.joinToString(" / ") { it.raw }, BusFraming.CAN))
     }
 
     /** A whole message on one line, or null when the line is a segment or length. */
     private fun headerlessAnswer(entry: ParsedLine): EcuAnswer? {
         if (entry.segmentIndex != null || entry.bareHexLength != null) return null
-        return entry.data.takeIf { it.isNotEmpty() }?.let { EcuAnswer(null, it, entry.raw) }
+        return entry.data.takeIf { it.isNotEmpty() }?.let { EcuAnswer(null, it, entry.raw, BusFraming.LEGACY) }
     }
 
     private fun joinSegments(
@@ -294,41 +223,11 @@ object ResponseAssembler {
             }
             bytes.addAll(segment.data.toList())
         }
-        if (bytes.size < length) {
+        if (bytes.size != length) {
             rejected.add(StatusLine("", "declared $length bytes, got ${bytes.size}"))
             return null
         }
-        return bytes.take(length).toByteArray()
-    }
-
-    // -------------------------------------------------------------- legacy --
-
-    private fun collectLegacy(parsed: List<ParsedLine>, rejected: MutableList<StatusLine>): List<EcuAnswer> {
-        if (parsed.none { it.headerBytes != null }) {
-            return parsed.mapNotNull { entry ->
-                entry.data.takeIf { it.isNotEmpty() }?.let { EcuAnswer(null, it, entry.raw) }
-            }
-        }
-        val answers = mutableListOf<EcuAnswer>()
-        for (entry in parsed) {
-            entry.headerBytes?.let { header -> legacyAnswer(header, entry, answers, rejected) }
-        }
-        return answers
-    }
-
-    /** One legacy frame: verify the check byte, then keep the source address. */
-    private fun legacyAnswer(
-        header: ByteArray,
-        entry: ParsedLine,
-        answers: MutableList<EcuAnswer>,
-        rejected: MutableList<StatusLine>,
-    ) {
-        if (entry.checksumOk == false) {
-            rejected.add(StatusLine(entry.raw, entry.reason ?: "check byte mismatch"))
-            return
-        }
-        // Byte 3 of a legacy header is the source address, i.e. the ECU.
-        answers.add(EcuAnswer("%02X".format(header.getOrNull(2)?.toInt()?.and(0xFF) ?: 0), entry.data, entry.raw))
+        return bytes.toByteArray()
     }
 
     // --------------------------------------------------------- classifying --
@@ -340,7 +239,6 @@ object ResponseAssembler {
         val headerBytes: ByteArray? = null,
         val segmentIndex: Int? = null,
         val bareHexLength: Int? = null,
-        val checksumOk: Boolean? = null,
         val reason: String? = null,
         val rejected: Boolean = false,
     )
@@ -393,16 +291,11 @@ object ResponseAssembler {
      * field. The split is only accepted when the remainder is a whole number
      * of bytes and starts with a plausible ISO-TP PCI nibble.
      */
-    /**
-     * A short CAN frame is `0N` plus N data bytes, so 9..16 hex digits. That
-     * minimum is what keeps a bare headerless payload such as `04410C1AF8`
-     * from being mistaken for a header plus a body.
-     */
     private fun headerAndBody(compact: String): Pair<String, ByteArray>? {
         if (compact.length > 3 && (compact.length - 3) % 2 == 0) {
             val header = compact.substring(0, 3)
             val body = compact.substring(3)
-            if (isCanFrame(body)) return header to Hex.decode(body)
+            if (header.toInt(16) <= 0x7FF && isCanFrame(body)) return header to Hex.decode(body)
         }
         if (compact.length > 8 && (compact.length - 8) % 2 == 0 && compact.startsWith("18")) {
             val header = compact.substring(0, 8)
@@ -431,15 +324,13 @@ object ResponseAssembler {
         if (!plausibleLegacyHeader(header)) return null
         val check = bytes.last().toInt() and 0xFF
         val expected = expectedCheckByte(header, body, bus)
-        val ok = expected == check
-        return ParsedLine(
-            raw = line,
-            data = body,
-            headerBytes = header,
-            checksumOk = ok,
-            reason = if (ok) null else "check byte %02X, expected %02X".format(check, expected),
-            rejected = !ok,
-        )
+        val kwp = header[0].toInt() and 0x80 != 0
+        val reason = when {
+            kwp && header[0].toInt() and 0x3F != body.size -> "KWP length does not match data"
+            check != expected -> "check byte %02X, expected %02X".format(check, expected)
+            else -> null
+        }
+        return ParsedLine(line, body, headerBytes = header, reason = reason, rejected = reason != null)
     }
 
     private fun plausibleLegacyHeader(header: ByteArray): Boolean {

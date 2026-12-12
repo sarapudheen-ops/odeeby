@@ -52,7 +52,15 @@ object AdapterFraming {
     /** The `n:` segments a real adapter prints when headers are off. */
     fun stnSegments(payload: ByteArray): List<String> {
         val lines = mutableListOf("%03X".format(payload.size))
-        canFrames(payload).forEachIndexed { index, frame -> lines.add("$index: ${hex(frame)}") }
+        // The adapter has removed the ISO-TP PCI bytes before numbering segments.
+        var offset = 0
+        var index = 0
+        while (offset < payload.size) {
+            val end = minOf(offset + if (index == 0) 6 else 7, payload.size)
+            lines.add("$index: ${hex(payload.copyOfRange(offset, end))}")
+            index++
+            offset = end
+        }
         return lines
     }
 
@@ -68,9 +76,9 @@ object AdapterFraming {
     }
 
     /** K-line sums its bytes; J1850 uses CRC-8 (poly 0x1D, init/xor 0xFF). */
-    fun legacyCheckByte(header: ByteArray, body: ByteArray): Int {
+    fun legacyCheckByte(header: ByteArray, body: ByteArray, protocol: String): Int {
         val all = header + body
-        val kLine = header[0].toInt() and 0x80 != 0 || header[0].toInt() == 0x48
+        val kLine = protocol !in setOf("1", "2")
         return if (kLine) all.fold(0) { acc, b -> (acc + (b.toInt() and 0xFF)) and 0xFF } else crc8(all)
     }
 
@@ -88,7 +96,7 @@ object AdapterFraming {
     /** One legacy frame, header included, as bytes. */
     fun legacyFrame(protocol: String, address: Int, payload: ByteArray): ByteArray {
         val header = legacyHeader(protocol, address, payload.size)
-        return header + payload + byteArrayOf(legacyCheckByte(header, payload).toByte())
+        return header + payload + byteArrayOf(legacyCheckByte(header, payload, protocol).toByte())
     }
 
     /**

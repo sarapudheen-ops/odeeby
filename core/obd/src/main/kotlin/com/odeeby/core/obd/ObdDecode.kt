@@ -94,7 +94,7 @@ object ObdDecode {
 
     /**
      * Drops the echoed request bytes from a data answer, e.g. "41 0C" for a
-     * live value or "42 00 0C" for a freeze frame. Null when the answer is
+     * live value or "42 0C 00" for a freeze frame. Null when the answer is
      * shorter than its own echo, which means it carries no data.
      */
     fun stripEcho(payload: ByteArray, echoBytes: Int): ByteArray? {
@@ -120,9 +120,8 @@ object ObdDecode {
      *
      * CAN carries `<service> <count> <pairs>`; the legacy protocols carry
      * `<service> <pairs>` with no count and may use several messages per ECU.
-     * The two shapes are told apart by parity of the byte count after the
-     * service id: odd on CAN (count + whole pairs), even on legacy (whole pairs
-     * only). The count and pair layout is the same for all three services.
+     * The assembler supplies the framing. Validate pair alignment on both
+     * buses and the declared count on CAN for all three code services.
      */
     fun dtcs(payload: ByteArray, ecuId: String?, canBus: Boolean, service: Int = 0x43): DtcDecode {
         if (payload.isEmpty() || (payload[0].toInt() and 0xFF) != service) {
@@ -131,14 +130,20 @@ object ObdDecode {
         val body = payload.copyOfRange(1, payload.size)
         // A legacy ECU with nothing to report answers with the service byte
         // alone ("48 6B 18 4A 15"). That is zero codes, not a malformed answer.
-        if (body.isEmpty()) return DtcDecode(emptyList(), null)
         if (!canBus) {
             if (body.size % 2 != 0) return DtcDecode(emptyList(), "legacy codes answer has an odd byte count")
             return DtcDecode(decodePairs(body, ecuId), null)
         }
         if (body.size % 2 != 1) return DtcDecode(emptyList(), "CAN codes answer has no count byte")
-        val pairs = body.copyOfRange(1, body.size)
-        return DtcDecode(decodePairs(pairs, ecuId), null)
+        val count = body[0].toInt() and 0xFF
+        val end = 1 + count * 2
+        // Some adapters retain whole 0000 padding pairs. Nonzero bytes after
+        // the declared count, missing slots or empty counted records conflict.
+        if (end > body.size || (end until body.size).any { body[it].toInt() != 0 }) {
+            return DtcDecode(emptyList(), "CAN code count $count does not match the records")
+        }
+        val codes = decodePairs(body.copyOfRange(1, end), ecuId)
+        return if (codes.size == count) DtcDecode(codes, null) else DtcDecode(emptyList(), "Empty counted CAN code")
     }
 
     private fun decodePairs(pairs: ByteArray, ecuId: String?): List<ReportedDtc> {
@@ -171,7 +176,7 @@ object ObdDecode {
      * repeated for further TIDs in the same answer.
      */
     fun mode06(payload: ByteArray, ecuId: String?): List<TestResult> {
-        if (payload.size < 10 || (payload[0].toInt() and 0xFF) != 0x46) return emptyList()
+        if (payload.size < 10 || (payload.size - 2) % 8 != 0 || (payload[0].toInt() and 0xFF) != 0x46) return emptyList()
         val obdMid = payload[1].toInt() and 0xFF
         val results = mutableListOf<TestResult>()
         var offset = 2
@@ -222,7 +227,7 @@ object ObdDecode {
         if (payload.size < 2) return null
         if ((payload[0].toInt() and 0xFF) != 0x49) return null
         if ((payload[1].toInt() and 0xFF) != pid) return null
-        val skip = if (pid == 0x00) 2 else 3
+        val skip = if (pid == 0x00 || InfoType.entries.any { it.countPid == pid }) 2 else 3
         if (payload.size <= skip) return null
         return payload.copyOfRange(skip, payload.size)
     }
@@ -234,9 +239,9 @@ object ObdDecode {
      */
     fun vin(chunks: List<ByteArray>): String? {
         val bytes = chunks.fold(ByteArray(0)) { acc, chunk -> acc + chunk }
-        val trimmed = bytes.dropWhile { it.toInt() == 0 }
-        val text = trimmed.takeIf { it.size >= 17 }?.take(17)?.toByteArray()?.decodeToString()
-        return text?.takeIf { it.length == 17 && it.all { c -> c.isLetterOrDigit() && c.code < 0x80 } }
+        val offset = if (bytes.size == 20 && bytes.take(3).all { it.toInt() == 0 }) 3 else 0
+        if (bytes.size != offset + 17) return null
+        return bytes.decodeToString(startIndex = offset).takeIf { it.all { c -> c in 'A'..'Z' || c in '0'..'9' } }
     }
 
     /** Calibration IDs: 16-byte items, trailing NULs trimmed. */

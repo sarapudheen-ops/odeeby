@@ -297,7 +297,7 @@ class FakeAdapter(
     }
 
     private fun updateInt(value: String, update: (Int) -> ProtocolSelection) {
-        val v = value.toIntOrNull()
+        val v = value.toIntOrNull(16)
         if (v != null) {
             state = update(v)
             emit("OK")

@@ -108,7 +108,7 @@ class CommandQueue(
         }
         if (closed) return
         pump = scope.launch {
-            for (signal in wake) {
+            while (wake.receiveCatching().isSuccess) {
                 while (true) execute(next() ?: break)
             }
         }.also { job -> job.invokeOnCompletion { stop("Command queue stopped") } }
