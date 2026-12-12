@@ -12,8 +12,6 @@ import android.content.Context
 import android.os.Build
 import com.odeeby.core.obd.AdapterLink
 import com.odeeby.core.obd.LinkState
-import java.io.IOException
-import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -23,6 +21,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.IOException
+import java.util.UUID
 
 /**
  * BLE transport for the vLinker MC+.
