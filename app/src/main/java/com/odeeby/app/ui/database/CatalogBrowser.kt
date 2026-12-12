@@ -24,10 +24,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,140 +42,75 @@ import com.odeeby.app.ui.theme.Odeeby
 import com.odeeby.app.ui.theme.OdeebyType
 import com.odeeby.app.ui.theme.Space
 import com.odeeby.core.data.vehicle.Brand
-import com.odeeby.core.data.vehicle.PidRecord
 import com.odeeby.core.data.vehicle.ProfileSummary
 import com.odeeby.core.data.vehicle.VehicleModel
 
-/** Brand → model → profile → PID browser and its edit dialogs. */
+/** Brand → model → profile → PID. Edits are always scoped to the displayed selection. */
 @Composable
-fun CatalogBrowser(state: DatabaseUiState, viewModel: DatabaseViewModel) {
-    var adding by remember { mutableStateOf<String?>(null) }
-    var editingBrand by remember { mutableStateOf<Brand?>(null) }
-    var editingModel by remember { mutableStateOf<VehicleModel?>(null) }
-    var editingPid by remember { mutableStateOf<PidRecord?>(null) }
-    var deletingPid by remember { mutableStateOf<PidRecord?>(null) }
-    val selection = state.selection
-
+fun CatalogBrowser(state: CatalogPage, controller: DatabaseController) {
+    val (brand, model, profile) = state.selection
     when {
-        selection.profile != null -> PidList(
-            state = state,
-            profile = selection.profile,
-            viewModel = viewModel,
-            onAdd = { adding = "pid" },
-            onEdit = { editingPid = it },
-            onDelete = { deletingPid = it },
-        )
-        selection.model != null -> ProfileList(
-            state = state,
-            model = selection.model,
-            viewModel = viewModel,
-            onAdd = { adding = "profile" },
-        )
-        selection.brand != null -> ModelList(
-            state = state,
-            brand = selection.brand,
-            viewModel = viewModel,
-            onAdd = { adding = "model" },
-            onEdit = { editingModel = it },
-        )
-        else -> BrandList(
-            state = state,
-            viewModel = viewModel,
-            onAdd = { adding = "brand" },
-            onEdit = { editingBrand = it },
-        )
+        model != null && profile != null -> PidList(state, model, profile, controller)
+        model != null -> ProfileList(state, model, controller)
+        brand != null -> ModelList(state, brand, controller)
+        else -> BrandList(state, controller)
     }
-
-    EditorDialogs(
-        adding = adding,
-        editingBrand = editingBrand,
-        editingModel = editingModel,
-        editingPid = editingPid,
-        deletingPid = deletingPid,
-        viewModel = viewModel,
-        dismiss = {
-            adding = null
-            editingBrand = null
-            editingModel = null
-            editingPid = null
-            deletingPid = null
-        },
-    )
 }
 
 @Composable
-private fun BrandList(
-    state: DatabaseUiState,
-    viewModel: DatabaseViewModel,
-    onAdd: () -> Unit,
-    onEdit: (Brand) -> Unit,
-) {
-    var query by remember { mutableStateOf("") }
-    LaunchedEffect(query) { viewModel.filterBrands(query) }
+private fun BrandList(state: CatalogPage, controller: DatabaseController) {
     CatalogListFrame(
         spec = CatalogFrameSpec("brands", "Brands", null, "Add brand"),
         listState = rememberLazyListState(),
-        query = query,
-        actions = CatalogFrameActions(onAdd = onAdd, onQueryChange = { query = it }),
+        query = state.filters.brands,
+        actions = CatalogFrameActions({ controller.open(CatalogEditor.BrandName()) }, controller::filterBrands),
     ) {
         items(state.brands, key = { it.id }) { brand ->
-            CatalogRow(brand.name, "Brand ${brand.id}", { viewModel.selectBrand(brand) }) {
-                onEdit(brand)
+            CatalogRow(brand.name, "Brand ${brand.id}", { controller.selectBrand(brand) }) {
+                controller.open(CatalogEditor.BrandName(brand))
             }
         }
     }
 }
 
 @Composable
-private fun ModelList(
-    state: DatabaseUiState,
-    brand: Brand,
-    viewModel: DatabaseViewModel,
-    onAdd: () -> Unit,
-    onEdit: (VehicleModel) -> Unit,
-) {
-    var query by remember { mutableStateOf("") }
-    LaunchedEffect(query) { viewModel.filterModels(query) }
+private fun ModelList(state: CatalogPage, brand: Brand, controller: DatabaseController) {
     CatalogListFrame(
-        spec = CatalogFrameSpec(brand.id, brand.name, viewModel::backToBrands, "Add model"),
+        spec = CatalogFrameSpec(brand.id, brand.name, controller::backToBrands, "Add model"),
         listState = rememberLazyListState(),
-        query = query,
-        actions = CatalogFrameActions(onAdd = onAdd, onQueryChange = { query = it }),
+        query = state.filters.models,
+        actions = CatalogFrameActions({ controller.open(CatalogEditor.ModelName(brand)) }, controller::filterModels),
     ) {
         items(state.models, key = { it.id }) { model ->
-            CatalogRow(model.name, "Model ${model.id}", { viewModel.selectModel(model) }) {
-                onEdit(model)
+            CatalogRow(model.name, "Model ${model.id}", { controller.selectModel(model) }) {
+                controller.open(CatalogEditor.ModelName(brand, model))
             }
         }
     }
 }
 
 @Composable
-private fun ProfileList(
-    state: DatabaseUiState,
-    model: VehicleModel,
-    viewModel: DatabaseViewModel,
-    onAdd: () -> Unit,
-) {
+private fun ProfileList(state: CatalogPage, model: VehicleModel, controller: DatabaseController) {
     CatalogListFrame(
-        spec = CatalogFrameSpec(model.id, model.name, viewModel::backToModels, "Add profile"),
+        spec = CatalogFrameSpec(model.id, model.name, controller::backToModels, "Add profile"),
         listState = rememberLazyListState(),
         query = "",
-        actions = CatalogFrameActions(onAdd = onAdd, onQueryChange = null),
+        actions = CatalogFrameActions({ controller.open(CatalogEditor.Profile(model)) }, null),
     ) {
         items(state.profiles, key = { "${it.shard}/${it.docKey}" }) { profile ->
+            val count = if (profile.pidCount == 0) "No PID definitions" else "${profile.pidCount} PIDs"
             CatalogRow(
                 profile.title,
-                "${profile.pidCount} PIDs · ${profile.aliases.firstOrNull().orEmpty()}",
-                { viewModel.selectProfile(profile) },
+                "$count · ${profile.aliases.firstOrNull().orEmpty()}",
+                { controller.selectProfile(profile) },
             )
         }
-        if (state.profiles.isEmpty()) {
+        if (state.profiles.isEmpty() && !state.loading) {
             item {
                 Text(
                     "No profiles for this model. Add one to start entering PIDs.",
                     style = OdeebyType.caption,
-                    color = Odeeby.colors.faint,
+                    color = Odeeby.colors.dim,
                 )
             }
         }
@@ -187,35 +118,52 @@ private fun ProfileList(
 }
 
 @Composable
-private fun PidList(
-    state: DatabaseUiState,
-    profile: ProfileSummary,
-    viewModel: DatabaseViewModel,
-    onAdd: () -> Unit,
-    onEdit: (PidRecord) -> Unit,
-    onDelete: (PidRecord) -> Unit,
-) {
-    var query by remember { mutableStateOf("") }
-    LaunchedEffect(query) { viewModel.filterPids(query) }
+private fun PidList(state: CatalogPage, model: VehicleModel, profile: ProfileSummary, controller: DatabaseController) {
+    val addLabel = if (profile.editable) "Add PID" else "Make copy"
+    val add = {
+        val action = if (profile.editable) CatalogEditor.Pid(profile) else CatalogEditor.Profile(model, profile)
+        controller.open(action)
+    }
     CatalogListFrame(
-        spec = CatalogFrameSpec(profile.docKey, profile.title, viewModel::backToProfiles, "Add PID"),
+        spec = CatalogFrameSpec(profile.title, profile.title, controller::backToProfiles, addLabel),
         listState = rememberLazyListState(),
-        query = query,
-        actions = CatalogFrameActions(onAdd = onAdd, onQueryChange = { query = it }),
+        query = state.filters.pids,
+        actions = CatalogFrameActions(add, controller::filterPids),
     ) {
-        items(state.pids, key = { it.seq }) { pid ->
+        item {
+            val note = if (profile.editable) {
+                "Workshop profile for ${model.name}. Changes here do not change the live dashboard."
+            } else {
+                "Read-only reference. Make a copy to edit PIDs for ${model.name} without changing other vehicles."
+            }
+            Text(note, style = OdeebyType.caption, color = Odeeby.colors.dim)
+        }
+        if (state.pids.isEmpty() && !state.loading) {
+            item {
+                val text = if (state.filters.pids.isBlank()) "No PID definitions in this profile." else "No matching PIDs."
+                Text(text, style = OdeebyType.caption, color = Odeeby.colors.dim)
+            }
+        }
+        items(state.pids, key = { "${it.shard}/${it.docKey}/${it.seq}" }) { pid ->
             OdeebyCard {
                 Text(pid.displayName, style = OdeebyType.cardTitle, color = Odeeby.colors.text)
                 Spacer(Modifier.height(3.dp))
                 MonoText(
-                    text = "${pid.command.orEmpty()} · ${pid.header ?: "default header"}",
+                    text = "${pid.command?.ifBlank { null } ?: "no command"} · ${pid.header ?: "default header"}",
                     style = OdeebyType.monoSmall,
-                    color = Odeeby.colors.faint,
+                    color = Odeeby.colors.dim,
                 )
-                Spacer(Modifier.height(Space.snug))
-                Row(horizontalArrangement = Arrangement.spacedBy(Space.snug)) {
-                    GhostButton(label = "Edit", onClick = { onEdit(pid) }, compact = true)
-                    GhostButton(label = "Delete", onClick = { onDelete(pid) }, compact = true, tone = Tone.Danger)
+                if (profile.editable) {
+                    Spacer(Modifier.height(Space.snug))
+                    Row(horizontalArrangement = Arrangement.spacedBy(Space.snug)) {
+                        GhostButton(label = "Edit", onClick = { controller.open(CatalogEditor.Pid(profile, pid)) }, compact = true)
+                        GhostButton(
+                            label = "Delete",
+                            onClick = { controller.open(CatalogEditor.Delete(profile, pid)) },
+                            compact = true,
+                            tone = Tone.Danger,
+                        )
+                    }
                 }
             }
         }
@@ -246,7 +194,7 @@ private fun CatalogListFrame(
 ) {
     // One scroll state per level: drilling into a model must not leave the
     // brand list scrolled halfway down when you come back to it.
-    LaunchedEffect(spec.level) { listState.scrollToItem(0) }
+    LaunchedEffect(spec.level, query) { listState.scrollToItem(0) }
     Column(Modifier.fillMaxSize()) {
         CatalogFrameHeader(spec = spec, actions = actions)
         if (actions.onQueryChange != null) {
@@ -348,96 +296,5 @@ private fun CatalogRow(
         }
         Spacer(Modifier.width(Space.snug))
         OdeebyIconView(OdeebyIcon.Chevron, Odeeby.colors.faint, size = 16.dp, strokeWidth = 2.dp)
-    }
-}
-
-@Composable
-private fun EditorDialogs(
-    adding: String?,
-    editingBrand: Brand?,
-    editingModel: VehicleModel?,
-    editingPid: PidRecord?,
-    deletingPid: PidRecord?,
-    viewModel: DatabaseViewModel,
-    dismiss: () -> Unit,
-) {
-    when (adding) {
-        "brand" -> CatalogFormDialog("Add brand", listOf(FormField("Brand name")), dismiss) {
-            viewModel.addBrand(it[0])
-            dismiss()
-        }
-        "model" -> CatalogFormDialog("Add model", listOf(FormField("Model name")), dismiss) {
-            viewModel.addModel(it[0])
-            dismiss()
-        }
-        "profile" -> CatalogFormDialog(
-            "Add profile",
-            listOf(FormField("Alias (optional; blank generates one)")),
-            dismiss,
-        ) {
-            viewModel.addProfile(it[0])
-            dismiss()
-        }
-        "pid" -> PidEditorDialog(null, dismiss) {
-            viewModel.savePid(null, it)
-            dismiss()
-        }
-    }
-    editingBrand?.let { brand ->
-        CatalogFormDialog("Rename brand", listOf(FormField("Brand name", brand.name)), dismiss) {
-            viewModel.renameBrand(brand, it[0])
-            dismiss()
-        }
-    }
-    editingModel?.let { model ->
-        CatalogFormDialog("Rename model", listOf(FormField("Model name", model.name)), dismiss) {
-            viewModel.renameModel(model, it[0])
-            dismiss()
-        }
-    }
-    editingPid?.let { pid ->
-        PidEditorDialog(pid, dismiss) {
-            viewModel.savePid(pid, it)
-            dismiss()
-        }
-    }
-    deletingPid?.let { pid ->
-        CatalogFormDialog("Type DELETE to remove ${pid.displayName}", listOf(FormField("Confirmation")), dismiss) {
-            if (it[0] == "DELETE") viewModel.deletePid(pid)
-            dismiss()
-        }
-    }
-}
-
-@Composable
-private fun PidEditorDialog(record: PidRecord?, onDismiss: () -> Unit, onSave: (PidForm) -> Unit) {
-    val form = record?.let(PidForm::from) ?: PidForm()
-    val fields = listOf(
-        FormField("Command (required)", form.command),
-        FormField("Name (required)", form.name),
-        FormField("Short name", form.shortName),
-        FormField("Header", form.header),
-        FormField("Unit code", form.unitCode),
-        FormField("Multiplier", form.multiplier),
-        FormField("Divisor", form.divisor),
-        FormField("Offset", form.offset),
-        FormField("Minimum", form.minimum),
-        FormField("Maximum", form.maximum),
-    )
-    CatalogFormDialog(if (record == null) "Add PID" else "Edit PID", fields, onDismiss) { values ->
-        onSave(
-            PidForm(
-                command = values[0],
-                name = values[1],
-                shortName = values[2],
-                header = values[3],
-                unitCode = values[4],
-                multiplier = values[5],
-                divisor = values[6],
-                offset = values[7],
-                minimum = values[8],
-                maximum = values[9],
-            ),
-        )
     }
 }

@@ -81,13 +81,20 @@ Open the **Database** tab to:
 - Browse 189 brands, 2,863 models, 1,338 profiles and 128,915 PIDs.
 - Look up 51,294 DTC descriptions, with multiple sources shown separately.
 - Add or rename brands and models.
-- Create custom profiles and add, edit or delete their PIDs.
-- Add DTC descriptions when a code is missing.
+- Create a workshop profile, or use **Make copy** on a bundled profile, then add, edit or
+  delete PIDs in that model's copy. Bundled profiles are shared and read-only.
+- Add DTC descriptions without losing the source or replacing another manufacturer's entry.
 
-Custom profiles use shard 90 so they cannot collide with bundled profiles. Changes are committed
-to the writable copy and survive restarts and app updates. `VehicleCatalogTest` exercises editing
-and persistence against a real SQLite database. The raw extraction artifacts under
-`carscanner_raw_db/` are reference data only and are not loaded by the app.
+Catalog records are reference data. Editing them does **not** change live diagnostics or send
+commands. The figures above count definitions and descriptions, not distinct codes or verified
+vehicle coverage. Empty profiles and unresolved resource labels exist in the source.
+
+The app verifies the unpacked asset hash, SQLite integrity and foreign keys before installing it.
+The version 0 → 1 migration keeps existing edits, adds row revisions and repairs the source
+index. Workshop profiles use shard 90. A newer database is refused, never replaced. There is no
+automatic merge with a future base catalog, or user-facing backup and restore yet. Do not
+uninstall or clear app data to troubleshoot a catalog problem. The reference artifacts under
+`carscanner_raw_db/` are not loaded by the app.
 
 ## What works today
 

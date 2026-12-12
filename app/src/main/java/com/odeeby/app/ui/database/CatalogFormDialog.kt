@@ -9,29 +9,37 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Modifier
+import com.odeeby.app.ui.theme.Odeeby
+import com.odeeby.app.ui.theme.OdeebyType
 
-/** A small scrollable editor used for every catalog record type. */
+/** Keep field contents and validation errors until a successful commit or explicit cancellation. */
 @Composable
 fun CatalogFormDialog(
-    title: String,
-    fields: List<FormField>,
+    editor: CatalogEditor,
+    values: List<String>,
+    saving: Boolean,
+    problem: String?,
+    onChange: (Int, String) -> Unit,
     onDismiss: () -> Unit,
-    onConfirm: (List<String>) -> Unit,
+    onConfirm: () -> Unit,
 ) {
-    val values = remember(fields) { fields.map { it.initial }.toMutableStateList() }
     AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
+        onDismissRequest = { if (!saving) onDismiss() },
+        title = {
+            Column {
+                Text(editor.title)
+                if (problem != null) Text(problem, style = OdeebyType.caption, color = Odeeby.colors.danger)
+            }
+        },
         text = {
             Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                fields.forEachIndexed { index, field ->
+                editor.fields.forEachIndexed { index, field ->
                     OutlinedTextField(
                         value = values[index],
-                        onValueChange = { values[index] = it },
+                        onValueChange = { onChange(index, it) },
                         label = { Text(field.label) },
+                        enabled = !saving,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -39,10 +47,10 @@ fun CatalogFormDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(values.toList()) }) { Text("Save") }
+            TextButton(onClick = onConfirm, enabled = !saving) { Text(if (saving) "Saving…" else editor.confirm) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss, enabled = !saving) { Text("Cancel") }
         },
     )
 }

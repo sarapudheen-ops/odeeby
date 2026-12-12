@@ -14,7 +14,10 @@ data class ProfileSummary(
     val pidCount: Int,
     val aliases: List<String>,
 ) {
-    val title: String get() = "Profile $shard/$docKey"
+    val editable: Boolean get() = shard == VehicleCatalog.CUSTOM_SHARD
+    val title: String get() = if (editable) "Workshop $docKey" else "Profile $shard/$docKey"
+
+    fun contains(row: PidRecord): Boolean = row.shard == shard && row.docKey == docKey
 }
 
 /** Identity and display fields for one diagnostic PID. */
@@ -27,8 +30,12 @@ data class PidRecord(
     val shortName: String?,
     val header: String?,
     val details: PidDetails,
+    /** Optimistic concurrency token. Null is the original, unedited revision. */
+    val revision: String? = null,
 ) {
-    val displayName: String get() = name ?: shortName ?: command ?: "PID $seq"
+    val displayName: String
+        get() = listOfNotNull(name, shortName, command).firstOrNull { it.isNotBlank() && !it.contains("RES(") }
+            ?: "PID $seq (label unavailable)"
 }
 
 /** Optional conversion and range values for a PID. */

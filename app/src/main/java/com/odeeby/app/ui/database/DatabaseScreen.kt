@@ -1,5 +1,6 @@
 package com.odeeby.app.ui.database
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -24,7 +25,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,7 +39,6 @@ import com.odeeby.app.ui.components.GhostButton
 import com.odeeby.app.ui.components.MonoText
 import com.odeeby.app.ui.components.OdeebyCard
 import com.odeeby.app.ui.components.OdeebyIcon
-import com.odeeby.app.ui.components.OdeebyIconView
 import com.odeeby.app.ui.components.OdeebyListCard
 import com.odeeby.app.ui.components.PrimaryButton
 import com.odeeby.app.ui.components.SectionLabel
@@ -55,7 +55,7 @@ private enum class DatabaseTab(val label: String) { CATALOG("Catalog"), DTC("DTC
  *
  * Both halves answer questions the app can answer with no car and no network:
  * "what does P0301 mean here" and "what PIDs does this model use". The catalog
- * is editable in place, so the browser is also the editor.
+ * supports workshop copies so shared bundled records remain unchanged.
  */
 @Composable
 fun DatabaseScreen(
@@ -63,8 +63,19 @@ fun DatabaseScreen(
     modifier: Modifier = Modifier,
     viewModel: DatabaseViewModel = viewModel(),
 ) {
-    val state by viewModel.ui.collectAsStateWithLifecycle()
-    var tab by remember { mutableStateOf(DatabaseTab.CATALOG) }
+    val controller = viewModel.controller
+    val state by controller.ui.collectAsStateWithLifecycle()
+    var tab by rememberSaveable { mutableStateOf(DatabaseTab.CATALOG) }
+    BackHandler(enabled = state.editor == null) {
+        val selection = state.page.selection
+        when {
+            tab == DatabaseTab.DTC -> tab = DatabaseTab.CATALOG
+            selection.profile != null -> controller.backToProfiles()
+            selection.model != null -> controller.backToModels()
+            selection.brand != null -> controller.backToBrands()
+            else -> onBack()
+        }
+    }
 
     Column(modifier = modifier.fillMaxSize()) {
         Row(
@@ -83,7 +94,7 @@ fun DatabaseScreen(
             }
             state.stats?.let {
                 Text(
-                    "${it.brands} brands · ${it.models} models · ${it.pids} PIDs · ${it.dtcCodes} DTCs",
+                    "${it.brands} brands · ${it.models} models · ${it.pids} PIDs · ${it.dtcCodes} descriptions",
                     style = OdeebyType.micro,
                     color = Odeeby.colors.faint,
                 )
@@ -91,19 +102,37 @@ fun DatabaseScreen(
         }
         SegmentedTabs(current = tab, onSelect = { tab = it })
         state.message?.let { message ->
-            Text(
-                message,
-                color = Odeeby.colors.danger,
-                style = OdeebyType.caption,
-                modifier = Modifier.padding(horizontal = Space.gutter, vertical = 6.dp),
-            )
+            Row(Modifier.padding(horizontal = Space.gutter), verticalAlignment = Alignment.CenterVertically) {
+                Text(message, color = Odeeby.colors.danger, style = OdeebyType.caption, modifier = Modifier.weight(1f))
+                GhostButton("Retry", onClick = controller::refresh, compact = true)
+            }
         }
         Box(modifier = Modifier.weight(1f)) {
             when (tab) {
-                DatabaseTab.CATALOG -> CatalogBrowser(state = state, viewModel = viewModel)
-                DatabaseTab.DTC -> DtcLookupPanel(state = state, viewModel = viewModel, onBack = onBack)
+                DatabaseTab.CATALOG -> CatalogBrowser(state.page, controller)
+                DatabaseTab.DTC -> DtcLookupPanel(
+                    lookup = state.lookup,
+                    onDraft = controller::draft,
+                    onLookup = controller::findDtc,
+                    onAdd = { controller.open(CatalogEditor.Description(state.lookup.draft)) },
+                    onBrands = {
+                        controller.backToBrands()
+                        tab = DatabaseTab.CATALOG
+                    },
+                )
             }
         }
+    }
+    state.editor?.let { editor ->
+        CatalogFormDialog(
+            editor,
+            state.formValues,
+            state.saving,
+            state.formError,
+            onChange = controller::change,
+            onDismiss = controller::dismiss,
+            onConfirm = { controller.save(editor) },
+        )
     }
 }
 
@@ -149,9 +178,13 @@ private fun SegmentedTabs(current: DatabaseTab, onSelect: (DatabaseTab) -> Unit)
 }
 
 @Composable
-private fun DtcLookupPanel(state: DatabaseUiState, viewModel: DatabaseViewModel, onBack: () -> Unit) {
-    var code by remember { mutableStateOf("") }
-    var adding by remember { mutableStateOf(false) }
+internal fun DtcLookupPanel(
+    lookup: DtcLookup,
+    onDraft: (String) -> Unit,
+    onLookup: (String) -> Unit,
+    onAdd: () -> Unit,
+    onBrands: () -> Unit,
+) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = Space.gutter, end = Space.gutter, bottom = Space.section),
@@ -161,85 +194,47 @@ private fun DtcLookupPanel(state: DatabaseUiState, viewModel: DatabaseViewModel,
             OdeebyCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SectionLabel("Look up a code", modifier = Modifier.weight(1f))
-                    if (state.selection.brand != null) {
-                        Text(
-                            "Back to brands",
-                            style = OdeebyType.micro,
-                            color = Odeeby.colors.primary,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(Corners.pill))
-                                .clickable {
-                                    viewModel.backToBrands()
-                                    onBack()
-                                }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
-                    }
+                    Text(
+                        "Back to brands",
+                        style = OdeebyType.micro,
+                        color = Odeeby.colors.primary,
+                        modifier = Modifier.clip(RoundedCornerShape(Corners.pill))
+                            .clickable(onClick = onBrands)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
                 }
                 Row(
                     modifier = Modifier.padding(top = Space.snug),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(Space.snug),
                 ) {
-                    DtcField(
-                        value = code,
-                        onValueChange = { code = it.uppercase() },
-                        placeholder = "P0301",
-                        modifier = Modifier.weight(1f),
-                    )
-                    PrimaryButton(label = "Look up", onClick = { viewModel.findDtc(code) }, compact = true)
+                    BasicField(lookup.draft, onDraft, "P0301", Modifier.weight(1f))
+                    PrimaryButton(label = "Look up", onClick = { onLookup(lookup.draft) }, compact = true)
                 }
                 Spacer(Modifier.height(Space.snug))
-                Row(horizontalArrangement = Arrangement.spacedBy(Space.snug)) {
-                    GhostButton(
-                        label = "Add a description",
-                        onClick = { adding = true },
-                        icon = OdeebyIcon.Plus,
-                        compact = true,
-                    )
-                }
+                GhostButton(label = "Add a description", onClick = onAdd, icon = OdeebyIcon.Plus, compact = true)
             }
         }
-
-        if (state.dtcResults.isEmpty()) {
+        val note = when {
+            lookup.problem != null -> lookup.problem
+            lookup.loading -> "Looking up ${lookup.submitted}…"
+            lookup.submitted == null -> "Enter a code to see every description. Add a source and description when one is missing."
+            lookup.results.isEmpty() -> "No descriptions found for ${lookup.submitted}."
+            else -> null
+        }
+        if (note != null) {
             item {
                 OdeebyCard {
-                    Row(horizontalArrangement = Arrangement.spacedBy(Space.card)) {
-                        OdeebyIconView(OdeebyIcon.Database, Odeeby.colors.faint, size = 17.dp)
-                        Text(
-                            "Enter a code to see every bundled description. Add a source and description " +
-                                "when one is missing.",
-                            style = OdeebyType.caption,
-                            color = Odeeby.colors.faint,
-                        )
-                    }
+                    Text(note, style = OdeebyType.caption, color = if (lookup.problem == null) Odeeby.colors.dim else Odeeby.colors.danger)
                 }
             }
         } else {
             item {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    SectionLabel("${state.dtcResults.size} descriptions", modifier = Modifier.weight(1f))
-                    MonoText(
-                        text = code,
-                        style = OdeebyType.monoSmall,
-                        color = Odeeby.colors.primary,
-                    )
-                }
+                val count = lookup.results.size
+                val label = if (count == 1) "description" else "descriptions"
+                SectionLabel("$count $label for ${lookup.submitted}")
             }
-            items(state.dtcResults, key = { "${it.source}:${it.seq}" }) { result ->
-                DtcResultCard(result)
-            }
-        }
-    }
-    if (adding) {
-        CatalogFormDialog(
-            "Add DTC description",
-            listOf(FormField("Source", "CUSTOM"), FormField("Code", code), FormField("Description")),
-            onDismiss = { adding = false },
-        ) {
-            viewModel.addDtc(it[0], it[1], it[2])
-            code = it[1]
-            adding = false
+            items(lookup.results, key = { "${it.source}:${it.seq}" }) { result -> DtcResultCard(result) }
         }
     }
 }
@@ -263,19 +258,9 @@ private fun DtcResultCard(result: DtcRecord) {
                 )
             }
             Spacer(Modifier.height(4.dp))
-            Text(result.description, style = OdeebyType.body, color = Odeeby.colors.text)
+            Text(result.description.ifBlank { "Description unavailable" }, style = OdeebyType.body, color = Odeeby.colors.text)
         }
     }
-}
-
-@Composable
-private fun DtcField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    placeholder: String,
-    modifier: Modifier = Modifier,
-) {
-    BasicField(value = value, onValueChange = onValueChange, placeholder = placeholder, modifier = modifier)
 }
 
 @Composable

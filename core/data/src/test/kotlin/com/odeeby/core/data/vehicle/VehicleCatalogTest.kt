@@ -2,8 +2,12 @@ package com.odeeby.core.data.vehicle
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -12,6 +16,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Exercises editing against a small real SQLite database, not mocks.
@@ -96,7 +102,8 @@ class VehicleCatalogTest {
         SQLiteDatabase.openDatabase(databaseFile.path, null, SQLiteDatabase.OPEN_READWRITE).use {
             it.execSQL("UPDATE pids SET raw_json = '{\"CMD\":\"010C\",\"CUSTOM\":\"keep\"}'")
         }
-        catalog.savePid(original.copy(seq = 0, details = PidDetails(multiplier = 2.0)))
+        val loaded = catalog.pids(profile.shard, profile.docKey).single()
+        catalog.savePid(loaded.copy(details = PidDetails(multiplier = 2.0)))
 
         val edited = catalog.pids(profile.shard, profile.docKey)[0]
         assertEquals(77L, edited.details.pidId)
@@ -112,14 +119,213 @@ class VehicleCatalogTest {
         catalog.close()
     }
 
-    @Test(expected = IllegalArgumentException::class)
+    private fun VehicleCatalog.profile(): ProfileSummary {
+        val brand = addBrand("Workshop")
+        return createProfile(addModel(brand, "Test car"), "workshop")
+    }
+
+    private fun ProfileSummary.pid() = PidRecord(
+        shard,
+        docKey,
+        -1,
+        "010C",
+        "RPM",
+        "short",
+        "7E0",
+        PidDetails(unit = 15, multiplier = 0.25),
+    )
+
+    private fun sql(block: (SQLiteDatabase) -> Unit) {
+        SQLiteDatabase.openDatabase(databaseFile.path, null, SQLiteDatabase.OPEN_READWRITE).use(block)
+    }
+
+    @Test
     fun duplicate_profile_alias_is_rejected() {
-        val catalog = VehicleCatalog(context)
-        val brandId = catalog.addBrand("Test brand")
-        val modelId = catalog.addModel(brandId, "Test model")
-        catalog.createProfile(modelId, "duplicate")
-        catalog.createProfile(modelId, "duplicate")
-        catalog.close()
+        VehicleCatalog(context).use { catalog ->
+            catalog.profile()
+            val model = catalog.models(catalog.brands().single().id).single()
+            assertThrows(IllegalArgumentException::class.java) { catalog.createProfile(model.id, "workshop") }
+            assertEquals(1, catalog.stats().profiles)
+        }
+    }
+
+    @Test
+    fun cleared_fields_leave_neither_sql_values_nor_stale_json_keys() {
+        VehicleCatalog(context).use { catalog ->
+            val profile = catalog.profile()
+            catalog.savePid(profile.pid())
+            val row = catalog.pids(profile.shard, profile.docKey).single()
+            catalog.savePid(row.copy(header = " ", shortName = "", details = PidDetails()))
+            sql { db ->
+                db.rawQuery("SELECT header, short_name, unit, mul, raw_json FROM pids", null).use { cursor ->
+                    assertTrue(cursor.moveToFirst())
+                    for (i in 0..3) assertTrue(cursor.isNull(i))
+                    val json = JSONObject(cursor.getString(4))
+                    for (key in listOf("HDR", "SNM", "UN", "MUL")) assertFalse(json.has(key))
+                    assertEquals("RPM", json.getString("NM"))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun stale_updates_and_deletes_cannot_change_another_revision_or_reused_sequence() {
+        VehicleCatalog(context).use { catalog ->
+            val profile = catalog.profile()
+            catalog.savePid(profile.pid())
+            val original = catalog.pids(profile.shard, profile.docKey).single()
+            assertNotNull(original.revision)
+            catalog.savePid(original.copy(name = "Replacement"))
+            assertThrows(IllegalStateException::class.java) { catalog.savePid(original) }
+            assertThrows(IllegalStateException::class.java) { catalog.deletePid(original) }
+            val replacement = catalog.pids(profile.shard, profile.docKey).single()
+            assertEquals("Replacement", replacement.name)
+            catalog.deletePid(replacement)
+            assertThrows(IllegalStateException::class.java) { catalog.deletePid(replacement) }
+            catalog.savePid(profile.pid())
+            assertThrows(IllegalStateException::class.java) { catalog.deletePid(replacement) }
+            assertEquals(1, catalog.stats().pids)
+        }
+    }
+
+    @Test
+    fun a_failed_count_update_rolls_back_both_insert_and_delete_even_after_reopening() {
+        VehicleCatalog(context).use { catalog ->
+            val profile = catalog.profile()
+            catalog.savePid(profile.pid())
+            val original = catalog.pids(profile.shard, profile.docKey).single()
+            sql { db ->
+                db.execSQL(
+                    "CREATE TRIGGER fail_count BEFORE UPDATE OF pid_count ON profiles " +
+                        "BEGIN SELECT RAISE(ABORT, 'count update refused'); END",
+                )
+            }
+            assertThrows(RuntimeException::class.java) { catalog.savePid(profile.pid().copy(name = "New")) }
+            assertThrows(RuntimeException::class.java) { catalog.deletePid(original) }
+        }
+        VehicleCatalog(context).use { catalog ->
+            val model = catalog.models(catalog.brands().single().id).single()
+            val profile = catalog.profilesForModel(model.id).single()
+            assertEquals(1, profile.pidCount)
+            assertEquals("RPM", catalog.pids(profile.shard, profile.docKey).single().name)
+        }
+    }
+
+    @Test
+    fun concurrent_inserts_allocate_inside_the_transaction_and_filters_are_literal() {
+        VehicleCatalog(context).use { catalog ->
+            val profile = catalog.profile()
+            val pool = Executors.newFixedThreadPool(3)
+            try {
+                val requests = (0..9).map { i ->
+                    pool.submit { catalog.savePid(profile.pid().copy(name = if (i == 3) "Load_%" else "Value $i")) }
+                }
+                for (request in requests) request.get(10, TimeUnit.SECONDS)
+            } finally {
+                pool.shutdownNow()
+            }
+            assertEquals((0..9).toList(), catalog.pids(profile.shard, profile.docKey).map { it.seq })
+            assertEquals("Load_%", catalog.pids(profile.shard, profile.docKey, "_%").single().name)
+            val model = catalog.models(catalog.brands().single().id).single()
+            assertEquals(10, catalog.profilesForModel(model.id).single().pidCount)
+        }
+    }
+
+    @Test
+    fun invalid_numeric_ranges_headers_and_commands_do_not_mutate_the_database() {
+        VehicleCatalog(context).use { catalog ->
+            val candidate = catalog.profile().pid()
+            val invalid = listOf(
+                candidate.copy(details = PidDetails(multiplier = Double.NaN)),
+                candidate.copy(details = PidDetails(divisor = 0.0)),
+                candidate.copy(details = PidDetails(minimum = 3.0, maximum = 2.0)),
+                candidate.copy(header = "invalid"),
+                candidate.copy(command = "010"),
+            )
+            for (row in invalid) assertThrows(IllegalArgumentException::class.java) { catalog.savePid(row) }
+            assertEquals(0, catalog.stats().pids)
+        }
+    }
+
+    @Test
+    fun source_spelling_and_counts_survive_migration_and_new_descriptions() {
+        sql { db ->
+            db.execSQL("INSERT INTO dtcs VALUES ('AlfaRomeo', 0, 2, 'p0301', 'Existing')")
+        }
+        VehicleCatalog(context).use { catalog ->
+            assertEquals("Existing", catalog.findDtc("P0301").single().description)
+            val second = catalog.addDtc("alfaromeo", "P0301", "Second")
+            assertEquals("AlfaRomeo", second.source)
+            assertEquals(2, catalog.findDtc("p0301").size)
+            assertThrows(IllegalArgumentException::class.java) { catalog.addDtc("AlfaRomeo", "P0301", "Second") }
+            assertThrows(IllegalArgumentException::class.java) { catalog.addDtc("AlfaRomeo", "not a code", "Typo") }
+        }
+        sql { db ->
+            assertEquals(1, db.version)
+            db.rawQuery("SELECT id, count FROM dtc_sources", null).use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("AlfaRomeo", cursor.getString(0))
+                assertEquals(2, cursor.getInt(1))
+                assertFalse(cursor.moveToNext())
+            }
+        }
+    }
+
+    @Test
+    fun failed_metadata_update_does_not_leave_a_partial_dtc_or_an_empty_source() {
+        VehicleCatalog(context).use { catalog ->
+            assertEquals(0, catalog.stats().dtcCodes)
+            sql { db ->
+                db.execSQL(
+                    "CREATE TRIGGER fail_source BEFORE UPDATE OF count ON dtc_sources " +
+                        "BEGIN SELECT RAISE(ABORT, 'source refused'); END",
+                )
+            }
+            assertThrows(RuntimeException::class.java) { catalog.addDtc("Custom", "P1234", "Test") }
+            assertTrue(catalog.findDtc("P1234").isEmpty())
+        }
+        sql { db ->
+            db.rawQuery("SELECT id FROM dtc_sources", null).use { assertFalse(it.moveToFirst()) }
+        }
+    }
+
+    @Test
+    fun failed_version_zero_migration_keeps_the_original_data_schema_and_version() {
+        sql { db ->
+            db.execSQL("INSERT INTO brands VALUES (11, 'Workshop')")
+            db.execSQL("INSERT INTO dtc_sources VALUES ('Source', 'Source', 0)")
+            db.execSQL(
+                "CREATE TRIGGER fail_v1 BEFORE UPDATE OF count ON dtc_sources " +
+                    "BEGIN SELECT RAISE(ABORT, 'test failed migration'); END",
+            )
+        }
+        VehicleCatalog(context).use { catalog ->
+            assertThrows(RuntimeException::class.java) { catalog.stats() }
+        }
+        sql { db ->
+            assertEquals(0, db.version)
+            db.rawQuery("SELECT * FROM pids LIMIT 0", null).use { assertEquals(-1, it.getColumnIndex("edit_token")) }
+            db.execSQL("DROP TRIGGER fail_v1")
+        }
+        VehicleCatalog(context).use { catalog -> assertEquals("Workshop", catalog.brands().single().name) }
+    }
+
+    @Test
+    fun a_newer_file_is_not_downgraded_or_replaced() {
+        sql { db ->
+            db.execSQL("INSERT INTO brands VALUES (11, 'Workshop')")
+            db.version = 42
+        }
+        VehicleCatalog(context).use { catalog ->
+            assertThrows(IllegalStateException::class.java) { catalog.stats() }
+        }
+        sql { db ->
+            assertEquals(42, db.version)
+            db.rawQuery("SELECT name FROM brands", null).use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals("Workshop", cursor.getString(0))
+            }
+        }
     }
 
     companion object {
@@ -136,6 +342,7 @@ class VehicleCatalogTest {
                 "pid_id INTEGER, cmd TEXT, name TEXT, short_name TEXT, header TEXT, tp INTEGER, unit INTEGER, " +
                 "max REAL, min REAL, mul REAL, div REAL, ofs REAL, raw_json TEXT NOT NULL, " +
                 "PRIMARY KEY (shard, doc_key, seq))",
+            "CREATE TABLE dtc_sources (id TEXT PRIMARY KEY, name TEXT NOT NULL, count INTEGER NOT NULL)",
             "CREATE TABLE dtcs (source TEXT NOT NULL, seq INTEGER NOT NULL, type INTEGER NOT NULL, " +
                 "code TEXT NOT NULL, description TEXT NOT NULL, PRIMARY KEY (source, seq))",
         )
