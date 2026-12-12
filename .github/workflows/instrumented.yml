@@ -51,7 +51,21 @@ jobs:
       # Don't compete with first boot, System UI and PermissionController for
       # CPU and memory while compiling the whole app on the same small VM.
       - name: Build app and test APKs before booting the emulator
-        run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest
+        id: prebuild
+        run: |
+          set -o pipefail
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest 2>&1 | tee /tmp/prebuild.log
+
+      - name: Report APK build failure before emulator startup
+        if: failure() && steps.prebuild.outcome == 'failure'
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          log = Path("/tmp/prebuild.log").read_text(errors="replace").splitlines()
+          details = [s for s in log if s.startswith(("e: ", "Execution failed", "> ", "Could not "))]
+          for line in (details or log)[-12:]:
+              print("::error title=APK build::" + line.replace("%", "%25")[:900])
+          PY
 
       - name: Enable KVM
         run: |
@@ -124,7 +138,8 @@ jobs:
           PY
 
       - name: Verify launcher and catalog execution and publish test results
-        if: always()
+        # A failed prebuild is a build failure, not an emulator or skipped-test verdict.
+        if: always() && steps.prebuild.outcome == 'success'
         run: |
           status=1
           if [ "${{ steps.emulator.outcome }}" = "success" ]; then status=0; fi

@@ -243,8 +243,8 @@ class SafetyGate(
         val owner = current() ?: return GateDecision.Denied("Expert mode and a live vehicle session are required.")
         // No caller-owned bytes may cross a suspension point into the registry.
         val frozen = request.detached()
-        validationError(frozen, owner.target)?.let { return GateDecision.Denied(it) }
-        checkPreconditions(preconditionProvider.snapshot())?.let { return GateDecision.Denied(it) }
+        val failure = validationError(frozen, owner.target) ?: checkPreconditions(preconditionProvider.snapshot())
+        if (failure != null) return GateDecision.Denied(failure)
         val shown = frozen.detached()
         if (!confirm(owner, shown)) {
             return GateDecision.Denied("Operation was not confirmed on the current connection.")
