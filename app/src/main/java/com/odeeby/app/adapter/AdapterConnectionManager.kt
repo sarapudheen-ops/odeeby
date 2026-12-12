@@ -11,6 +11,7 @@ import com.odeeby.core.obd.SelfTestReport
 import com.odeeby.core.obd.Transport
 import com.odeeby.core.transportbt.BleTransport
 import com.odeeby.core.transportbt.SppTransport
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
