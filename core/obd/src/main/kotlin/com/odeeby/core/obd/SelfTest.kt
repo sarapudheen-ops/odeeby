@@ -162,7 +162,7 @@ class AdapterSelfTest(
     ): SelfTestReport = session.exclusive {
         val started = clock()
         val original = checkNotNull(session.protocol.value) { "No verified protocol. Reconnect before testing." }
-        check(original.supportsObdReads) { "No standard read format for this preset." }
+        check(session.vehicleReadsAvailable) { "No verified OBD protocol. Reconnect before testing." }
         val voltage = session.query("ATRV")
         check((AdapterManager.parseVoltage(voltage) ?: 0.0) >= AdapterState.VOLTAGE_WARN) {
             "Self-test requires a verified battery reading of at least 12 V."

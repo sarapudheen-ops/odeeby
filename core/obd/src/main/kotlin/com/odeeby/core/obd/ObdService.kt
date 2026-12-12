@@ -73,7 +73,7 @@ class ObdService(
     }
 
     private suspend fun request(text: String, timeoutMs: Long = DEFAULT_TIMEOUT_MS): ObdReply {
-        val reply = ObdReply.parse(session.readObd(text, timeoutMs), session.activeBus)
+        val reply = session.readObd(text, timeoutMs)
         record(text, reply.issues)
         return reply
     }

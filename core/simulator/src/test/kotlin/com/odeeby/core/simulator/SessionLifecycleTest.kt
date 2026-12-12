@@ -7,9 +7,11 @@ import com.odeeby.core.obd.AdapterManager
 import com.odeeby.core.obd.AdapterSelfTest
 import com.odeeby.core.obd.AdapterSession
 import com.odeeby.core.obd.BusFamily
+import com.odeeby.core.obd.CodeMode
 import com.odeeby.core.obd.LinkState
 import com.odeeby.core.obd.ObdService
 import com.odeeby.core.obd.Protocols
+import com.odeeby.core.obd.ReadState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
@@ -55,8 +57,8 @@ class SessionLifecycleTest {
     private fun preset(id: String) = requireNotNull(Protocols.byId(id))
 
     @Test
-    fun `refusal of either mandatory setting stops setup without sending a vehicle probe`() = runTest {
-        for (setting in listOf("ATH1", "ATSP0")) {
+    fun `refusal of any mandatory setting stops setup without sending a vehicle probe`() = runTest {
+        for (setting in listOf("ATH1", "ATSP0", "ATCAF1")) {
             val link = Link()
             link.intercept = { it == setting && link.refuse() }
             val manager = AdapterManager(backgroundScope)
@@ -70,7 +72,7 @@ class SessionLifecycleTest {
 
     @Test
     fun `loss during setup cannot finish connected even after required commands succeeded`() = runTest {
-        for (step in listOf("ATZ", "ATH1", "ATSP0", "ATI", "0100", "ATDPN", "ATAL")) {
+        for (step in listOf("ATZ", "ATH1", "ATSP0", "ATCAF1", "ATI", "0100", "ATDPN", "ATAL")) {
             val link = Link()
             link.intercept = {
                 if (it == step) {
@@ -317,5 +319,74 @@ class SessionLifecycleTest {
         assertFalse(session.isOpen)
         assertTrue(session.sendRaw("010C").cancelled)
         assertEquals(listOf("ATSP7"), link.sent)
+    }
+
+    @Test
+    fun `automatic selection needs one verified OBD protocol before any further vehicle traffic`() = runTest {
+        for (answer in listOf("A6\rA8", "A6\rERROR", "?", "0", "A0", "6", "invalid")) {
+            val link = Link(FakeAdapter(deviceId = answer))
+            link.intercept = { it == "ATDPN" && link.substitute() }
+            val session = AdapterSession(link, backgroundScope)
+            assertTrue(session.initialize())
+            link.sent.clear()
+            // The adapter itself is still usable; a bus frame is not a safe fallback.
+            assertTrue(session.sendRaw("ATRV").completed)
+            assertTrue(answer, session.sendRaw("010C").cancelled)
+            val service = ObdService(session)
+            assertNull(answer, service.readPid(0x0C))
+            val codes = service.readCodes(CodeMode.STORED)
+            assertEquals(answer, ReadState.NOT_READ, codes.state)
+            assertNull(codes.verifiedCount)
+            assertEquals(answer, listOf("ATRV"), link.sent)
+            session.close()
+        }
+    }
+
+    @Test
+    fun `ambiguous routing changes cannot silently retain the previous bus header or filter`() = runTest {
+        for (command in listOf("ATSP7", "ATSH7E0", "ATCRA7E8")) {
+            val link = Link(FakeAdapter(deviceId = "OK\rERROR"))
+            val session = AdapterSession(link, backgroundScope)
+            assertTrue(session.initialize())
+            link.sent.clear()
+            link.intercept = { it == command && link.substitute() }
+            val result = when (command) {
+                "ATSP7" -> session.selectProtocol(preset("elm-7"))
+                "ATSH7E0" -> session.setHeader("7E0")
+                else -> session.setReceiveFilter("7E8")
+            }
+            assertFalse(result.acknowledged)
+            assertFalse(command, session.isOpen)
+            assertNull(command, ObdService(session).readPid(0x0C))
+            assertEquals(command, listOf(command), link.sent)
+        }
+    }
+
+    @Test
+    fun `a terminal protocol query that contradicts negotiation retires the session`() = runTest {
+        for (answer in listOf("A8", "AA", "A6\rA9")) {
+            val link = Link(FakeAdapter(deviceId = answer))
+            val session = AdapterSession(link, backgroundScope)
+            assertTrue(session.initialize())
+            link.sent.clear()
+            link.intercept = { it == "ATDPN" && link.substitute() }
+            assertTrue(session.sendRaw("AT DPN").completed)
+            assertFalse(answer, session.isOpen)
+            assertTrue(session.sendRaw("010C").cancelled)
+            assertEquals(answer, listOf("ATDPN"), link.sent)
+        }
+    }
+
+    @Test
+    fun `no vehicle found is distinguishable from a lost adapter`() = runTest {
+        val link = Link(FakeAdapter(ecuFactory = { emptyList() }))
+        val manager = AdapterManager(backgroundScope)
+        assertTrue(manager.connect(link))
+        assertEquals(LinkState.CONNECTED, manager.state.value.link)
+        assertTrue(manager.state.value.lastError.orEmpty().contains("No verified OBD protocol"))
+        assertEquals(12.6, manager.refreshVoltage())
+        assertNull(manager.runSelfTest())
+        assertEquals(listOf("0100"), link.adapter.busWrites)
+        manager.disconnect()
     }
 }

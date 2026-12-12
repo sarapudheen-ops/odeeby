@@ -91,7 +91,7 @@ class AdapterManager(
                 when {
                     owner !== created -> false
                     !initialized || !created.isOpen -> {
-                        val reason = if (created.isOpen) "Adapter refused the required setup (ATH1/ATSP0)." else "Adapter disconnected."
+                        val reason = if (created.isOpen) "Adapter refused setup (ATH1/ATSP0/ATCAF1)." else "Adapter disconnected."
                         retireLocked(AdapterState(link = LinkState.FAILED, identity = identity, lastError = reason))
                         false
                     }
@@ -120,6 +120,7 @@ class AdapterManager(
             link = LinkState.CONNECTED,
             initialising = false,
             capabilities = created.capabilities.value,
+            lastError = if (created.vehicleReadsAvailable) null else "No verified OBD protocol. Check the vehicle and reconnect.",
             protocol = created.protocol.value,
             voltage = parseVoltage(created.capabilities.value?.batteryVoltage),
         )

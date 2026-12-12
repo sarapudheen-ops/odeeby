@@ -69,6 +69,8 @@ class AdapterSession(
     val protocol: StateFlow<Protocol?> = _protocol.asStateFlow()
     private var header: String? = null
     private var receiveFilter: String? = null
+
+    @Volatile
     private var negotiatedSelector: String? = null
 
     @Volatile
@@ -94,15 +96,37 @@ class AdapterSession(
         val command = text.trim().uppercase().replace(" ", "")
         when {
             CommandBlocklist.isBlocked(text) -> refused(text, CommandBlocklist.reasonFor(text))
-            CommandBlocklist.isAdapterQuery(command) -> queue.send(command, timeoutMs)
-            !canRead(command) -> refused(text, "Read not available on the current protocol.")
+            CommandBlocklist.isAdapterQuery(command) -> adapterQuery(command, timeoutMs)
+            !canRead(command) -> refused(text, PROTOCOL_UNAVAILABLE)
             else -> queue.send(command, timeoutMs)
         }
     }
 
+    private suspend fun adapterQuery(command: String, timeoutMs: Long): CommandResult {
+        val result = queue.send(command, timeoutMs)
+        // A read-only query can reveal a change made outside this session.
+        // Never keep dispatching under the old framing after observing it.
+        val preset = _protocol.value
+        val expected = when {
+            command == "ATDPN" && preset?.id == "elm-0" -> negotiatedSelector?.takeIf(::isAutomaticObd)
+            command == "ATDPN" && preset?.source == ProtocolSource.ELM -> preset.preset
+            command == "STPRS" && preset?.source == ProtocolSource.STN -> preset.preset
+            else -> null
+        }
+        if (expected != null && result.singleData != expected) close()
+        return result
+    }
+
+    // An OK to ATSP0 enables just the fixed negotiation probe. It is not
+    // evidence that the adapter found an OBD bus (or any bus at all).
+    internal val vehicleReadsAvailable: Boolean
+        get() {
+            val selected = _protocol.value ?: return false
+            return selected.supportsObdReads && (selected.id != "elm-0" || isAutomaticObd(negotiatedSelector))
+        }
+
     private fun canRead(command: String): Boolean {
-        if (_protocol.value?.supportsObdReads != true) return false
-        if (activeBus == BusFamily.J1939 || activeBus == BusFamily.USER_CAN) return false
+        if (!vehicleReadsAvailable) return false
         return when (command.take(2)) {
             "19", "22" -> activeBus.framing == BusFraming.CAN
             "1A", "21" -> activeBus == BusFamily.KWP2000
@@ -113,23 +137,25 @@ class AdapterSession(
     private fun refused(text: String, reason: String) =
         CommandResult(text, emptyList(), 0, timedOut = false, cancelled = true, error = reason)
 
-    /** One diagnostic request, including both sides of any temporary timeout change. */
-    internal suspend fun readObd(text: String, timeoutMs: Long): CommandResult = exclusive {
-        if (!CommandBlocklist.isObdRead(text) || !canRead(text)) {
-            return@exclusive refused(text, "Invalid read for the current protocol")
-        }
-        if (timeoutMs <= AdapterCommand.DEFAULT_TIMEOUT_MS) return@exclusive queue.send(text, timeoutMs)
+    /** Keep the framing and any temporary timeout bound to this exact exchange. */
+    internal suspend fun readObd(text: String, timeoutMs: Long): ObdReply = exclusive {
+        if (!CommandBlocklist.isObdRead(text) || !canRead(text)) return@exclusive notRead(PROTOCOL_UNAVAILABLE)
+        val extended = timeoutMs > AdapterCommand.DEFAULT_TIMEOUT_MS
         try {
-            if (!queue.send("ATST64").acknowledged) return@exclusive refused(text, "Could not set legacy timeout")
-            queue.send(text, timeoutMs)
+            if (extended && !queue.send("ATST64").acknowledged) return@exclusive notRead("Could not set legacy timeout")
+            ObdReply.parse(queue.send(text, timeoutMs), activeBus)
         } finally {
             // Cancellation may land after the adapter applied the setting but
             // before the caller received OK. Restore even in that case.
-            withContext(NonCancellable) {
-                if (isOpen && !queue.send("ATST32").acknowledged) close()
+            if (extended) {
+                withContext(NonCancellable) {
+                    if (isOpen && !queue.send("ATST32").acknowledged) close()
+                }
             }
         }
     }
+
+    private fun notRead(reason: String) = ObdReply(emptyList(), listOf(ReadIssue(ReadState.NOT_READ, reason)))
 
     /** Stop before any vehicle traffic if the required setup was refused. */
     suspend fun initialize(): Boolean = exclusive {
@@ -141,6 +167,7 @@ class AdapterSession(
         exchange("ATS0")
         if (!exchange("ATH1").acknowledged) return@exclusive false
         if (!select(Protocols.elmPresets.first()).acknowledged) return@exclusive false
+        if (!exchange("ATCAF1").acknowledged) return@exclusive false
 
         val ati = query("ATI")
         val deviceId = query("AT@1")
@@ -154,7 +181,7 @@ class AdapterSession(
         val description = query("ATDP")
         val longRead = exchange("ATAL")
         val notes = buildList {
-            if (activeBus == BusFamily.UNKNOWN) add("Bus detection: no verified protocol number")
+            if (!vehicleReadsAvailable) add(PROTOCOL_UNAVAILABLE)
         }
         _capabilities.value = CapabilityReport(
             adapterName = ati,
@@ -185,7 +212,7 @@ class AdapterSession(
 
     private fun recordDetection(dpn: String?) {
         negotiatedSelector = dpn
-        activeBus = busFamilyOfDpn(dpn.orEmpty())
+        activeBus = if (dpn?.startsWith("A") == true) busFamilyOfDpn(dpn) else BusFamily.UNKNOWN
         busDetectionSource = if (isNoProtocol(dpn.orEmpty())) "no protocol reported" else "ATDPN=$dpn"
     }
 
@@ -219,7 +246,7 @@ class AdapterSession(
     // cancelled. Without the acknowledgement the previous state is unsafe.
     private suspend fun configure(block: suspend () -> CommandResult): CommandResult = exclusive {
         try {
-            block()
+            block().also { if (!it.acknowledged) close() }
         } catch (cancelled: CancellationException) {
             close()
             throw cancelled
@@ -258,7 +285,7 @@ class AdapterSession(
     internal suspend fun readSelector(original: Protocol, expected: String? = negotiatedSelector): String {
         val selector = if (original.source == ProtocolSource.STN) query("STPRS") else query("ATDPN")
         val matches = if (original.id == "elm-0") {
-            isAutomaticObd(selector) && (expected == null || selector == expected)
+            isAutomaticObd(selector) && selector == expected
         } else {
             selector == original.preset
         }
@@ -286,6 +313,7 @@ class AdapterSession(
     }
 
     private companion object {
+        const val PROTOCOL_UNAVAILABLE = "No verified protocol for this read. Check the vehicle connection and reconnect."
         val nextId = AtomicLong()
         val ADDRESS = Regex("(?:[0-7][0-9A-F]{2}|[0-9A-F]{6}|[01][0-9A-F]{7})")
         val SKIPPED_MACROS = listOf("VTTOST", "VTVLCW", "VTIMSP", "VTIIAP", "VTISOSI", "VTP291", "VTISO", "VTBR", "VTFACT", "VTBOOT")

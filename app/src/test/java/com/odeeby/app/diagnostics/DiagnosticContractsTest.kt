@@ -5,12 +5,16 @@ package com.odeeby.app.diagnostics
 import com.odeeby.core.obd.AdapterLink
 import com.odeeby.core.obd.AdapterManager
 import com.odeeby.core.obd.AdapterSession
+import com.odeeby.core.obd.BusFamily
+import com.odeeby.core.obd.BusFraming
 import com.odeeby.core.obd.CodeMode
 import com.odeeby.core.obd.Hex
 import com.odeeby.core.obd.LinkState
+import com.odeeby.core.obd.ObdDecode
 import com.odeeby.core.obd.ObdService
 import com.odeeby.core.obd.Protocols
 import com.odeeby.core.obd.ReadState
+import com.odeeby.core.obd.ResponseAssembler
 import com.odeeby.core.simulator.AdapterFraming
 import com.odeeby.core.simulator.FakeAdapter
 import kotlinx.coroutines.CompletableDeferred
@@ -438,13 +442,35 @@ class DiagnosticContractsTest {
     }
 
     @Test
-    fun `unknown protocol preserves proven CAN and legacy code framing and source`() = runTest {
+    fun `unknown protocol preserves proven CAN and legacy framing in offline captures`() {
+        fun legacy(address: Int) = Hex.encode(AdapterFraming.legacyFrame("3", address, Hex.decode("430301")))
+        val can = ResponseAssembler.assemble(listOf("7E9 04 43 01 03 01"), BusFamily.UNKNOWN).answers.single()
+        assertEquals(BusFraming.CAN, can.framing)
+        assertEquals("7E9", can.ecuId)
+        assertEquals("P0301", ObdDecode.dtcs(can.payload, can.ecuId, canBus = true).codes.single().code)
+        val replies = ResponseAssembler.assemble(listOf(legacy(0x10), legacy(0x18)), BusFamily.UNKNOWN).answers
+        assertEquals(listOf("10", "18"), replies.map { it.ecuId })
+        for (answer in replies) {
+            assertEquals(BusFraming.LEGACY, answer.framing)
+            assertEquals("P0301", ObdDecode.dtcs(answer.payload, answer.ecuId, canBus = false).codes.single().code)
+        }
+    }
+
+    @Test
+    fun `live code reads require a known selector before interpreting vehicle data`() = runTest {
         fun legacy(address: Int) = Hex.encode(AdapterFraming.legacyFrame("3", address, Hex.decode("430301")))
         var reply = "7E9 04 43 01 03 01"
-        val current = session(Link { reply }, "elm-0")
+        val link = Link { reply }
+        val current = session(link, "elm-0")
         val service = ObdService(current)
+        val blocked = service.readCodes(CodeMode.STORED)
+        assertEquals(ReadState.NOT_READ, blocked.state)
+        assertNull(blocked.verifiedCount)
+        assertEquals(listOf("ATSP0"), link.sent)
+        assertTrue(current.selectProtocol(requireNotNull(Protocols.byId("elm-6"))).acknowledged)
         assertEquals("7E9", service.storedDtcs().single().ecuId)
         reply = legacy(0x10) + "\r" + legacy(0x18)
+        assertTrue(current.selectProtocol(requireNotNull(Protocols.byId("elm-3"))).acknowledged)
         assertEquals(listOf("10", "18"), service.storedDtcs().map { it.ecuId })
         current.close()
     }

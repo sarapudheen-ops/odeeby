@@ -142,6 +142,11 @@ original extraction, licensing or accuracy on any particular vehicle.
   or JSON preview (`schemaVersion` 1.1). The summary omits adapter identity,
   raw replies and captures. **Include raw replies** adds the adapter data and standard reads.
   They may contain the VIN. Review the preview before copying to a trusted destination.
+- **Vehicle routing.** Setup requires acknowledgements for headers, automatic protocol
+  selection and CAN auto-formatting before the fixed negotiation probe. If `ATDPN` then
+  fails to identify a single automatic OBD protocol (A1–A9), adapter information is
+  still available but vehicle reads are blocked. Check the vehicle and reconnect. A
+  contradictory selector or unconfirmed routing change ends the session.
 - **Headers.** `ATH1` is on for the whole session and is not changed per read. ECU ids are
   needed to keep two modules apart and to merge their codes, and ISO-TP reassembly needs the
   frames grouped by ECU. Some headerless shapes are recognized, but conflicting values
