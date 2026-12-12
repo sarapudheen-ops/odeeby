@@ -66,17 +66,19 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: ${{ matrix.api }}
-          target: google_apis
+          # The API 26 Google image can put a system crash dialog over the permission UI.
+          target: ${{ matrix.api == 26 && 'default' || 'google_apis' }}
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           # One line on purpose: the action runs each line of `script` in its own
-          # shell. The redirect keeps the Gradle output in a file so it can be
-          # republished below even when the job log is unreadable from outside.
+          # shell. Save crash evidence before the action shuts down the device,
+          # without allowing successful log collection to mask a Gradle failure.
           script: >-
             ./gradlew :app:connectedDebugAndroidTest --stacktrace
             ${{ inputs.launcher_only && format('-Pandroid.testInstrumentationRunnerArguments.class={0}', env.LAUNCH_TEST) || '' }}
             > /tmp/gradle.log 2>&1
+            || { result=$?; timeout 15 adb logcat -d -b crash -t 100 > /tmp/emulator-crash.log 2>&1; exit "$result"; }
 
       - name: Publish the failure as annotations
         if: failure() && steps.emulator.outcome == 'failure'
@@ -85,7 +87,7 @@ jobs:
             adb devices -l 2>&1 || true
             ls "$HOME/.android/avd" 2>&1 || true
             ps -eo pid,etime,cmd 2>&1 | grep -i "[q]emu" | head -3 || true
-            timeout 30 adb logcat -d -t 120 2>&1 || true
+            cat /tmp/emulator-crash.log 2>/dev/null || true
           } > /tmp/emulator-state.txt 2>&1
           python3 - <<'PY'
           import pathlib
@@ -96,7 +98,7 @@ jobs:
           # trace and hides the reason.
           interesting = re.compile(
               r"^e: |^w: |error|fail|fatal|denied|refused|timeout|timed out|panic|abort|"
-              r"INSTALL_|exited|not found|cannot|unable|KVM|crash|"
+              r"INSTALL_|exited|not found|cannot|unable|KVM|crash|Process:|Exception:|Caused by:|"
               r"^[A-Za-z0-9_.]+ > .*FAILED$|junit.framework|AssertionError|ComposeTimeout",
               re.IGNORECASE,
           )
