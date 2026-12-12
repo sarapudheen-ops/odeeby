@@ -8,8 +8,8 @@ package com.odeeby.core.obd
  * artifact the owner uses on real vehicles to pin the disputed MS-CAN /
  * SW-CAN mapping.
  *
- * Read-only by construction: probes are mode 01 PID 00, UDS 3E 00 then
- * 22 F190, a J1939 PGN request, or a raw-CAN listen. Nothing here writes.
+ * Read-only by construction: probes are mode 01 PID 00, UDS 22 F190 or a
+ * J1939 PGN request. Raw CAN presets include the ISO-TP single-frame PCI byte.
  */
 data class SelfTestEntry(
     val protocolId: String,
@@ -102,8 +102,18 @@ data class SelfTestReport(
 
     private fun jsonString(value: String?): String {
         if (value == null) return "null"
-        val escaped = value.replace("\\", "\\\\").replace("\"", "\\\"")
-            .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+        val escaped = buildString {
+            for (char in value) {
+                when (char) {
+                    '\\' -> append("\\\\")
+                    '"' -> append("\\\"")
+                    '\n' -> append("\\n")
+                    '\r' -> append("\\r")
+                    '\t' -> append("\\t")
+                    else -> if (char.code < 0x20) append("\\u%04X".format(char.code)) else append(char)
+                }
+            }
+        }
         return "\"$escaped\""
     }
 
@@ -177,42 +187,47 @@ class AdapterSelfTest(
         onProgress: (Int, Int, SelfTestEntry) -> Unit = { _, _, _ -> },
     ): SelfTestReport {
         val started = clock()
-        // The sweep drives the adapter through every preset, so the protocol
-        // in force at the end is whatever it tried last. What matters for the
-        // captures is the bus the vehicle was on, which the session recorded.
-        val vehicleBus = session.activeBus
+        val previousProtocol = session.protocol.value
         val entries = mutableListOf<SelfTestEntry>()
-        for ((index, protocol) in protocols.withIndex()) {
-            val entry = testOne(protocol)
-            entries.add(entry)
-            onProgress(index + 1, protocols.size, entry)
+        var restored = false
+        try {
+            for ((index, protocol) in protocols.withIndex()) {
+                val entry = testOne(protocol)
+                entries.add(entry)
+                onProgress(index + 1, protocols.size, entry)
+            }
+            // Captures must use the original protocol/bitrate, not the first
+            // preset with a vaguely matching bus family.
+            restoreProtocol(previousProtocol)
+            restored = true
+            val captures = captureStandardReads()
+            val finished = clock()
+            return SelfTestReport(
+                adapter = session.capabilities.value?.adapterName,
+                firmware = session.capabilities.value?.firmwareVersion,
+                batteryVoltage = session.capabilities.value?.batteryVoltage,
+                startedAtMs = started,
+                finishedAtMs = finished,
+                entries = entries,
+                rawLog = session.rawLog.snapshot(),
+                captures = captures,
+            )
+        } finally {
+            if (!restored) restoreProtocol(previousProtocol)
         }
-        val captures = captureStandardReads(vehicleBus)
-        val finished = clock()
-        return SelfTestReport(
-            adapter = session.capabilities.value?.adapterName,
-            firmware = session.capabilities.value?.firmwareVersion,
-            batteryVoltage = session.capabilities.value?.batteryVoltage,
-            startedAtMs = started,
-            finishedAtMs = finished,
-            entries = entries,
-            rawLog = session.rawLog.snapshot(),
-            captures = captures,
-        )
     }
 
-    /** The ELM preset that selects [bus] again after the sweep. */
-    private fun busProtocol(bus: BusFamily): Protocol? =
-        Protocols.all.firstOrNull { it.source == ProtocolSource.ELM && it.bus == bus && bus != BusFamily.UNKNOWN }
+    private suspend fun restoreProtocol(protocol: Protocol?) {
+        val target = protocol ?: Protocols.elmPresets.first { it.id == "elm-0" }
+        val result = session.selectProtocol(target)
+        check(result.acknowledged) { "Could not restore protocol ${target.id}." }
+    }
 
     /**
      * Section 6: the adapter state plus the raw lines of each standard read, in
      * the order [SelfTestReport.CAPTURE_REQUESTS] lists them. Read-only.
      */
-    private suspend fun captureStandardReads(vehicleBus: BusFamily): List<CaptureEntry> {
-        // The sweep leaves the adapter on its last preset. Put it back on the
-        // vehicle's own bus before reading, or every capture would be NO DATA.
-        busProtocol(vehicleBus)?.let { session.selectProtocol(it) }
+    private suspend fun captureStandardReads(): List<CaptureEntry> {
         val state = SelfTestReport.CAPTURE_STATE_COMMANDS.associateWith { command ->
             session.sendRaw(command).firstLine
         }
@@ -223,7 +238,7 @@ class AdapterSelfTest(
 
     private suspend fun testOne(protocol: Protocol): SelfTestEntry {
         val started = clock()
-        val select = session.sendRaw(Protocols.selectCommand(protocol))
+        val select = session.selectProtocol(protocol)
         val selected = select.acknowledged
         if (!selected) {
             return SelfTestEntry(
@@ -261,24 +276,16 @@ class AdapterSelfTest(
 
     private suspend fun runProbe(protocol: Protocol): ProbeResult {
         val started = clock()
-        val (kind, request) = when (protocol.bus) {
-            // Raw CAN presets have no ISO-TP layer, so the probe is a single
-            // read-only UDS request sent as a raw frame. We never start a
-            // monitor: ATMA/STM are blocked in the app (section 3).
-            BusFamily.CAN_11BIT,
-            BusFamily.CAN_29BIT,
-            BusFamily.MS_CAN,
-            BusFamily.SW_CAN,
-            BusFamily.USER_CAN,
-            -> "uds-read" to "22F190"
-            BusFamily.J1939 -> "j1939-pgn" to "00FECA"
-            BusFamily.ISO_9141_2,
-            BusFamily.KWP2000,
-            -> "kwp-read" to "3E00"
-            BusFamily.J1850_PWM,
-            BusFamily.J1850_VPW,
-            -> "obd-mode01" to "0100"
-            BusFamily.UNKNOWN -> "obd-mode01" to "0100"
+        val (kind, request) = when {
+            isRawCanPreset(protocol) -> "uds-read-raw" to "0322F190"
+            protocol.bus == BusFamily.J1939 ->
+                "j1939-pgn" to Hex.encode(J1939TpCodec.requestPgn(J1939Pgn.DM1_ACTIVE_DTC))
+            protocol.bus == BusFamily.ISO_9141_2 ||
+                protocol.bus == BusFamily.KWP2000 ||
+                protocol.bus == BusFamily.J1850_PWM ||
+                protocol.bus == BusFamily.J1850_VPW ||
+                protocol.bus == BusFamily.UNKNOWN -> "obd-mode01" to "0100"
+            else -> "uds-read" to "22F190"
         }
         val r = session.sendRaw(request)
         return ProbeResult(
@@ -290,4 +297,7 @@ class AdapterSelfTest(
             elapsedMs = clock() - started,
         )
     }
+
+    private fun isRawCanPreset(protocol: Protocol): Boolean =
+        protocol.source == ProtocolSource.STN && protocol.preset in setOf("31", "32", "51", "52", "61", "62")
 }

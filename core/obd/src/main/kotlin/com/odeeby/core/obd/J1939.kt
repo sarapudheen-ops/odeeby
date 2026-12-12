@@ -226,7 +226,9 @@ class J1939Reassembler(private val expectedPackets: Int, private val totalBytes:
             val packet = packets[seq] ?: return null
             out.addAll(packet.toList())
         }
-        return out.toByteArray().copyOf(totalBytes)
+        val bytes = out.toByteArray()
+        if (bytes.size < totalBytes) return null
+        return bytes.copyOf(totalBytes)
     }
 
     val receivedPackets: Int get() = packets.size

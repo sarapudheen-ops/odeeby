@@ -239,6 +239,13 @@ class SelfTestJsonTest {
     }
 
     @Test
+    fun `the report escapes every JSON control character`() {
+        val adapter = "vLinker\u0000\u0008\u0001"
+        val root = Json.parseToJsonElement(report().copy(adapter = adapter).toJson()).jsonObject
+        assertEquals(adapter, root.getValue("adapter").jsonPrimitive.content)
+    }
+
+    @Test
     fun `the report matches the checked-in schema`() {
         val schema = Json.parseToJsonElement(SelfTestJsonTest::class.java.getResource("/self-test-report.schema.json")!!.readText())
             .jsonObject

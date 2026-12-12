@@ -165,10 +165,7 @@ class AdapterSession(
         // form, and STPBRR matches as a side effect. The over-match is
         // deliberate on that side - a terminal does not need a baud report -
         // so the asymmetry is left in place rather than widening the allowlist.
-        val probes = listOf(
-            "STPBRR", "STPTRQ", "STCAF", "STCSEGR", "STCSWM", "STCTR", "STFA",
-            "STVR", "STDI", "STI", "STIX", "STSN", "STBC",
-        )
+        val probes = listOf("STPBRR", "STVR", "STDI", "STI", "STIX", "STSN", "STBC")
         val supported = mutableListOf<String>()
         val unsupported = mutableListOf<String>()
         for (p in probes) {
@@ -179,31 +176,18 @@ class AdapterSession(
     }
 
     private suspend fun probeVtCommands(): Pair<List<String>, List<String>> {
-        // Vendor macros whose names Vgate does not publish. Only the known
-        // names are probed; a "?" is recorded and never treated as fatal.
-        //
-        // These are Vgate-specific and appear in neither the ELM327 datasheet
-        // nor the STN1100 FRPM, so "blocklisted" cannot be taken as proof that
-        // one of them reconfigures the adapter. The two that provably do
-        // (factory reset, bootloader) are listed only to be reported as not
-        // sent. The rest are read-only query names; if a probe ever turns out
-        // to change adapter state, remove it here and from the blocklist
-        // together rather than letting init and the terminal disagree.
-        val probes = listOf("VTVERS", "VTTOST", "VTVLCW", "VTIMSP", "VTIIAP", "VTISOSI", "VTP291", "VTISO", "VTBR", "VTFACT", "VTBOOT")
-        // Listed so the report can say they were deliberately not sent.
-        val neverProbed = setOf("VTFACT", "VTBOOT", "VTBR")
+        // Only the small set used as read-only queries by the app is sent.
+        // Protocol-selection, timing, bootloader and undocumented vendor macros
+        // are reported as deliberately skipped, never "probed" for side effects.
+        val readOnlyProbes = listOf("VTVERS", "VTTOST", "VTVLCW")
+        val neverProbed = listOf("VTIMSP", "VTIIAP", "VTISOSI", "VTP291", "VTISO", "VTBR", "VTFACT", "VTBOOT")
         val supported = mutableListOf<String>()
         val unsupported = mutableListOf<String>()
-        for (p in probes) {
-            // Never probe commands that alter the adapter or enter bootloader.
-            // (VTBR was skipped by the original code and still is.)
-            if (p in neverProbed) {
-                unsupported.add("$p (not probed: blocked for safety)")
-                continue
-            }
+        for (p in readOnlyProbes) {
             val r = queue.sendTolerant(p)
             if (r.unsupported || r.timedOut) unsupported.add(p) else supported.add(p)
         }
+        neverProbed.forEach { unsupported.add("$it (not probed: blocked for safety)") }
         return supported to unsupported
     }
 
@@ -292,7 +276,9 @@ class AdapterSession(
         val result = queue.send(Protocols.selectCommand(protocol))
         if (result.acknowledged) {
             _protocol.value = protocol
-            if (protocol.bus != BusFamily.UNKNOWN) {
+            if (protocol.bus == BusFamily.UNKNOWN) {
+                detectBus()
+            } else {
                 _activeBus.value = protocol.bus
                 busDetectionSource = "selected protocol ${protocol.id}"
             }

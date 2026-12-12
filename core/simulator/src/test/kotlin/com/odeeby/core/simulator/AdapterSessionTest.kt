@@ -38,15 +38,16 @@ class AdapterSessionTest {
     }
 
     @Test
-    fun `init never transmits a factory reset or bootloader macro`() = runTest {
+    fun `init never transmits adapter altering macros`() = runTest {
         val fake = FakeAdapter()
         fake.connect()
         val s = session(fake)
         s.initialize()
         val sent = fake.written.map { it.trim().uppercase() }
-        assertTrue("VTFACT must never be sent: $sent", sent.none { it == "VTFACT" })
-        assertTrue("VTBOOT must never be sent: $sent", sent.none { it == "VTBOOT" })
-        assertTrue("VTBR must never be sent: $sent", sent.none { it == "VTBR" })
+        val blocked = listOf("VTFACT", "VTBOOT", "VTBR", "VTIMSP", "VTIIAP", "VTISOSI", "VTP291", "VTISO", "STFA")
+        blocked.forEach { command ->
+            assertTrue("$command must never be sent during init: $sent", sent.none { it == command })
+        }
         // They are still reported, so the handoff document says what was skipped.
         val unsupported = s.capabilities.value!!.unsupportedVtCommands
         assertTrue(unsupported.any { it.startsWith("VTFACT") })
@@ -103,7 +104,7 @@ class AdapterSessionTest {
         // Nothing in the self-test may be a write: all probes are read-only.
         val payloads = fake.written.drop(probeStart)
             .filter { it.isNotBlank() && !it.startsWith("AT") && !it.startsWith("ST") && !it.startsWith("VT") }
-        val allowedPuts = setOf("0100", "22F190", "00FECA", "3E00") + SelfTestReport.CAPTURE_REQUESTS
+        val allowedPuts = setOf("0100", "22F190", "0322F190", "CAFE00") + SelfTestReport.CAPTURE_REQUESTS
         assertTrue(
             "unexpected payload: " + payloads.filterNot { it in allowedPuts },
             payloads.all { it in allowedPuts },
@@ -121,6 +122,19 @@ class AdapterSessionTest {
         val p = Protocols.byId("elm-6")!!
         s.selectProtocol(p)
         assertEquals(p, s.protocol.value)
+        s.close()
+    }
+
+    @Test
+    fun `selecting automatic protocol redetects the actual bus`() = runTest {
+        val fake = FakeAdapter()
+        fake.connect()
+        val s = session(fake)
+        s.initialize()
+        s.selectProtocol(Protocols.all.first { it.id == "elm-3" })
+        assertEquals(BusFamily.ISO_9141_2, s.activeBus)
+        s.selectProtocol(Protocols.all.first { it.id == "elm-0" })
+        assertEquals(BusFamily.CAN_11BIT, s.activeBus)
         s.close()
     }
 
@@ -339,6 +353,8 @@ class AdapterSessionTest {
         assertTrue("the JSON declares its schema version", json.contains("\"schemaVersion\": \"1.1\""))
         assertTrue("the JSON carries the raw capture of each read", json.contains("\"captures\": ["))
         assertTrue("the text report carries the raw lines", report.toText().contains("Raw captures"))
+        assertEquals("0", fake.state.atSp)
+        assertEquals("elm-0", s.protocol.value?.id)
         s.close()
     }
 }
