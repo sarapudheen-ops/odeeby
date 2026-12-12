@@ -10,9 +10,9 @@ Professional Android OBD-II diagnostic application for a multi-brand independent
 
 - `ci.yml` — pushes to `main` and `arena/**` and PRs to `main` build the debug APK,
   compile the instrumented tests, run lint, detekt, ktlint and the JVM tests, and run the
-  **app launch test** on API 26 and 35 emulators.
-- `instrumented.yml` — CI calls this workflow for the launch check. Running it manually,
-  on the weekly schedule or with the `run-ui-tests` PR label runs the full Compose suite.
+  **full Compose suite, including the app launch test**, on API 26 and 35 emulators.
+- `instrumented.yml` — CI calls this workflow on each revision. The same suite also runs
+  manually, on the weekly schedule or with the `run-ui-tests` PR label.
 - `tools/ci_report_tests.py` reads Gradle JUnit XML. `tools/ci_failing_tests.py` also
   checks the emulator outcome and requires the named launch test to have executed on
   each API. Missing, malformed or skipped-only results fail the check.

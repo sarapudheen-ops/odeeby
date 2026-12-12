@@ -23,8 +23,6 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/instrumented.yml
-    with:
-      launcher_only: true
 
   build:
     name: Build, lint and unit test
@@ -80,7 +78,7 @@ jobs:
           echo "===== ASSEMBLE LOG TAIL ====="
           tail -n 200 assemble.log || true
 
-      # Compile all instrumented tests here, independently of the launch smoke test.
+      # Compile all instrumented tests here, independently of the emulator tests.
       - name: Compile instrumented tests
         id: androidtest
         run: |-
