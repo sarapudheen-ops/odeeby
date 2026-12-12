@@ -1,5 +1,6 @@
 package com.odeeby.core.obd
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -77,6 +78,10 @@ class CommandQueue(
     @Volatile
     private var closed = false
 
+    /** A late answer from the previous command must be drained before reuse. */
+    @Volatile
+    private var drainRequired = false
+
     fun start() {
         if (pumpJob != null) return
         collectorJob = scope.launch {
@@ -97,11 +102,7 @@ class CommandQueue(
     }
 
     fun submit(command: AdapterCommand): AdapterCommand {
-        if (closed) {
-            cancelCommand(command)
-            return command
-        }
-        queue.trySend(command)
+        if (closed || queue.trySend(command).isFailure) cancelCommand(command)
         return command
     }
 
@@ -117,6 +118,7 @@ class CommandQueue(
         send(text, timeoutMs)
 
     suspend fun cancelAll() {
+        if (inFlight.value != null) drainRequired = true
         inFlight.value?.let(::cancelCommand)
         while (true) {
             val cmd = queue.tryReceive().getOrNull() ?: break
@@ -126,8 +128,12 @@ class CommandQueue(
 
     fun close() {
         closed = true
-        queue.close()
         inFlight.value?.let(::cancelCommand)
+        while (true) {
+            val cmd = queue.tryReceive().getOrNull() ?: break
+            cancelCommand(cmd)
+        }
+        queue.close()
         pumpJob?.cancel()
         collectorJob?.cancel()
         pumpJob = null
@@ -142,12 +148,19 @@ class CommandQueue(
 
     private suspend fun execute(command: AdapterCommand): CommandResult {
         val started = clock()
+        if (drainRequired) {
+            withTimeoutOrNull(STALE_RESPONSE_DRAIN_MS) { parser.awaitPrompt() }
+            drainRequired = false
+        }
         parser.reset()
         val wire = command.text.trim() + "\r"
         inFlight.value = command
         try {
-            writeMutex.withLock { link.write(wire.toByteArray(Charsets.US_ASCII)) }
-            val lines = withTimeoutOrNull(command.timeoutMs) { parser.awaitPrompt() }
+            val lines = withTimeoutOrNull(command.timeoutMs) {
+                writeMutex.withLock { link.write(wire.toByteArray(Charsets.US_ASCII)) }
+                parser.awaitPrompt()
+            }
+            if (lines == null) drainRequired = true
             val elapsed = clock() - started
             val result = CommandResult(
                 command = command.text,
@@ -158,13 +171,20 @@ class CommandQueue(
             )
             rawLog.add(LogEntry(started, command.text, result.lines, elapsed, null))
             return result
-        } catch (t: Throwable) {
+        } catch (e: CancellationException) {
+            rawLog.add(LogEntry(started, command.text, emptyList(), clock() - started, e.message))
+            throw e
+        } catch (e: Exception) {
             val elapsed = clock() - started
-            rawLog.add(LogEntry(started, command.text, emptyList(), elapsed, t.message ?: t::class.simpleName))
+            rawLog.add(LogEntry(started, command.text, emptyList(), elapsed, e.message ?: e::class.simpleName))
             return CommandResult(command.text, emptyList(), elapsed, timedOut = false, cancelled = true)
         } finally {
             if (inFlight.value === command) inFlight.value = null
         }
+    }
+
+    companion object {
+        private const val STALE_RESPONSE_DRAIN_MS = 250L
     }
 }
 
