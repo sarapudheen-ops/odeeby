@@ -1,6 +1,6 @@
 """Verify an emulator run and print one line per failure for check-run annotations.
 
-Usage: ci_failing_tests.py [gradle.log [exit_status [required_class#method ...]]]
+Usage: ci_failing_tests.py [gradle.log [exit_status [class_or_class#method ...]]]
 Gradle's log can be the only trace of a crash. Prefer the XML assertion when
 both are present, but require every named result even on Gradle success.
 """
@@ -25,9 +25,7 @@ def main() -> int:
             if match:
                 name = f"{match.group(1)} > {match.group(2)}"
                 results.failures.setdefault(name, "no JUnit detail")
-    for test in required:
-        if test not in results.executed:
-            results.problems.append(f"required test did not execute: {test}")
+    results.require(required)
     if gradle_status != "0":
         results.problems.append("emulator run failed; see the Gradle annotation")
     for problem in results.problems:

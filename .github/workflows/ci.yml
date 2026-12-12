@@ -7,11 +7,8 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# contents: write stays required by the commit-comment steps below, which post
-# the test summary back onto the commit. `pull-requests: write` was unused and
-# is dropped: nothing in this workflow comments on or labels a pull request.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -20,8 +17,6 @@ concurrency:
 jobs:
   launch:
     name: Android UI
-    permissions:
-      contents: read
     uses: ./.github/workflows/instrumented.yml
 
   build:
@@ -29,171 +24,69 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
-      - name: Test CI report validation
+      - name: Test CI tools
         run: python3 -m unittest discover -s tools
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
-
-      # Offline wrapper integrity check. The wrapper jar is the official
-      # Gradle 8.11.1 wrapper (SHA-256 published by Gradle). This avoids the
-      # network-dependent wrapper-validation action while still failing on any
-      # tampering or accidental replacement.
-      - name: Verify Gradle wrapper checksum
-        run: |
-          echo "2db75c40782f5e8ba1fc278a5574bab070adccb2d21ca5a6e5ed840888448046  gradle/wrapper/gradle-wrapper.jar" | sha256sum -c -
-
-      - name: Make gradlew executable
-        run: chmod +x gradlew
+      - uses: ./.github/actions/setup-android
 
       - name: Assemble debug APK
-        id: assemble
-        run: |
-          set -o pipefail
-          ./gradlew assembleDebug --stacktrace 2>&1 | tee assemble.log
+        run: tools/ci_gradle.sh assembleDebug
 
-      - name: Report build failure
-        if: failure() && steps.assemble.outcome == 'failure'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          {
-            echo "CI assemble failed for ${GITHUB_SHA} (${GITHUB_RUN_ID})."
-            echo '```'
-            grep -n -E "^e:|^w:|error:|Error:|Unresolved reference|Compilation error|Could not resolve|Could not find|Configuration cache" assemble.log | head -n 120 || true
-            echo '```'
-          } > comment.md
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" -F body=@comment.md || true
-          echo "===== ASSEMBLE LOG TAIL ====="
-          tail -n 200 assemble.log || true
-
-      # Compile all instrumented tests here, independently of the emulator tests.
       - name: Compile instrumented tests
-        id: androidtest
-        run: |-
-          set -o pipefail
-          ./gradlew assembleDebugAndroidTest --stacktrace 2>&1 | tee androidtest.log
-
-      - name: Report instrumented-test compile failure
-        if: failure() && steps.androidtest.outcome == 'failure'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          {
-            echo "CI androidTest compile failed for ${GITHUB_SHA}."
-            echo '```'
-            grep -n -E "^e:|error:|Unresolved reference|Compilation error" androidtest.log | head -n 80 || true
-            echo '```'
-          } > comment.md
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" -F body=@comment.md || true
-          tail -n 120 androidtest.log || true
+        run: tools/ci_gradle.sh assembleDebugAndroidTest
 
       - name: Android lint
-        id: lint
-        run: |
-          set -o pipefail
-          ./gradlew lintDebug --stacktrace 2>&1 | tee lint.log
-
-      - name: Report lint failure
-        if: failure() && steps.lint.outcome == 'failure'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          {
-            echo "CI lint failed for ${GITHUB_SHA}."
-            echo '```'
-            grep -n -A 8 -B 2 -E "Error:|error:|Warning:|Lint found|FATAL" lint.log | head -n 160 || true
-            echo '```'
-          } > comment.md
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" -F body=@comment.md || true
+        run: tools/ci_gradle.sh lintDebug
 
       - name: detekt
-        id: detekt
-        run: |
-          set -o pipefail
-          ./gradlew detekt --stacktrace 2>&1 | tee detekt.log
-
-      - name: Report detekt failure
-        if: failure() && steps.detekt.outcome == 'failure'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          {
-            echo "CI detekt failed for ${GITHUB_SHA}."
-            echo '```'
-            grep -n -A 4 -B 1 -E "^.*\.kt:|^.*\.kts:|Complexity|style|error" detekt.log | head -n 160 || true
-            echo '```'
-          } > comment.md
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" -F body=@comment.md || true
+        run: tools/ci_gradle.sh detekt
 
       - name: ktlint
-        id: ktlint
-        run: |
-          set -o pipefail
-          ./gradlew ktlintCheck --stacktrace 2>&1 | tee ktlint.log
-
-      - name: Report ktlint failure
-        if: failure() && steps.ktlint.outcome == 'failure'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          {
-            echo "CI ktlint failed for ${GITHUB_SHA}."
-            echo '```'
-            grep -n -A 3 -B 1 -E "^.*\.kt:|^.*\.kts:|Lint error" ktlint.log | head -n 160 || true
-            echo '```'
-          } > comment.md
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" -F body=@comment.md || true
+        run: tools/ci_gradle.sh ktlintCheck
 
       - name: Unit tests
         id: tests
-        run: |
-          set -o pipefail
-          ./gradlew testDebugUnitTest test --stacktrace 2>&1 | tee test.log
-          python3 tools/ci_report_tests.py --summary | tee test-summary.txt
-          {
-            echo "### Unit tests"
-            echo
-            cat test-summary.txt
-          } >> "$GITHUB_STEP_SUMMARY"
+        run: tools/ci_gradle.sh testDebugUnitTest test
 
-      - name: Report test failure
-        if: failure() && steps.tests.outcome == 'failure'
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Verify unit test execution for each module and variant
+        if: always() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure')
         run: |
+          if python3 tools/ci_report_tests.py --verify-units > /tmp/units.txt; then
+            level=notice
+          else
+            level=error
+          fi
           {
-            echo "CI tests failed for ${GITHUB_SHA} (${GITHUB_RUN_ID})."
-            echo '```'
-            python3 tools/ci_report_tests.py 2>&1 || true
-            echo '```'
-            echo '```'
-            grep -E "^e: |> Task .*FAILED|AssertionError|expected:" test.log | head -n 80 || true
-            echo '```'
-          } > comment.md
-          gh api -X POST "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" -F body=@comment.md || true
+            echo '### Unit tests'
+            cat /tmp/units.txt
+          } >> "$GITHUB_STEP_SUMMARY"
+          sed 's/%/%25/g; s/\r/%0D/g' /tmp/units.txt \
+            | awk -v level="$level" 'NF { print "::" level " title=unit-tests::" substr($0, 1, 900) }'
+          test "$level" = notice
+
+      - name: Record debug APK checksum
+        working-directory: app/build/outputs/apk/debug
+        run: |
+          sha256sum *.apk > SHA256SUMS
+          cat SHA256SUMS >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice title=Debug APK SHA-256::$(cat SHA256SUMS)"
 
       - name: Upload debug APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: odeeby-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/debug/SHA256SUMS
           if-no-files-found: error
 
       - name: Upload reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: odeeby-reports
           path: |

@@ -13,9 +13,13 @@ Professional Android OBD-II diagnostic application for a multi-brand independent
   **full Compose suite, including the app launch test**, on API 26 and 35 emulators.
 - `instrumented.yml` — CI calls this workflow on each revision. The same suite also runs
   manually, on the weekly schedule or with the `run-ui-tests` PR label.
-- `tools/ci_report_tests.py` reads Gradle JUnit XML. `tools/ci_failing_tests.py` also
-  checks the emulator outcome and requires the real launch and bundled catalog tests on
-  each API. Missing, malformed or skipped-only results fail the check.
+- `tools/ci_report_tests.py --verify-units` checks Gradle JUnit XML separately for each
+  module and variant. `tools/ci_failing_tests.py` checks each emulator outcome and requires
+  the actual launcher and bundled catalog methods and every screen suite. Missing, malformed
+  or skipped-only results fail the check. The build has read-only repository access. Counts,
+  failures and the debug APK SHA-256 appear on the corresponding check, not in commit comments.
+- `odeeby-debug-apk` includes `SHA256SUMS` (run `sha256sum -c SHA256SUMS` after extraction).
+  Debug APKs are for testing only. Their package name and signing key are not a release path.
 
 To run the launch check locally, use JDK 17 and an Android SDK with a **fresh emulator**
 (no saved permission grants). The test denies system prompts, then grants the debug

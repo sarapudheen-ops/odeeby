@@ -6,6 +6,8 @@ import sys
 import tempfile
 import unittest
 
+from ci_report_tests import unit_tasks
+
 TOOLS = Path(__file__).resolve().parent
 LAUNCH = '<testcase classname="App" name="launch"/>'
 SKIPPED = '<testcase classname="App" name="launch"><skipped/></testcase>'
@@ -77,3 +79,36 @@ class ReportTest(unittest.TestCase):
             with self.subTest(extra=extra):
                 self.xml.with_name("TEST-other.xml").write_text(extra)
                 self.assertEqual(1, self.verdict().returncode)
+
+    def test_expected_screen_suites_require_executed_cases(self):
+        for body in (LAUNCH, SKIPPED, OTHER, OTHER + SKIPPED):
+            with self.subTest(body=body):
+                self.xml.write_text(f"<testsuite>{body}</testsuite>")
+                result = self.run_tool("ci_failing_tests.py", "gradle.log", "0", "App")
+                self.assertEqual(1 if body == SKIPPED else 0, result.returncode)
+        self.assertEqual(1, self.run_tool("ci_failing_tests.py", "gradle.log", "0", "Other").returncode)
+
+    def test_strict_units_require_each_suite_in_each_task(self):
+        for module, task, suites in unit_tasks():
+            folder = self.root / module / "build/test-results" / task
+            folder.mkdir(parents=True)
+            cases = "".join(f'<testcase classname="{suite}" name="one"/>' for suite in suites)
+            (folder / "TEST-all.xml").write_text(f"<testsuite>{cases}</testsuite>")
+        result = self.run_tool("ci_report_tests.py", "--verify-units")
+        self.assertEqual(0, result.returncode, result.stdout)
+        self.assertIn("core/simulator:test:", result.stdout)
+        report = self.root / "app/build/test-results/testReleaseUnitTest/TEST-all.xml"
+        original = report.read_text()
+        for xml in (original.replace("TerminalTranscriptTest", "OtherTest"),
+                    original.replace('TerminalTranscriptTest" name="one"/>',
+                                     'TerminalTranscriptTest" name="one"><skipped/></testcase>'),
+                    "<testsuite>", None):
+            with self.subTest(xml=xml):
+                if xml is None:
+                    report.unlink()
+                else:
+                    report.write_text(xml)
+                result = self.run_tool("ci_report_tests.py", "--verify-units")
+                self.assertEqual(1, result.returncode)
+                self.assertIn("app:testReleaseUnitTest: required test did not execute: com.odeeby.app.ui.terminal.TerminalTranscriptTest",
+                              result.stdout)
