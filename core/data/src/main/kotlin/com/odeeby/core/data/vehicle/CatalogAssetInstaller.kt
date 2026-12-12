@@ -11,10 +11,13 @@ internal object CatalogAssetInstaller {
     private const val DATABASE_NAME = "vehicle_catalog.db"
     private const val COPY_BUFFER_BYTES = 256 * 1024
 
+    @Synchronized
     fun openWritable(context: Context): SQLiteDatabase {
         val target = context.getDatabasePath(DATABASE_NAME)
         if (!target.exists()) install(target, context)
-        return SQLiteDatabase.openDatabase(target.path, null, SQLiteDatabase.OPEN_READWRITE)
+        return SQLiteDatabase.openDatabase(target.path, null, SQLiteDatabase.OPEN_READWRITE).apply {
+            execSQL("PRAGMA foreign_keys = ON")
+        }
     }
 
     private fun install(target: File, context: Context) {

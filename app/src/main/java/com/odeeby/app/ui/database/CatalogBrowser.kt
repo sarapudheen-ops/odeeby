@@ -379,8 +379,7 @@ private fun EditorDialogs(
             dismiss()
         }
         "pid" -> PidEditorDialog(null, dismiss) {
-            viewModel.savePid(null, it)
-            dismiss()
+            viewModel.savePid(null, it) { dismiss() }
         }
     }
     editingBrand?.let { brand ->
@@ -397,8 +396,7 @@ private fun EditorDialogs(
     }
     editingPid?.let { pid ->
         PidEditorDialog(pid, dismiss) {
-            viewModel.savePid(pid, it)
-            dismiss()
+            viewModel.savePid(pid, it) { dismiss() }
         }
     }
     deletingPid?.let { pid ->

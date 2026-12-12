@@ -112,6 +112,62 @@ class VehicleCatalogTest {
         catalog.close()
     }
 
+    @Test
+    fun a_failed_profile_count_update_rolls_back_the_pid_write() {
+        val catalog = VehicleCatalog(context)
+        val brandId = catalog.addBrand("Test brand")
+        val modelId = catalog.addModel(brandId, "Test model")
+        val profile = catalog.createProfile(modelId, "rollback-alias")
+        SQLiteDatabase.openDatabase(databaseFile.path, null, SQLiteDatabase.OPEN_READWRITE).use {
+            it.execSQL(
+                "CREATE TRIGGER reject_count_update BEFORE UPDATE ON profiles " +
+                    "BEGIN SELECT RAISE(ABORT, 'count update rejected'); END;",
+            )
+        }
+        var rejected = false
+        try {
+            catalog.savePid(
+                PidRecord(
+                    shard = profile.shard,
+                    docKey = profile.docKey,
+                    seq = -1,
+                    command = "010C",
+                    name = "Engine speed",
+                    shortName = "RPM",
+                    header = "7E0",
+                    details = PidDetails(),
+                ),
+            )
+        } catch (_: Exception) {
+            rejected = true
+        }
+        assertTrue(rejected)
+        assertTrue(catalog.pids(profile.shard, profile.docKey).isEmpty())
+        assertEquals(0, catalog.profilesForModel(modelId).single().pidCount)
+        catalog.close()
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun a_pid_cannot_be_saved_for_a_missing_profile() {
+        val catalog = VehicleCatalog(context)
+        try {
+            catalog.savePid(
+                PidRecord(
+                    shard = 90,
+                    docKey = "missing",
+                    seq = -1,
+                    command = "010C",
+                    name = "Engine speed",
+                    shortName = "RPM",
+                    header = "7E0",
+                    details = PidDetails(),
+                ),
+            )
+        } finally {
+            catalog.close()
+        }
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun duplicate_profile_alias_is_rejected() {
         val catalog = VehicleCatalog(context)

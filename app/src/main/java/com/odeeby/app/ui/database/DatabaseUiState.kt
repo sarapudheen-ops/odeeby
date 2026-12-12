@@ -44,23 +44,43 @@ data class PidForm(
     val minimum: String = "",
     val maximum: String = "",
 ) {
-    fun toRecord(profile: ProfileSummary, seq: Int): PidRecord = PidRecord(
-        shard = profile.shard,
-        docKey = profile.docKey,
-        seq = seq,
-        command = command,
-        name = name,
-        shortName = shortName,
-        header = header,
-        details = PidDetails(
-            unit = unitCode.toIntOrNull(),
-            minimum = minimum.toDoubleOrNull(),
-            maximum = maximum.toDoubleOrNull(),
-            multiplier = multiplier.toDoubleOrNull(),
-            divisor = divisor.toDoubleOrNull(),
-            offset = offset.toDoubleOrNull(),
-        ),
-    )
+    fun toRecord(profile: ProfileSummary, seq: Int): PidRecord {
+        val unit = unitCode.toIntOrNull()
+        require(unitCode.isBlank() || unit != null) { "Unit code must be a whole number." }
+        val multiplierValue = optionalNumber(multiplier, "Multiplier")
+        val divisorValue = optionalNumber(divisor, "Divisor")
+        val offsetValue = optionalNumber(offset, "Offset")
+        val minimumValue = optionalNumber(minimum, "Minimum")
+        val maximumValue = optionalNumber(maximum, "Maximum")
+        require(divisorValue == null || divisorValue != 0.0) { "Divisor must not be zero." }
+        require(minimumValue == null || maximumValue == null || minimumValue <= maximumValue) {
+            "Minimum must not be greater than maximum."
+        }
+        return PidRecord(
+            shard = profile.shard,
+            docKey = profile.docKey,
+            seq = seq,
+            command = command,
+            name = name,
+            shortName = shortName,
+            header = header,
+            details = PidDetails(
+                unit = unit,
+                minimum = minimumValue,
+                maximum = maximumValue,
+                multiplier = multiplierValue,
+                divisor = divisorValue,
+                offset = offsetValue,
+            ),
+        )
+    }
+
+    private fun optionalNumber(text: String, label: String): Double? {
+        if (text.isBlank()) return null
+        val value = text.trim().toDoubleOrNull()
+        require(value != null && value.isFinite()) { "$label must be a valid number." }
+        return value
+    }
 
     companion object {
         fun from(record: PidRecord): PidForm = PidForm(

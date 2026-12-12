@@ -14,10 +14,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /** Loads and edits the offline vehicle catalog on a worker thread. */
 class DatabaseViewModel(application: Application) : AndroidViewModel(application) {
     private val catalog: VehicleCatalog = (application as OdeebyApp).vehicleCatalog
+    private val operationMutex = Mutex()
     private val _ui = MutableStateFlow(DatabaseUiState())
     val ui: StateFlow<DatabaseUiState> = _ui.asStateFlow()
 
@@ -69,15 +72,15 @@ class DatabaseViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
-    fun backToBrands() {
+    fun backToBrands() = immediate {
         _ui.value = _ui.value.copy(selection = CatalogSelection())
     }
 
-    fun backToModels() {
+    fun backToModels() = immediate {
         _ui.value = _ui.value.copy(selection = _ui.value.selection.copy(model = null, profile = null))
     }
 
-    fun backToProfiles() {
+    fun backToProfiles() = immediate {
         _ui.value = _ui.value.copy(selection = _ui.value.selection.copy(profile = null))
     }
 
@@ -109,7 +112,7 @@ class DatabaseViewModel(application: Application) : AndroidViewModel(application
         _ui.value = _ui.value.copy(profiles = catalog.profilesForModel(model.id), stats = catalog.stats())
     }
 
-    fun savePid(existing: PidRecord?, form: PidForm) = edit {
+    fun savePid(existing: PidRecord?, form: PidForm, onSuccess: () -> Unit = {}) = edit(onSuccess) {
         val profile = _ui.value.selection.profile ?: return@edit
         val record = form.toRecord(profile, existing?.seq ?: -1)
         catalog.savePid(record)
@@ -128,7 +131,7 @@ class DatabaseViewModel(application: Application) : AndroidViewModel(application
         )
     }
 
-    fun addDtc(source: String, code: String, description: String) = edit {
+    fun addDtc(source: String, code: String, description: String, onSuccess: () -> Unit = {}) = edit(onSuccess) {
         catalog.addDtc(source, code, description)
         _ui.value = _ui.value.copy(
             dtcResults = catalog.findDtc(code),
@@ -140,7 +143,7 @@ class DatabaseViewModel(application: Application) : AndroidViewModel(application
         _ui.value = _ui.value.copy(dtcResults = catalog.findDtc(code))
     }
 
-    fun clearMessage() {
+    fun clearMessage() = immediate {
         _ui.value = _ui.value.copy(message = null)
     }
 
@@ -148,22 +151,31 @@ class DatabaseViewModel(application: Application) : AndroidViewModel(application
         _ui.value = _ui.value.copy(stats = catalog.stats(), brands = catalog.brands())
     }
 
+    private fun immediate(block: () -> Unit) = viewModelScope.launch(Dispatchers.IO) {
+        operationMutex.withLock { block() }
+    }
+
     private fun load(block: () -> Unit) = viewModelScope.launch(Dispatchers.IO) {
-        _ui.value = _ui.value.copy(loading = true)
-        try {
-            block()
-            _ui.value = _ui.value.copy(loading = false)
-        } catch (error: Exception) {
-            showError(error)
+        operationMutex.withLock {
+            _ui.value = _ui.value.copy(loading = true)
+            try {
+                block()
+                _ui.value = _ui.value.copy(loading = false)
+            } catch (error: Exception) {
+                showError(error)
+            }
         }
     }
 
-    private fun edit(block: () -> Unit) = viewModelScope.launch(Dispatchers.IO) {
-        try {
-            block()
-            _ui.value = _ui.value.copy(message = null)
-        } catch (error: Exception) {
-            showError(error)
+    private fun edit(onSuccess: () -> Unit = {}, block: () -> Unit) = viewModelScope.launch(Dispatchers.IO) {
+        operationMutex.withLock {
+            try {
+                block()
+                _ui.value = _ui.value.copy(message = null)
+                viewModelScope.launch(Dispatchers.Main) { onSuccess() }
+            } catch (error: Exception) {
+                showError(error)
+            }
         }
     }
 
