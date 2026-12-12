@@ -206,6 +206,14 @@ class J1939Test {
     }
 
     @Test
+    fun `reassembler never pads an incomplete message with zeros`() {
+        val reassembler = J1939Reassembler(expectedPackets = 2, totalBytes = 10)
+        reassembler.accept(1, ByteArray(7))
+        reassembler.accept(2, ByteArray(2))
+        assertNull(reassembler.assemble())
+    }
+
+    @Test
     fun `reassembler rejects out of range sequence`() {
         val reassembler = J1939Reassembler(expectedPackets = 2, totalBytes = 10)
         assertFalse(reassembler.accept(0, ByteArray(7)))
