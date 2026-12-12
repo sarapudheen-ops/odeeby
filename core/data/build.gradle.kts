@@ -2,6 +2,7 @@
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 // Robolectric normally downloads the Android SDK jar from Maven Central during the test run,
@@ -45,6 +46,8 @@ android {
 }
 
 dependencies {
+    implementation(libs.kotlinx.serialization.json)
+
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
     robolectricSdkJars("org.robolectric:android-all-instrumented:15-robolectric-12650502-i7")

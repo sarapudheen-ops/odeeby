@@ -12,7 +12,7 @@ any third-party data or establish compatibility with a physical adapter.
   lower code (`-Podeeby.upgradeFixture=true`, code 1) and the normal higher code. It uses
   one disposable certificate outside the checkout, verifies both APKs, installs the lower
   version, adds a brand through the real UI, stops the process, runs an in-place update
-  and verifies the new version, brand count and saved brand. There is no clear, uninstall,
+  and verifies the new version, brand count, saved brand and edit count. There is no clear, uninstall,
   debug entry point or data seeding. Neither test APK nor key is published.
 * This checks packaging and update mechanics. It is **not** an upgrade from a previous
   distributed binary. The old SQLite format is separately exercised by migration and
@@ -62,6 +62,35 @@ any third-party data or establish compatibility with a physical adapter.
    verified device/firmware combinations and known limits in a controlled location. Share
    integrity information via a trusted channel, separate from the APK. Keep keys, mappings,
    raw logs, VINs and customer records out of public artifacts.
+
+## Workshop backup and recovery
+
+1. **Before any update**, open **Database → Backup**. An earlier v0/v1 catalog may have
+   edits made before tracking began. Such a catalog stays usable, but export and restore
+   are intentionally unavailable: neither a partial backup nor an overwrite is safe.
+   Keep that installation intact. Arrange a separate, tested recovery of those records
+   before risking the only copy. Never clear app data or uninstall to enable restore.
+2. For a tracked catalog with edits, use **Create backup**. Select a **new** file in trusted
+   local storage. Odeeby requests local-only documents; the selected provider controls
+   actual storage. Wait for **Backup saved and verified**. A failed operation can leave
+   an empty or incomplete file: keep the previous known-good backup. Transfer a copy to
+   secure offline storage. Protect it like customer data.
+3. On a **separate device** with the same base catalog, open **Database → Backup** before
+   making any edits. Select **Choose backup**, confirm the expected edit count, then choose
+   **Restore edits**. Restore replays the reviewed bytes in one SQLite transaction and
+   checks that the resulting journal matches. A failure does not partially merge data.
+   Verify brands, models, aliases, PID changes and DTC descriptions after a cold reopen.
+   Keep the original device and backup. There is no undo after a successful restore.
+
+The v1 file contains the base SHA-256 and ordered edit history, **including earlier and
+removed text**. A profile copy references the existing base instead of exporting all its
+rows. The file does not include scans, terminal history, a database image or executable SQL.
+The checksum detects accidental corruption, **not** tampering or ownership. Files are not
+encrypted. Only use a trusted backup. The supported limits are 4 MiB of payload, 4,096 edits,
+64 KiB per record and 50,000 copied PID rows. A history beyond these limits is not exportable;
+keep the original data and arrange a separate recovery. Files cannot be restored over existing
+edits or across different base digests. A hardware document provider and a field upgrade must
+still be rehearsed by the owner.
 
 ## Controlled hardware acceptance
 

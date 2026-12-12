@@ -18,6 +18,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.CircularProgressIndicator
@@ -31,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -48,12 +51,12 @@ import com.odeeby.app.ui.theme.OdeebyType
 import com.odeeby.app.ui.theme.Space
 import com.odeeby.core.data.vehicle.DtcRecord
 
-private enum class DatabaseTab(val label: String) { CATALOG("Catalog"), DTC("DTC lookup") }
+private enum class DatabaseTab(val label: String) { CATALOG("Catalog"), DTC("DTC lookup"), BACKUP("Backup") }
 
 /**
- * Offline catalog browser/editor and trouble-code lookup.
+ * Offline catalog browser/editor, trouble-code lookup and workshop backups.
  *
- * Both halves answer questions the app can answer with no car and no network:
+ * The catalog answers questions that need no car and no network:
  * "what does P0301 mean here" and "what PIDs does this model use". The catalog
  * supports workshop copies so shared bundled records remain unchanged.
  */
@@ -69,7 +72,7 @@ fun DatabaseScreen(
     BackHandler(enabled = state.editor == null) {
         val selection = state.page.selection
         when {
-            tab == DatabaseTab.DTC -> tab = DatabaseTab.CATALOG
+            tab != DatabaseTab.CATALOG -> tab = DatabaseTab.CATALOG
             selection.profile != null -> controller.backToProfiles()
             selection.model != null -> controller.backToModels()
             selection.brand != null -> controller.backToBrands()
@@ -110,6 +113,7 @@ fun DatabaseScreen(
         Box(modifier = Modifier.weight(1f)) {
             when (tab) {
                 DatabaseTab.CATALOG -> CatalogBrowser(state.page, controller)
+                DatabaseTab.BACKUP -> WorkshopBackupPanel(state, controller)
                 DatabaseTab.DTC -> DtcLookupPanel(
                     lookup = state.lookup,
                     onDraft = controller::draft,
@@ -122,6 +126,9 @@ fun DatabaseScreen(
                 )
             }
         }
+    }
+    state.backup.pending?.let { reviewed ->
+        RestoreDialog(reviewed.editCount, onConfirm = { controller.restoreBackup(reviewed) }, onCancel = controller::dismissBackup)
     }
     state.editor?.let { editor ->
         CatalogFormDialog(
@@ -136,7 +143,7 @@ fun DatabaseScreen(
     }
 }
 
-/** Two-option segmented control with a single selected pill. */
+/** Database sections with a single selected pill. */
 @Composable
 private fun SegmentedTabs(current: DatabaseTab, onSelect: (DatabaseTab) -> Unit) {
     Row(
@@ -145,6 +152,7 @@ private fun SegmentedTabs(current: DatabaseTab, onSelect: (DatabaseTab) -> Unit)
             .padding(horizontal = Space.gutter, vertical = Space.card)
             .clip(RoundedCornerShape(Corners.pill))
             .background(Odeeby.colors.surfaceRaised)
+            .selectableGroup()
             .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -163,7 +171,7 @@ private fun SegmentedTabs(current: DatabaseTab, onSelect: (DatabaseTab) -> Unit)
                     .weight(1f)
                     .clip(RoundedCornerShape(Corners.pill))
                     .background(background)
-                    .clickable { onSelect(entry) }
+                    .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(entry) })
                     .padding(vertical = 9.dp),
                 contentAlignment = Alignment.Center,
             ) {

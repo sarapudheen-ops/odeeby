@@ -6,12 +6,14 @@ import android.database.sqlite.SQLiteDatabase
 import androidx.test.platform.app.InstrumentationRegistry
 import com.odeeby.core.data.vehicle.CatalogStats
 import com.odeeby.core.data.vehicle.VehicleCatalog
+import com.odeeby.core.data.vehicle.WorkshopBackup
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayOutputStream
 import java.io.File
 
 /** Install from the target APK, not the library test harness's asset directory. */
@@ -37,22 +39,44 @@ class BundledCatalogTest {
         try {
             exercise(context, file)
             assertFalse(interrupted.exists())
+            val bytes = ByteArrayOutputStream()
             VehicleCatalog(context).use { reopened ->
-                val copied = reopened.profilesForModel(JUNIOR).single { it.editable }
-                assertEquals(178, copied.pidCount)
-                assertTrue(reopened.profilesForModel(JUMPY).none { it.editable })
-                assertEquals(179, reopened.pids(1, "51").size)
+                verifyIsolation(reopened)
+                reopened.backup().writeTo(bytes)
+            }
+            // Only three operations, not all 179 source rows or the entire catalog.
+            assertTrue(bytes.size() in 1..4096)
+            val backup = WorkshopBackup.readFrom(bytes.toByteArray().inputStream())
+            assertEquals(3, backup.editCount)
+            val second = object : ContextWrapper(app) {
+                override fun getDatabasePath(name: String): File = File(folder, "recovery/$name")
+            }
+            VehicleCatalog(second).use { it.restore(backup) }
+            VehicleCatalog(second).use { recovered ->
+                verifyIsolation(recovered)
+                recovered.backup().verify(bytes.toByteArray().inputStream())
+                assertThrows(IllegalStateException::class.java) { recovered.restore(backup) }
             }
         } finally {
             folder.deleteRecursively()
         }
     }
 
+    private fun verifyIsolation(catalog: VehicleCatalog) {
+        val copied = catalog.profilesForModel(JUNIOR).single { it.editable }
+        assertEquals(178, copied.pidCount)
+        assertEquals("Junior workshop", copied.aliases.single())
+        assertTrue(catalog.pids(copied.shard, copied.docKey).none { it.seq == 0 })
+        assertTrue(catalog.profilesForModel(JUMPY).none { it.editable })
+        assertEquals(179, catalog.pids(1, "51").size)
+        assertEquals(3L, catalog.stats().trackedEdits)
+    }
+
     private fun exercise(context: Context, file: File) {
         VehicleCatalog(context).use { catalog ->
-            assertEquals(CatalogStats(189, 2863, 1338, 128915, 51294), catalog.stats())
+            assertEquals(CatalogStats(189, 2863, 1338, 128915, 51294, trackedEdits = 0), catalog.stats())
             SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
-                assertEquals(1, db.version)
+                assertEquals(2, db.version)
                 db.rawQuery("SELECT value FROM odeeby_metadata WHERE key = 'base_sha256'", null).use { cursor ->
                     assertTrue(cursor.moveToFirst())
                     assertEquals("fbdeb4b5ed8112d739793ee523a5995743873d1ac90d4b7459f4843f5347e2c6", cursor.getString(0))

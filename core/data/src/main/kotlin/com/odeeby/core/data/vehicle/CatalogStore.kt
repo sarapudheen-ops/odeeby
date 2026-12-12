@@ -3,6 +3,8 @@ package com.odeeby.core.data.vehicle
 /** Blocking catalog operations. The UI runs them on a worker, never in composition. */
 interface CatalogStore {
     fun stats(): CatalogStats
+    fun backup(): WorkshopBackup
+    fun restore(backup: WorkshopBackup)
     fun brands(filter: String = ""): List<Brand>
     fun models(brandId: Long, filter: String = ""): List<VehicleModel>
     fun profilesForModel(modelId: Long): List<ProfileSummary>

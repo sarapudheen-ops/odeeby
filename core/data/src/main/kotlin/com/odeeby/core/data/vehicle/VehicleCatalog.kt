@@ -12,6 +12,16 @@ import java.util.UUID
 class VehicleCatalog(context: Context) : CatalogStore, Closeable {
     private val handle = lazy { CatalogAssetInstaller.openWritable(context) }
     private val database by handle
+    private val journal by lazy { WorkshopJournal(database) }
+
+    override fun backup(): WorkshopBackup = transaction { journal.snapshot() }
+
+    /** Replay only onto a pristine matching installation, never merge or replace local edits. */
+    override fun restore(backup: WorkshopBackup) = transaction {
+        check(journal.count() == 0L) { "Restore requires a fresh catalog with no workshop edits." }
+        backup.replay(this)
+        check(journal.snapshot().sameContents(backup)) { "The restored edits did not match the backup." }
+    }
 
     override fun stats(): CatalogStats = CatalogStats(
         brands = count("brands"),
@@ -19,6 +29,7 @@ class VehicleCatalog(context: Context) : CatalogStore, Closeable {
         profiles = count("profiles"),
         pids = count("pids"),
         dtcCodes = count("dtcs"),
+        trackedEdits = journal.count(),
     )
 
     // instr treats '%' and '_' as ordinary characters in the workshop's filter.
@@ -52,33 +63,39 @@ class VehicleCatalog(context: Context) : CatalogStore, Closeable {
 
     override fun pids(shard: Int, docKey: String, filter: String): List<PidRecord> {
         val text = filter.trim()
-        val sql = "SELECT seq, pid_id, cmd, name, short_name, header, tp, unit, " +
-            "max, min, mul, div, ofs, edit_token FROM pids WHERE shard = ? AND doc_key = ? " +
+        val sql = "SELECT $PID_COLUMNS FROM pids WHERE shard = ? AND doc_key = ? " +
             "AND (? = '' OR instr(lower(name), lower(?)) > 0 OR instr(lower(short_name), lower(?)) > 0 " +
             "OR instr(lower(cmd), lower(?)) > 0) ORDER BY seq"
         return query(sql, arrayOf(shard.toString(), docKey, text, text, text, text)) { cursor ->
-            PidRecord(
-                shard = shard,
-                docKey = docKey,
-                seq = cursor.int("seq"),
-                command = cursor.nullableString("cmd"),
-                name = cursor.nullableString("name"),
-                shortName = cursor.nullableString("short_name"),
-                header = cursor.nullableString("header"),
-                revision = cursor.nullableString("edit_token"),
-                details = PidDetails(
-                    pidId = cursor.nullableLong("pid_id"),
-                    type = cursor.nullableInt("tp"),
-                    unit = cursor.nullableInt("unit"),
-                    maximum = cursor.nullableDouble("max"),
-                    minimum = cursor.nullableDouble("min"),
-                    multiplier = cursor.nullableDouble("mul"),
-                    divisor = cursor.nullableDouble("div"),
-                    offset = cursor.nullableDouble("ofs"),
-                ),
-            )
+            readPid(cursor, shard, docKey)
         }
     }
+
+    internal fun workshopPid(docKey: String, seq: Int): PidRecord = query(
+        "SELECT $PID_COLUMNS FROM pids WHERE $PID_KEY",
+        arrayOf(CUSTOM_SHARD.toString(), docKey, seq.toString()),
+    ) { readPid(it, CUSTOM_SHARD, docKey) }.single()
+
+    private fun readPid(cursor: Cursor, shard: Int, docKey: String): PidRecord = PidRecord(
+        shard = shard,
+        docKey = docKey,
+        seq = cursor.int("seq"),
+        command = cursor.nullableString("cmd"),
+        name = cursor.nullableString("name"),
+        shortName = cursor.nullableString("short_name"),
+        header = cursor.nullableString("header"),
+        revision = cursor.nullableString("edit_token"),
+        details = PidDetails(
+            pidId = cursor.nullableLong("pid_id"),
+            type = cursor.nullableInt("tp"),
+            unit = cursor.nullableInt("unit"),
+            maximum = cursor.nullableDouble("max"),
+            minimum = cursor.nullableDouble("min"),
+            multiplier = cursor.nullableDouble("mul"),
+            divisor = cursor.nullableDouble("div"),
+            offset = cursor.nullableDouble("ofs"),
+        ),
+    )
 
     override fun findDtc(code: String): List<DtcRecord> = query(
         "SELECT source, seq, code, description FROM dtcs WHERE code = ? COLLATE NOCASE ORDER BY source, seq",
@@ -86,41 +103,52 @@ class VehicleCatalog(context: Context) : CatalogStore, Closeable {
     ) { DtcRecord(it.string("source"), it.int("seq"), it.string("code"), it.string("description")) }
 
     override fun addBrand(name: String): Long = transaction {
-        val values = ContentValues().apply { put("name", required(name, "Brand name")) }
-        database.insertOrThrow("brands", null, values)
+        val clean = required(name, "Brand name")
+        val id = database.insertOrThrow("brands", null, ContentValues().apply { put("name", clean) })
+        journal.append(WorkshopEdit.BrandName(id, null, clean))
+        id
     }
 
-    override fun renameBrand(brand: Brand, name: String) {
+    override fun renameBrand(brand: Brand, name: String) = transaction {
+        val clean = required(name, "Brand name")
         val changed = database.update(
             "brands",
-            ContentValues().apply { put("name", required(name, "Brand name")) },
+            ContentValues().apply { put("name", clean) },
             "id = ? AND name = ?",
             arrayOf(brand.id.toString(), brand.name),
         )
         check(changed == 1) { "That brand changed. Refresh and try again." }
+        journal.append(WorkshopEdit.BrandName(brand.id, brand.name, clean))
     }
 
     override fun addModel(brandId: Long, name: String): Long = transaction {
         require(exists("brands", brandId)) { "Choose a brand first." }
+        val clean = required(name, "Model name")
         val values = ContentValues().apply {
             put("brand_id", brandId)
-            put("name", required(name, "Model name"))
+            put("name", clean)
         }
-        database.insertOrThrow("models", null, values)
+        val id = database.insertOrThrow("models", null, values)
+        journal.append(WorkshopEdit.ModelName(id, brandId, null, clean))
+        id
     }
 
-    override fun renameModel(model: VehicleModel, name: String) {
+    override fun renameModel(model: VehicleModel, name: String) = transaction {
+        val clean = required(name, "Model name")
         val changed = database.update(
             "models",
-            ContentValues().apply { put("name", required(name, "Model name")) },
+            ContentValues().apply { put("name", clean) },
             "id = ? AND brand_id = ? AND name = ?",
             arrayOf(model.id.toString(), model.brandId.toString(), model.name),
         )
         check(changed == 1) { "That model changed. Refresh and try again." }
+        journal.append(WorkshopEdit.ModelName(model.id, model.brandId, model.name, clean))
     }
 
     override fun createProfile(modelId: Long, requestedAlias: String): ProfileSummary = transaction {
-        insertProfile(modelId, requestedAlias)
+        val profile = insertProfile(modelId, requestedAlias)
+        journal.append(WorkshopEdit.Profile(modelId, profile.aliases.single(), null))
+        profile
     }
 
     /** Leave every existing alias intact. The copy gets a separate alias on this model only. */
@@ -134,7 +162,10 @@ class VehicleCatalog(context: Context) : CatalogStore, Closeable {
             "INSERT INTO pids(shard, doc_key, $columns) SELECT ?, ?, $columns FROM pids WHERE shard = ? AND doc_key = ?",
             arrayOf(copy.shard, copy.docKey, source.shard, source.docKey),
         )
-        copy.copy(pidCount = updatePidCount(copy.shard, copy.docKey))
+        val count = updatePidCount(copy.shard, copy.docKey)
+        val original = WorkshopEdit.Source(source.shard, source.docKey, count)
+        journal.append(WorkshopEdit.Profile(modelId, copy.aliases.single(), original))
+        copy.copy(pidCount = count)
     }
 
     private fun insertProfile(modelId: Long, requestedAlias: String): ProfileSummary {
@@ -181,7 +212,7 @@ class VehicleCatalog(context: Context) : CatalogStore, Closeable {
             check(database.update("pids", values, PID_KEY, record.key()) == 1) { "That PID no longer exists." }
         }
         updatePidCount(record.shard, record.docKey)
-        Unit
+        journal.append(WorkshopEdit.Save(effective.copy(seq = if (original == null) -1 else record.seq, revision = null)))
     }
 
     override fun deletePid(record: PidRecord) = transaction {
@@ -189,7 +220,7 @@ class VehicleCatalog(context: Context) : CatalogStore, Closeable {
         existing(record)
         check(database.delete("pids", PID_KEY, record.key()) == 1) { "That PID no longer exists." }
         updatePidCount(record.shard, record.docKey)
-        Unit
+        journal.append(WorkshopEdit.Delete(record.docKey, record.seq))
     }
 
     private fun requireEditable(record: PidRecord) {
@@ -251,6 +282,7 @@ class VehicleCatalog(context: Context) : CatalogStore, Closeable {
         val count = scalarLong("SELECT count(*) FROM dtcs WHERE source = ?", arrayOf(cleanSource))
         val metadata = ContentValues().apply { put("count", count) }
         check(database.update("dtc_sources", metadata, "id = ?", arrayOf(cleanSource)) == 1) { "Source update failed." }
+        journal.append(WorkshopEdit.Description(cleanSource, cleanCode, cleanDescription))
         DtcRecord(cleanSource, seq, cleanCode, cleanDescription)
     }
 
@@ -316,6 +348,7 @@ class VehicleCatalog(context: Context) : CatalogStore, Closeable {
 
     companion object {
         const val CUSTOM_SHARD = 90
+        private const val PID_COLUMNS = "seq, pid_id, cmd, name, short_name, header, tp, unit, max, min, mul, div, ofs, edit_token"
         private const val PID_KEY = "shard = ? AND doc_key = ? AND seq = ?"
         private val DTC = Regex("[PBCU][0-3][0-9A-F]{3}(-[0-9A-F]{2})?")
     }

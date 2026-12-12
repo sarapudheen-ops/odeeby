@@ -1,5 +1,7 @@
 package com.odeeby.core.data.vehicle
 
+import kotlinx.serialization.Serializable
+
 /** A manufacturer or vehicle family in the catalog. */
 data class Brand(val id: Long, val name: String)
 
@@ -21,6 +23,7 @@ data class ProfileSummary(
 }
 
 /** Identity and display fields for one diagnostic PID. */
+@Serializable
 data class PidRecord(
     val shard: Int,
     val docKey: String,
@@ -39,6 +42,7 @@ data class PidRecord(
 }
 
 /** Optional conversion and range values for a PID. */
+@Serializable
 data class PidDetails(
     val pidId: Long? = null,
     val type: Int? = null,
@@ -65,4 +69,6 @@ data class CatalogStats(
     val profiles: Int,
     val pids: Int,
     val dtcCodes: Int,
+    /** Null for installations with edits that may predate complete tracking. */
+    val trackedEdits: Long? = null,
 )

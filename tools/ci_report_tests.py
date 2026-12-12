@@ -19,7 +19,7 @@ UNIT_SUITES = {
         "app.diagnostics.DiagnosticsRepositoryTest", "app.service.AdapterNotificationTextTest",
         "app.ui.database.DatabaseControllerTest", "app.ui.terminal.TerminalTranscriptTest",
     ),
-    "core/data": ("core.data.vehicle.VehicleCatalogTest",),
+    "core/data": ("core.data.vehicle.VehicleCatalogTest", "core.data.vehicle.WorkshopBackupTest"),
     "core/transport-bt": (
         "core.transportbt.BleTransportTest", "core.transportbt.SppTransportTest", "core.transportbt.BluetoothSupportTest",
     ),

@@ -8,6 +8,7 @@ import com.odeeby.core.data.vehicle.PidDetails
 import com.odeeby.core.data.vehicle.PidRecord
 import com.odeeby.core.data.vehicle.ProfileSummary
 import com.odeeby.core.data.vehicle.VehicleModel
+import com.odeeby.core.data.vehicle.WorkshopBackup
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
@@ -21,6 +22,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.DataOutputStream
+import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -50,7 +54,18 @@ class DatabaseControllerTest {
 
         override fun brands(filter: String) = listOf(brand)
         override fun models(brandId: Long, filter: String) = listOf(model)
-        override fun stats() = CatalogStats(1, 1, 2, rows.size, 0)
+        override fun stats() = CatalogStats(1, 1, 2, rows.size, 0, workshop?.editCount?.toLong() ?: 0L)
+
+        var workshop: WorkshopBackup? = null
+        var restoreAttempts = 0
+
+        override fun backup() = checkNotNull(workshop)
+
+        override fun restore(backup: WorkshopBackup) {
+            restoreAttempts++
+            check(workshop == null)
+            workshop = backup
+        }
 
         override fun profilesForModel(modelId: Long) = listOf("a", "b").map { key ->
             ProfileSummary(90, key, null, rows.count { it.docKey == key }, listOf(key))
@@ -257,6 +272,92 @@ class DatabaseControllerTest {
             controller.backToProfiles()
             assertEquals(listOf(0, 1), controller.ready().profiles.map { it.pidCount })
             assertFalse(controller.ui.value.saving)
+        }
+    }
+
+    private fun workshopFile(): ByteArray {
+        val base = "fbdeb4b5ed8112d739793ee523a5995743873d1ac90d4b7459f4843f5347e2c6"
+        val brand = """{"type":"brand","id":190,"before":null,"name":"Workshop"}"""
+        val payload = "$base\n$brand".encodeToByteArray()
+        val buffer = ByteArrayOutputStream()
+        DataOutputStream(buffer).use {
+            it.writeBytes("ODEEBY-WORKSHOP/1\n")
+            it.writeInt(payload.size)
+            it.write(MessageDigest.getInstance("SHA-256").digest(payload))
+            it.write(payload)
+        }
+        return buffer.toByteArray()
+    }
+
+    @Test
+    fun `restore needs the reviewed bytes and confirmation once and refreshes both panels`() = runBlocking {
+        withTimeout(8_000) {
+            val store = Store()
+            val controller = DatabaseController(store, this)
+            controller.openFirstProfile()
+            controller.findDtc("P0301")
+            controller.ready()
+            controller.reviewBackup { workshopFile().inputStream() }
+            controller.ready()
+            val dismissed = requireNotNull(controller.ui.value.backup.pending)
+            controller.dismissBackup()
+            controller.restoreBackup(dismissed)
+            val source = workshopFile()
+            controller.reviewBackup { source.inputStream() }
+            controller.ready()
+            controller.restoreBackup(dismissed)
+            assertEquals(0, store.restoreAttempts)
+            source.fill(0)
+            val approved = requireNotNull(controller.ui.value.backup.pending)
+            controller.restoreBackup(approved)
+            controller.restoreBackup(approved)
+            controller.open(CatalogEditor.BrandName())
+            val page = controller.ready()
+            assertEquals(1, store.restoreAttempts)
+            assertSame(approved, store.workshop)
+            assertEquals(CatalogSelection(), page.selection)
+            assertEquals(DtcLookup(), controller.ui.value.lookup)
+            assertEquals(1L, controller.ui.value.stats?.trackedEdits)
+            assertNull(controller.ui.value.editor)
+            assertNull(controller.ui.value.backup.pending)
+            assertNotNull(controller.ui.value.backup.notice)
+            controller.reviewBackup { throw AssertionError("Should not import over existing edits") }
+        }
+    }
+
+    @Test
+    fun `corrupt files and provider errors never cause a restore or expose untrusted text`() = runBlocking {
+        withTimeout(8_000) {
+            val store = Store()
+            val controller = DatabaseController(store, this)
+            controller.ready()
+            controller.reviewBackup { byteArrayOf(1, 2, 3).inputStream() }
+            controller.ready()
+            assertNull(controller.ui.value.backup.pending)
+            assertNotNull(controller.ui.value.backup.problem)
+            controller.reviewBackup { error("sensitive provider message") }
+            controller.ready()
+            assertFalse(requireNotNull(controller.ui.value.backup.problem).contains("sensitive"))
+            assertEquals(0, store.restoreAttempts)
+        }
+    }
+
+    @Test
+    fun `export reports success only after reading the saved file back intact`() = runBlocking {
+        withTimeout(8_000) {
+            val store = Store().apply { workshop = WorkshopBackup.readFrom(workshopFile().inputStream()) }
+            val controller = DatabaseController(store, this)
+            controller.ready()
+            controller.exportBackup({ ByteArrayOutputStream() }) { byteArrayOf().inputStream() }
+            controller.ready()
+            assertNotNull(controller.ui.value.backup.problem)
+            assertNull(controller.ui.value.backup.notice)
+            val saved = ByteArrayOutputStream()
+            controller.exportBackup({ saved }) { saved.toByteArray().inputStream() }
+            controller.ready()
+            assertTrue(workshopFile().contentEquals(saved.toByteArray()))
+            assertNull(controller.ui.value.backup.problem)
+            assertNotNull(controller.ui.value.backup.notice)
         }
     }
 }

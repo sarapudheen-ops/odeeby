@@ -95,18 +95,26 @@ Open the **Database** tab to:
 - Create a workshop profile, or use **Make copy** on a bundled profile, then add, edit or
   delete PIDs in that model's copy. Bundled profiles are shared and read-only.
 - Add DTC descriptions without losing the source or replacing another manufacturer's entry.
+- Use **Backup** to save and verify a private file of workshop edits or restore it on a
+  fresh installation with the same base catalog.
 
 Catalog records are reference data. Editing them does **not** change live diagnostics or send
 commands. The figures above count definitions and descriptions, not distinct codes or verified
 vehicle coverage. Empty profiles and unresolved resource labels exist in the source.
 
 The app verifies the unpacked asset hash, SQLite integrity and foreign keys before installing it.
-The version 0 → 1 migration keeps existing edits, adds row revisions and repairs the source
-index. Workshop profiles use shard 90. A newer database is refused, never replaced. The database
-is excluded from Android cloud backup. Android 12+ may transfer it directly to another device;
-this is not a guaranteed backup. There is no automatic merge with a future base catalog, or
-user-facing backup and restore yet. Do not uninstall or clear app data to troubleshoot a catalog
-problem.
+The migration from version 0 adds row revisions and repairs the source index. Version 2
+adds a transactional edit journal. Workshop profiles use shard 90. A newer database is
+refused, never replaced. The database is excluded from Android cloud backup. Android 12+
+may transfer it directly to another device; this is not a guaranteed backup.
+
+**Backup limits:** a new installation records its history from the verified base. A `.odeeby`
+file contains edits, including changed and deleted text, not the whole catalog. Keep it private:
+it is not encrypted or signed. The app checks the saved file by reading it back. Restore requires
+explicit confirmation on an unedited, tracked installation and rolls back on any failed edit.
+Older v0/v1 installations retain their records but cannot export a complete history or accept a
+restore. There is no automatic merge or rebase. **Do not uninstall or clear app data.** See the
+[recovery procedure](docs/RELEASE.md#workshop-backup-and-recovery) before updating.
 
 `python3 tools/verify_catalog.py` reproduces the size, digest, SQLite and count checks with
 about 140 MB of temporary storage. It also verifies both CSV inventories against the separate
@@ -183,8 +191,9 @@ any screen content. It checks the five selectable tabs, offline navigation with 
 permissions denied, returning to the app after granting permissions, launching again with
 permissions granted and retaining a selection across activity recreation. The other Compose
 tests exercise the Adapter, Self-test, Terminal, Vehicle and Database screens in isolation. `BundledCatalogTest`
-installs the asset from the target APK into an isolated directory, edits a workshop copy and
-reopens it. Robolectric tests cover migration rollback, low space and partial extraction.
+installs the asset from the target APK into an isolated directory, edits a workshop copy,
+reopens it and restores its edit history to a second isolated install. Robolectric tests cover
+migration and restore rollback, low space and partial extraction.
 
 Still unproven: real Bluetooth adapters and real vehicles. The self-test report, with its
 raw captures of the standard reads, is the handoff artifact for that first garage run.

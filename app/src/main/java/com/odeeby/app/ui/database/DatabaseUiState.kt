@@ -7,6 +7,7 @@ import com.odeeby.core.data.vehicle.PidDetails
 import com.odeeby.core.data.vehicle.PidRecord
 import com.odeeby.core.data.vehicle.ProfileSummary
 import com.odeeby.core.data.vehicle.VehicleModel
+import com.odeeby.core.data.vehicle.WorkshopBackup
 
 /** One labelled value in a catalog edit form. */
 data class FormField(val label: String, val initial: String = "")
@@ -38,17 +39,26 @@ data class DtcLookup(
     val problem: String? = null,
 )
 
+/** Keep the reviewed bytes, never a path that can change before confirmation. */
+data class BackupState(
+    val pending: WorkshopBackup? = null,
+    val busy: Boolean = false,
+    val notice: String? = null,
+    val problem: String? = null,
+)
+
 data class DatabaseUiState(
     val page: CatalogPage = CatalogPage(),
     val stats: CatalogStats? = null,
     val lookup: DtcLookup = DtcLookup(),
+    val backup: BackupState = BackupState(),
     val editor: CatalogEditor? = null,
     val formValues: List<String> = emptyList(),
     val saving: Boolean = false,
     val formError: String? = null,
     val message: String? = null,
 ) {
-    val loading: Boolean get() = page.loading || lookup.loading || saving
+    val loading: Boolean get() = page.loading || lookup.loading || saving || backup.busy
 }
 
 /** A blank field deliberately clears its value. A typo must never behave like a blank. */

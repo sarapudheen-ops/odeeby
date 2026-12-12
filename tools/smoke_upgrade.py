@@ -90,6 +90,8 @@ def check_upgrade(folder):
     launch_catalog(after)
     wait_for("190 brands")
     wait_for(MARKER)
+    wait_for("Backup", tap=True)
+    wait_for("1 workshop edit")
     print(f"::notice title=Release rehearsal::Minified upgrade {before} to {after}: same temporary signer, workshop edit retained")
 
 

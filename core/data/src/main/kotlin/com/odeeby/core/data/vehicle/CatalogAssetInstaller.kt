@@ -17,8 +17,8 @@ internal object CatalogAssetInstaller {
     private const val DATABASE_NAME = "vehicle_catalog.db"
     private const val COPY_BUFFER_BYTES = 256 * 1024
     private const val UNPACKED_BYTES = 145_231_872L
-    private const val UNPACKED_SHA256 = "fbdeb4b5ed8112d739793ee523a5995743873d1ac90d4b7459f4843f5347e2c6"
-    private const val SCHEMA = 1
+    internal const val UNPACKED_SHA256 = "fbdeb4b5ed8112d739793ee523a5995743873d1ac90d4b7459f4843f5347e2c6"
+    private const val SCHEMA = 2
 
     // Android's default corruption handler may delete the file. Do not discard
     // an existing database, including its only copy of workshop records.
@@ -29,13 +29,18 @@ internal object CatalogAssetInstaller {
     @Synchronized
     fun openWritable(context: Context): SQLiteDatabase {
         val target = context.getDatabasePath(DATABASE_NAME)
-        val firstInstall = !target.exists()
-        if (firstInstall) install(target) { openAsset(context.assets) }
-        val db = SQLiteDatabase.openDatabase(target.path, null, SQLiteDatabase.OPEN_READWRITE, preserve)
+        if (!target.exists()) install(target) { openAsset(context.assets) }
+        return openDatabase(target, firstInstall = false)
+    }
+
+    private fun openDatabase(file: File, firstInstall: Boolean): SQLiteDatabase {
+        val db = SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE, preserve)
         try {
+            // The installer renames a single file. Keep all newly committed pages in it.
+            if (firstInstall) db.disableWriteAheadLogging()
             db.setForeignKeyConstraintsEnabled(true)
             check(db.version in 0..SCHEMA) { "This catalog needs a newer version of Odeeby. No records were replaced." }
-            if (db.version == 0) migrate(db, firstInstall)
+            if (db.version < SCHEMA) migrate(db, firstInstall)
             return db
         } catch (error: Exception) {
             db.close()
@@ -47,18 +52,27 @@ internal object CatalogAssetInstaller {
     private fun migrate(db: SQLiteDatabase, firstInstall: Boolean) {
         db.beginTransaction()
         try {
-            db.execSQL("ALTER TABLE pids ADD COLUMN edit_token TEXT")
-            db.execSQL("CREATE TABLE odeeby_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-            val origin = if (firstInstall) UNPACKED_SHA256 else "unversioned"
-            db.execSQL("INSERT INTO odeeby_metadata VALUES ('base_sha256', ?)", arrayOf(origin))
-            // Earlier builds added workshop descriptions without updating the source index.
-            db.execSQL("INSERT OR IGNORE INTO dtc_sources SELECT source, source, count(*) FROM dtcs GROUP BY source")
-            db.execSQL("UPDATE dtc_sources SET count = (SELECT count(*) FROM dtcs WHERE source = dtc_sources.id)")
+            if (db.version == 0) migrateLegacy(db, firstInstall)
+            db.execSQL("CREATE TABLE odeeby_edits (seq INTEGER PRIMARY KEY, record TEXT NOT NULL)")
+            // A pre-existing v0 or v1 database can include edits made before
+            // there was a journal. Do not treat those installations as empty.
+            val baseline = if (firstInstall) UNPACKED_SHA256 else "untracked"
+            db.execSQL("INSERT INTO odeeby_metadata VALUES ('journal_base', ?)", arrayOf(baseline))
             db.version = SCHEMA
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
+    }
+
+    private fun migrateLegacy(db: SQLiteDatabase, firstInstall: Boolean) {
+        db.execSQL("ALTER TABLE pids ADD COLUMN edit_token TEXT")
+        db.execSQL("CREATE TABLE odeeby_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        val origin = if (firstInstall) UNPACKED_SHA256 else "unversioned"
+        db.execSQL("INSERT INTO odeeby_metadata VALUES ('base_sha256', ?)", arrayOf(origin))
+        // Earlier builds added workshop descriptions without updating the source index.
+        db.execSQL("INSERT OR IGNORE INTO dtc_sources SELECT source, source, count(*) FROM dtcs GROUP BY source")
+        db.execSQL("UPDATE dtc_sources SET count = (SELECT count(*) FROM dtcs WHERE source = dtc_sources.id)")
     }
 
     // Android can expose a .gz source as the uncompressed asset without its
@@ -74,14 +88,17 @@ internal object CatalogAssetInstaller {
         val folder = requireNotNull(target.parentFile)
         folder.mkdirs()
         val temporary = File(folder, "$DATABASE_NAME.installing")
-        temporary.delete()
+        SQLiteDatabase.deleteDatabase(temporary) // Includes sidecars from a partial install, never the user's file.
         check(space(folder) >= UNPACKED_BYTES) { "Free at least 140 MB of storage, then retry opening the catalog." }
         try {
             asset().use { input -> copyAsset(input, temporary) }
             verify(temporary)
+            // Publish the verified baseline and the empty journal together. A
+            // crash must not turn a fresh install into an untracked legacy file.
+            openDatabase(temporary, firstInstall = true).close()
             check(!target.exists() && temporary.renameTo(target)) { "Could not move the catalog into place." }
         } finally {
-            temporary.delete()
+            SQLiteDatabase.deleteDatabase(temporary)
         }
     }
 

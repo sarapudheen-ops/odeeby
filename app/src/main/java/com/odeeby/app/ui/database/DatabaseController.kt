@@ -4,6 +4,7 @@ import com.odeeby.core.data.vehicle.Brand
 import com.odeeby.core.data.vehicle.CatalogStore
 import com.odeeby.core.data.vehicle.ProfileSummary
 import com.odeeby.core.data.vehicle.VehicleModel
+import com.odeeby.core.data.vehicle.WorkshopBackup
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -13,6 +14,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.InputStream
+import java.io.OutputStream
 
 /**
  * UI state and generations live on the UI thread. Only the store calls run
@@ -124,7 +127,8 @@ class DatabaseController(
     }
 
     fun open(editor: CatalogEditor) {
-        if (current.value.editor != null) return
+        val state = current.value
+        if (state.editor != null || state.backup.busy || state.backup.pending != null) return
         current.value = if (editor.matches(page)) {
             current.value.copy(editor = editor, formValues = editor.fields.map { it.initial }, formError = null)
         } else {
@@ -164,7 +168,14 @@ class DatabaseController(
             }
             // A subsequent display refresh is a separate operation. Never
             // present a committed mutation as a failed save that should retry.
-            current.value = current.value.copy(saving = false, editor = null, formValues = emptyList(), formError = null)
+            current.value = current.value.copy(
+                saving = false,
+                editor = null,
+                formValues = emptyList(),
+                formError = null,
+                stats = null,
+                backup = BackupState(),
+            )
             val profile = saved.profile
             if (profile == null) {
                 refresh()
@@ -172,6 +183,66 @@ class DatabaseController(
                 browse(page.selection.copy(profile = profile), page.filters.copy(pids = ""), refreshStats = true)
             }
             saved.code?.let(::findDtc)
+        }
+    }
+
+    fun exportBackup(create: () -> OutputStream, readBack: () -> InputStream) {
+        if ((current.value.stats?.trackedEdits ?: 0) <= 0) return
+        transfer("Could not save and verify this file. Keep your previous backup and try a new local file.") {
+            val backup = store.backup()
+            create().use(backup::writeTo)
+            readBack().use(backup::verify)
+            BackupState(notice = "Backup saved and verified. Keep the file private.")
+        }
+    }
+
+    fun reviewBackup(read: () -> InputStream) {
+        if (current.value.stats?.trackedEdits != 0L) return
+        transfer("Could not read a complete backup for this catalog. No edits were applied.") {
+            BackupState(pending = read().use { WorkshopBackup.readFrom(it) })
+        }
+    }
+
+    fun dismissBackup() {
+        if (!current.value.backup.busy) current.value = current.value.copy(backup = BackupState())
+    }
+
+    fun pickerUnavailable() {
+        if (current.value.backup.busy || current.value.backup.pending != null) return
+        current.value = current.value.copy(backup = BackupState(problem = "No local document picker is available."))
+    }
+
+    fun restoreBackup(reviewed: WorkshopBackup) {
+        if (current.value.backup.pending !== reviewed) return
+        transfer("Restore failed. Check the file, local edits and available space. No backup edits were applied.", restoring = true) {
+            store.restore(reviewed)
+            BackupState(notice = "Workshop edits restored. Review the catalog and DTC lookup.")
+        }
+    }
+
+    private fun transfer(problem: String, restoring: Boolean = false, operation: () -> BackupState) {
+        val state = current.value
+        if (state.editor != null || state.backup.busy) return
+        if (!restoring && state.backup.pending != null) return
+        current.value = state.copy(backup = BackupState(busy = true))
+        scope.launch {
+            val result = try {
+                withContext(io) { operation() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // File providers and imported content are untrusted: do not display their messages.
+                current.value = current.value.copy(backup = BackupState(problem = problem))
+                return@launch
+            }
+            current.value = current.value.copy(backup = result)
+            if (restoring) {
+                // Both selections and descriptions can now point at obsolete records.
+                finding?.cancel()
+                lookupRevision++
+                current.value = current.value.copy(lookup = DtcLookup(), stats = null)
+                browse(CatalogSelection(), CatalogFilters(), refreshStats = true)
+            }
         }
     }
 

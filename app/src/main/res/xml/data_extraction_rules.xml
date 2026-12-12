@@ -7,6 +7,9 @@
     <device-transfer>
         <!-- Preserve direct phone-to-phone migration of workshop records, never partial installs. -->
         <exclude domain="database" path="vehicle_catalog.db.installing" />
+        <exclude domain="database" path="vehicle_catalog.db.installing-journal" />
+        <exclude domain="database" path="vehicle_catalog.db.installing-wal" />
+        <exclude domain="database" path="vehicle_catalog.db.installing-shm" />
         <exclude domain="sharedpref" path="." />
     </device-transfer>
 </data-extraction-rules>

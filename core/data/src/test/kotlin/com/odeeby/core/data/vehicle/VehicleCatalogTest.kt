@@ -6,7 +6,9 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -39,7 +41,11 @@ class VehicleCatalogTest {
         context = RuntimeEnvironment.getApplication()
         databaseFile = context.getDatabasePath(DATABASE_NAME)
         databaseFile.parentFile?.mkdirs()
-        databaseFile.delete()
+        resetSchema()
+    }
+
+    private fun resetSchema() {
+        context.deleteDatabase(DATABASE_NAME)
         SQLiteDatabase.openOrCreateDatabase(databaseFile, null).use { database ->
             SCHEMA.forEach(database::execSQL)
         }
@@ -54,7 +60,7 @@ class VehicleCatalogTest {
     fun first_install_also_works_with_the_packaged_library_asset() {
         context.deleteDatabase(DATABASE_NAME)
         VehicleCatalog(context).use { catalog ->
-            assertEquals(CatalogStats(189, 2863, 1338, 128915, 51294), catalog.stats())
+            assertEquals(CatalogStats(189, 2863, 1338, 128915, 51294, trackedEdits = 0), catalog.stats())
             assertEquals(179, catalog.pids(1, "51").size)
         }
     }
@@ -306,7 +312,7 @@ class VehicleCatalogTest {
             assertThrows(IllegalArgumentException::class.java) { catalog.addDtc("AlfaRomeo", "not a code", "Typo") }
         }
         sql { db ->
-            assertEquals(1, db.version)
+            assertEquals(2, db.version)
             db.rawQuery("SELECT id, count FROM dtc_sources", null).use { cursor ->
                 assertTrue(cursor.moveToFirst())
                 assertEquals("AlfaRomeo", cursor.getString(0))
@@ -353,6 +359,118 @@ class VehicleCatalogTest {
             db.execSQL("DROP TRIGGER fail_v1")
         }
         VehicleCatalog(context).use { catalog -> assertEquals("Workshop", catalog.brands().single().name) }
+    }
+
+    @Test
+    fun old_catalogs_retain_their_edits_without_claiming_a_complete_backup() {
+        sql { db -> db.execSQL("INSERT INTO brands VALUES (11, 'Original workshop')") }
+        assertUntracked()
+        // Reproduce a v1 installation that had a known asset but no journal.
+        sql { db ->
+            db.execSQL("DROP TABLE odeeby_edits")
+            db.execSQL("DELETE FROM odeeby_metadata WHERE key = 'journal_base'")
+            db.execSQL("UPDATE odeeby_metadata SET value = ?", arrayOf(CatalogAssetInstaller.UNPACKED_SHA256))
+            db.version = 1
+        }
+        assertUntracked()
+    }
+
+    private fun assertUntracked() {
+        val incoming = WorkshopBackup.fromJournal(listOf(WorkshopEdit.BrandName(12L, null, "Other").encode()))
+        VehicleCatalog(context).use { catalog ->
+            assertNull(catalog.stats().trackedEdits)
+            assertThrows(IllegalStateException::class.java) { catalog.backup() }
+            assertThrows(IllegalStateException::class.java) { catalog.restore(incoming) }
+            assertEquals(listOf(Brand(11, "Original workshop")), catalog.brands())
+        }
+        sql { assertEquals(2, it.version) }
+    }
+
+    @Test
+    fun failed_v1_migration_keeps_existing_rows_and_schema_and_does_not_commit_the_journal() {
+        sql { db ->
+            db.execSQL("INSERT INTO brands VALUES (11, 'My shop')")
+            db.execSQL("CREATE TABLE odeeby_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            db.execSQL("CREATE TRIGGER fail_v2 BEFORE INSERT ON odeeby_metadata BEGIN SELECT RAISE(ABORT, 'refused'); END")
+            db.version = 1
+        }
+        VehicleCatalog(context).use { catalog -> assertThrows(RuntimeException::class.java) { catalog.stats() } }
+        sql { db ->
+            assertEquals(1, db.version)
+            db.rawQuery("SELECT name FROM sqlite_master WHERE name = 'odeeby_edits'", null).use { assertFalse(it.moveToFirst()) }
+            db.execSQL("DROP TRIGGER fail_v2")
+        }
+        VehicleCatalog(context).use { catalog -> assertEquals("My shop", catalog.brands().single().name) }
+    }
+
+    /** Mark only this known-empty synthetic schema as the baseline for small, isolated replay tests. */
+    private fun freshCatalog(): VehicleCatalog {
+        VehicleCatalog(context).use { assertNull(it.stats().trackedEdits) }
+        sql { db -> db.execSQL("UPDATE odeeby_metadata SET value = ?", arrayOf(CatalogAssetInstaller.UNPACKED_SHA256)) }
+        return VehicleCatalog(context)
+    }
+
+    @Test
+    fun every_edit_and_its_journal_entry_commit_or_roll_back_together() {
+        freshCatalog().use { catalog ->
+            val id = catalog.addBrand("Saved")
+            sql { db ->
+                db.execSQL("CREATE TRIGGER fail_record BEFORE INSERT ON odeeby_edits BEGIN SELECT RAISE(ABORT, 'refused'); END")
+            }
+            assertThrows(RuntimeException::class.java) { catalog.renameBrand(Brand(id, "Saved"), "Lost") }
+            assertThrows(RuntimeException::class.java) { catalog.addDtc("Workshop", "P1234", "Lost") }
+            assertEquals("Saved", catalog.brands().single().name)
+            assertTrue(catalog.findDtc("P1234").isEmpty())
+            assertEquals(1, catalog.backup().editCount)
+        }
+    }
+
+    @Test
+    fun invalid_late_edits_or_noncanonical_results_roll_back_the_entire_restore() {
+        freshCatalog().use { catalog ->
+            val add = WorkshopEdit.BrandName(1, null, "Workshop")
+            for (bad in listOf(
+                WorkshopEdit.ModelName(1, 999, null, "Orphan"),
+                WorkshopEdit.ModelName(1, 1, null, " Space "),
+                WorkshopEdit.Save(ProfileSummary(1, "51", null, 1, emptyList()).pid()),
+                WorkshopEdit.Description("Shop", "broken", "Rejected"),
+            )) {
+                val backup = WorkshopBackup.fromJournal(listOf(add.encode(), bad.encode()))
+                assertThrows(RuntimeException::class.java) { catalog.restore(backup) }
+                assertEquals(CatalogStats(0, 0, 0, 0, 0, trackedEdits = 0), catalog.stats())
+            }
+        }
+    }
+
+    @Test
+    fun restore_preserves_edit_order_and_generates_new_local_revision_tokens() {
+        val backup: WorkshopBackup
+        val original: PidRecord
+        freshCatalog().use { catalog ->
+            val profile = catalog.profile()
+            catalog.renameBrand(catalog.brands().single(), "New name")
+            catalog.renameModel(catalog.models(1).single(), "Roadster")
+            catalog.savePid(profile.pid())
+            catalog.savePid(catalog.pids(90, "0").single().copy(name = "Speed"))
+            catalog.addDtc("Custom", "p1234", "Check wiring")
+            original = catalog.pids(90, "0").single()
+            backup = catalog.backup()
+            assertEquals(8, backup.editCount)
+            assertThrows(IllegalStateException::class.java) { catalog.restore(backup) }
+        }
+        resetSchema()
+        freshCatalog().use { it.restore(backup) }
+        VehicleCatalog(context).use { catalog ->
+            assertEquals("New name", catalog.brands().single().name)
+            assertEquals("Roadster", catalog.models(1).single().name)
+            assertEquals("Check wiring", catalog.findDtc("P1234").single().description)
+            val restored = catalog.pids(90, "0").single()
+            assertEquals(original.copy(revision = null), restored.copy(revision = null))
+            assertNotEquals(original.revision, restored.revision)
+            assertThrows(IllegalStateException::class.java) { catalog.deletePid(original) }
+            assertTrue(backup.sameContents(catalog.backup()))
+            assertThrows(IllegalStateException::class.java) { catalog.restore(backup) }
+        }
     }
 
     @Test
