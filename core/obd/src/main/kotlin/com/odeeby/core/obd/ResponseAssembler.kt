@@ -154,8 +154,12 @@ object ResponseAssembler {
         return answers
     }
 
-    private fun collectUnspecified(parsed: List<ParsedLine>, rejected: MutableList<StatusLine>): List<EcuAnswer> =
-        if (parsed.any { it.headerId != null }) collectCan(parsed, rejected) else collectHeaderless(parsed, rejected)
+    private fun collectUnspecified(parsed: List<ParsedLine>, rejected: MutableList<StatusLine>): List<EcuAnswer> = when {
+        parsed.any { it.headerBytes != null } -> collectLegacy(parsed, rejected)
+        parsed.any { it.headerId != null } -> collectCan(parsed, rejected)
+        isHeaderlessFrames(parsed) -> reassembleCan(null, parsed, rejected)
+        else -> collectHeaderless(parsed, rejected)
+    }
 
     /**
      * Reassembles one ECU's frames. A single frame is a whole message; a first
@@ -196,17 +200,17 @@ object ResponseAssembler {
             return
         }
         if (pci is IsoTpFrame.Single) {
-            pending.clear()
+            discardPending(pending, rejected)
             answers.add(EcuAnswer(id, pci.data, frame.raw))
             return
         }
         if (pci is IsoTpFrame.First) {
-            pending.clear()
+            discardPending(pending, rejected)
             pending.add(frame)
             return
         }
         if (pci is IsoTpFrame.FlowControl) {
-            pending.clear()
+            discardPending(pending, rejected)
             return
         }
         if (pending.isEmpty()) {
@@ -224,6 +228,13 @@ object ResponseAssembler {
                 pending.clear()
             }
             is ReassemblyResult.InProgress -> Unit
+        }
+    }
+
+    private fun discardPending(pending: MutableList<ParsedLine>, rejected: MutableList<StatusLine>) {
+        if (pending.isNotEmpty()) {
+            rejected.add(StatusLine(pending.first().raw, "incomplete multi-frame message"))
+            pending.clear()
         }
     }
 

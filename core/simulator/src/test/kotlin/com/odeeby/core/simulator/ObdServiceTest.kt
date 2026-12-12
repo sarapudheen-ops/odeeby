@@ -113,6 +113,14 @@ class ObdServiceTest {
     }
 
     @Test
+    fun `a zero freeze frame DTC means no frame exists`() = runTest {
+        val fake = car(dtc = emptyList())
+        service(fake) { obd, _ ->
+            assertNull(obd.freezeFrame())
+        }
+    }
+
+    @Test
     fun `reads the freeze frame behind the stored code`() = runTest {
         val fake = car(rpm = 3200)
         service(fake) { obd, _ ->

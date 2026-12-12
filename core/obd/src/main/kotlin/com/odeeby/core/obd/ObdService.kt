@@ -186,10 +186,14 @@ class ObdService(
      */
     suspend fun freezeFrame(frame: Int = 0): FreezeFrame? {
         val supported = supportedFreezeFramePids(frame)
-        val requestedPids = supported.ifEmpty { FREEZE_FRAME_PIDS }
+        val dtcPayload = readMode02Payload(frame, 0x02)
+        if (supported.isEmpty() && dtcPayload == null) return null
         // PID 02 is always meaningful for a stored freeze frame; some ECUs
-        // omit it from the bitmap even when the frame is present.
-        val dtc = readMode02Payload(frame, 0x02)?.let { decodeDtcPair(it) }
+        // omit it from the bitmap even when the frame is present. A zero or
+        // malformed DTC means there is no trustworthy frame to display.
+        val dtc = dtcPayload?.let { decodeDtcPair(it) }
+        if (dtcPayload != null && dtc == null) return null
+        val requestedPids = supported.ifEmpty { FREEZE_FRAME_PIDS }
         val values = requestedPids
             .filterNot { it == 0x00 || it == 0x02 }
             .mapNotNull { pid ->
@@ -208,7 +212,7 @@ class ObdService(
                     else -> ObdPids.decode(pid, payload)
                 }
             }
-        return FreezeFrame(dtc, values)
+        return if (dtc == null && values.isEmpty()) null else FreezeFrame(dtc, values)
     }
 
     /**
