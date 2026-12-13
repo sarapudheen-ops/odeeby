@@ -578,10 +578,18 @@ private fun FreezeFrameCard(snapshot: Snapshot) {
 
 @Composable
 private fun Mode06Card(snapshot: Snapshot) {
-    if (snapshot.mode06.isEmpty()) return
+    if (snapshot.mode06.isEmpty() && snapshot.mode06Problem == null) return
     OdeebyListCard {
         Column(Modifier.padding(Space.body)) {
             CardHeading("On-board monitor tests (mode 06)", trailing = "${snapshot.mode06.size}")
+        }
+        snapshot.mode06Problem?.let { problem ->
+            Text(
+                text = problem,
+                style = OdeebyType.caption,
+                color = Odeeby.colors.warn,
+                modifier = Modifier.padding(horizontal = Space.body, vertical = 9.dp),
+            )
         }
         snapshot.mode06.forEachIndexed { index, test ->
             if (index > 0) HairLine(Modifier.padding(horizontal = Space.body))

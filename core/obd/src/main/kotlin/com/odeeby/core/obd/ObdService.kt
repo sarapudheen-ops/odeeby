@@ -1,5 +1,8 @@
 package com.odeeby.core.obd
 
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+
 /**
  * Read-only OBD-II (SAE J1979) interrogation built on a live [AdapterSession].
  *
@@ -89,6 +92,12 @@ class ObdService(
     private val bus: BusFamily get() = session.activeBus
 
     private val canBus: Boolean get() = bus.framing == BusFraming.CAN
+
+    /** Prevents self-tests and terminal commands from interleaving with this read operation. */
+    suspend fun <T> withExclusiveAccess(block: suspend () -> T): T = session.withExclusiveAccess {
+        session.restoreTerminalStateIfNeeded()
+        block()
+    }
 
     // ------------------------------------------------------------- PIDs ----
 
@@ -265,7 +274,7 @@ class ObdService(
     }
 
     private suspend fun mode06BitmapAnswers(base: Int): List<EcuAnswer> =
-        request("06%02X".format(base)).answersWithService(0x46).filter {
+        mode06Request("06%02X".format(base)).answersWithService(0x46).filter {
             it.payload.size >= 6 && (it.payload[1].toInt() and 0xFF) == base
         }
 
@@ -277,7 +286,7 @@ class ObdService(
     suspend fun mode06Tests(obdMid: Int): List<Mode06Result> {
         require(obdMid in 0..0xFF) { "OBD MID out of range: $obdMid" }
         if (!canBus) return emptyList()
-        val answers = request("06%02X".format(obdMid)).answersWithService(0x46).filter {
+        val answers = mode06Request("06%02X".format(obdMid)).answersWithService(0x46).filter {
             it.payload.size >= 2 && (it.payload[1].toInt() and 0xFF) == obdMid
         }
         return answers.flatMap { answer ->
@@ -420,14 +429,34 @@ class ObdService(
 
     // --------------------------------------------------------- plumbing ----
 
+    /** Unlike a clean NO DATA answer, transport and adapter failures must reach the UI. */
+    private suspend fun mode06Request(text: String): AssembledResponse {
+        val result = session.sendRaw(text)
+        if (result.timedOut) error("Mode 06 request $text timed out")
+        if (result.unsupported) error("The adapter does not support mode 06 request $text")
+        val response = ResponseAssembler.assemble(result.lines, bus)
+        val failure = response.status.firstOrNull { line ->
+            val status = line.text.uppercase()
+            status != "NO DATA" && status != "OK" && !status.startsWith("SEARCHING")
+        }
+        if (failure != null) error("Mode 06 request $text failed: ${failure.text}")
+        if (!response.hasAnswer && response.rejected.isNotEmpty()) {
+            error("Mode 06 request $text was rejected: ${response.rejected.first().reason ?: "invalid response"}")
+        }
+        return response
+    }
+
     /** Sends one request and assembles the answer for the active bus. */
     private suspend fun request(text: String, timeoutMs: Long = DEFAULT_TIMEOUT_MS): AssembledResponse {
         val slow = timeoutMs > DEFAULT_TIMEOUT_MS
         if (slow) session.raiseTimeout()
-        val result = session.sendRaw(text, timeoutMs)
-        if (slow) session.restoreDefaultTimeout()
-        if (result.unsupported) return AssembledResponse.EMPTY
-        return ResponseAssembler.assemble(result.lines, bus)
+        try {
+            val result = session.sendRaw(text, timeoutMs)
+            if (result.unsupported) return AssembledResponse.EMPTY
+            return ResponseAssembler.assemble(result.lines, bus)
+        } finally {
+            if (slow) withContext(NonCancellable) { session.restoreDefaultTimeout() }
+        }
     }
 
     /** Sends one PID request and returns the data bytes after service and PID. */

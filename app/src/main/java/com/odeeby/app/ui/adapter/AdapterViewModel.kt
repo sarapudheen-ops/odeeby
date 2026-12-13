@@ -140,7 +140,7 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             appendTerminal(TerminalLine("> ${submission.command}", TerminalLine.Kind.SENT))
             appendTerminal(TerminalLine(terminalGate.describe(submission.command), TerminalLine.Kind.NOTE))
-            val result = runCatching { session.sendRaw(submission.command) }.getOrNull()
+            val result = runCatching { session.sendTerminal(submission.command) }.getOrNull()
             if (result == null) {
                 appendTerminal(TerminalLine("no answer", TerminalLine.Kind.NOTE))
                 return@launch

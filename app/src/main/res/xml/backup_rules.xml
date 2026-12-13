@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <full-backup-content>
     <exclude domain="sharedpref" path="." />
+    <!-- Keep vehicle_catalog.db and vehicle_catalog.base.gz together so an
+         update can merge the user's edits with the latest bundled catalog. -->
 </full-backup-content>

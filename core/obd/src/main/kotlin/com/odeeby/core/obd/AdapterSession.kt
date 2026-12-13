@@ -1,9 +1,13 @@
 package com.odeeby.core.obd
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /** Result of the init sequence and capability probing. */
 data class CapabilityReport(
@@ -60,6 +64,11 @@ class AdapterSession(
 ) {
 
     private val queue = CommandQueue(link, scope, rawLog)
+    private val operationMutex = Mutex()
+
+    @Volatile
+    private var terminalStateDirty = false
+
     private val _capabilities = MutableStateFlow<CapabilityReport?>(null)
     val capabilities: StateFlow<CapabilityReport?> = _capabilities.asStateFlow()
 
@@ -95,6 +104,51 @@ class AdapterSession(
 
     suspend fun sendRaw(text: String, timeoutMs: Long = AdapterCommand.DEFAULT_TIMEOUT_MS): CommandResult =
         queue.send(text, timeoutMs)
+
+    /**
+     * Serialises a complete high-level operation, not just its individual AT
+     * commands. A self-test must not change protocol between two vehicle reads,
+     * and a terminal command must not change headers during either operation.
+     */
+    suspend fun <T> withExclusiveAccess(block: suspend () -> T): T = operationMutex.withLock { block() }
+
+    /**
+     * Sends one reviewed terminal command. Terminal settings remain in place
+     * for subsequent terminal reads; the next vehicle read or self-test restores
+     * a neutral routing/formatting state before it starts.
+     */
+    suspend fun sendTerminal(text: String): CommandResult = withExclusiveAccess {
+        try {
+            sendRaw(text).also { result -> trackTerminalProtocol(text, result) }
+        } finally {
+            if (terminalRestoreRequired(text)) terminalStateDirty = true
+        }
+    }
+
+    /** Called only while holding [withExclusiveAccess] for a non-terminal operation. */
+    suspend fun restoreTerminalStateIfNeeded() {
+        if (!terminalStateDirty) return
+        withContext(NonCancellable) {
+            restoreNeutralState()
+            detectBus()
+            terminalStateDirty = false
+        }
+    }
+
+    private fun trackTerminalProtocol(text: String, result: CommandResult) {
+        if (!result.acknowledged) return
+        val command = text.trim().uppercase().replace(" ", "")
+        val selected = Protocols.all.firstOrNull { Protocols.selectCommand(it).uppercase() == command } ?: return
+        _protocol.value = selected
+        _activeBus.value = selected.bus
+        busDetectionSource = "terminal selected ${selected.id}"
+    }
+
+    private fun terminalRestoreRequired(text: String): Boolean {
+        val command = text.trim().uppercase().replace(" ", "")
+        val adapterCommand = command.startsWith("AT") || command.startsWith("ST") || command.startsWith("VT")
+        return adapterCommand && command !in TERMINAL_READ_ONLY_QUERIES
+    }
 
     /** Full init sequence from section 3. Returns false only if ATH1/ATSP0 fail. */
     suspend fun initialize(): Boolean {
@@ -327,14 +381,25 @@ class AdapterSession(
         queue.send("ATSH7DF")
         queue.send("ATCAF1")
         queue.send("ATCFC1")
+        queue.send("ATE0")
+        queue.send("ATL0")
+        queue.send("ATS0")
+        queue.send("ATH1")
         queue.send("ATAL")
         queue.send("ATST32")
         queue.send("ATAT1")
+        header = "7DF"
+        receiveFilter = null
+        flowControl = null
     }
 
     fun commandQueue(): CommandQueue = queue
 
     companion object {
+        private val TERMINAL_READ_ONLY_QUERIES = setOf(
+            "ATRV", "ATDP", "ATDPN", "ATI", "AT@1", "STVR", "STDI", "STI", "STIX", "STSN", "VTVERS",
+        )
+
         private val SKIPPED_PROBES = listOf(
             "VTIMSP", "VTIIAP", "VTISOSI", "VTP291", "VTISO", "VTBR", "VTFACT", "VTBOOT", "STFA",
             "STPTRQ", "STCAF", "STCSEGR", "STCSWM", "STCTR", "STIX", "STBC", "VTTOST", "VTVLCW",

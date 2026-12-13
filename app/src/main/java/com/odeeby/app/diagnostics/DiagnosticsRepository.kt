@@ -3,6 +3,7 @@ package com.odeeby.app.diagnostics
 import com.odeeby.core.obd.ObdService
 import com.odeeby.core.obd.PidValue
 import com.odeeby.core.obd.SelfTestReport
+import com.odeeby.core.obd.UnitAndScaling
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -42,6 +43,8 @@ class DiagnosticsRepository(
         val freezeFrame: FreezeFrameState? = null,
         /** Mode 06: every monitoring test result, merged across ECUs. */
         val mode06: List<Mode06State> = emptyList(),
+        /** A failed mode 06 read, which is different from a car with no tests. */
+        val mode06Problem: String? = null,
         /** Mode 09: calibration IDs, CVNs and the ECU name. */
         val calibrationIds: List<String> = emptyList(),
         val calibrationVerificationNumbers: List<String> = emptyList(),
@@ -70,10 +73,18 @@ class DiagnosticsRepository(
         val maxLimit: Int,
         val ecuId: String?,
     ) {
-        /** "MID 01 · TID 01 · 100 (limits 80..200) · ECU 7E8" */
+        /** "MID 01 · TID 01 · 100 km/h (limits 80..200 km/h) · ECU 7E8" */
         val label: String
-            get() = "MID %02X · TID %02X · %d (limits %d..%d)".format(obdMid, tid, testValue, minLimit, maxLimit) +
-                (ecuId?.let { " · ECU $it" } ?: "")
+            get() {
+                val scaling = UnitAndScaling.of(unitAndScaleId)
+                val value = scaling?.format(testValue) ?: testValue.toString()
+                val minimum = scaling?.formatNumber(minLimit) ?: minLimit.toString()
+                val maximum = scaling?.format(maxLimit) ?: maxLimit.toString()
+                val rawId = if (scaling == null) " · raw UAS %02X".format(unitAndScaleId) else ""
+                val test = "MID %02X · TID %02X".format(obdMid, tid)
+                return "$test · $value (limits $minimum..$maximum)" +
+                    (ecuId?.let { " · ECU $it" } ?: "") + rawId
+            }
     }
 
     /**
@@ -107,57 +118,60 @@ class DiagnosticsRepository(
             publish(run) { it.copy(problem = "Connect an adapter first.") }
             return@withLock
         }
-        publish(run) { it.copy(reading = true, problem = null) }
-        try {
-            val supported = guarded { service.supportedPids() } ?: emptySet()
-            ensureCurrent(run)
-            val status = guarded { service.status() }
-            ensureCurrent(run)
-            val info = guarded { service.vehicleInfo() }
-            ensureCurrent(run)
-            val stored = guarded { service.storedDtcs().map { CodeEntry(it.code, it.ecuId) } } ?: emptyList()
-            ensureCurrent(run)
-            val pending = guarded { service.pendingDtcs().map { CodeEntry(it.code, it.ecuId) } } ?: emptyList()
-            ensureCurrent(run)
-            val permanent = guarded { service.permanentDtcs().map { CodeEntry(it.code, it.ecuId) } } ?: emptyList()
-            ensureCurrent(run)
-            val readProblem = service.lastProblem?.let { "${it.request}: ${it.reason}" }
-            val freeze = freezeFrameOf(service)
-            ensureCurrent(run)
-            val mode06 = mode06Of(service)
-            ensureCurrent(run)
-            publish(run) {
-                it.copy(
-                    supported = supported,
-                    vin = info?.vin,
-                    storedCodes = stored,
-                    pendingCodes = pending,
-                    permanentCodes = permanent,
-                    milOn = status?.milOn,
-                    dtcCount = status?.dtcCount,
-                    monitors = status?.monitors
-                        ?.map { MonitorState(it.name, it.supported, it.complete) }
-                        .orEmpty(),
-                    liveEcuId = status?.ecuId,
-                    freezeFrame = freeze,
-                    mode06 = mode06,
-                    calibrationIds = info?.calibrationIds.orEmpty(),
-                    calibrationVerificationNumbers = info?.calibrationVerificationNumbers.orEmpty(),
-                    ecuName = info?.ecuName,
-                    lastReadAtMs = System.currentTimeMillis(),
-                    reading = false,
-                    problem = if (status == null) "The vehicle did not return its status." else null,
-                    lastReadProblem = readProblem,
-                )
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            publish(run) {
-                it.copy(
-                    reading = false,
-                    problem = e.message ?: "The car did not answer.",
-                )
+        service.withExclusiveAccess {
+            publish(run) { it.copy(reading = true, problem = null) }
+            try {
+                val supported = guarded { service.supportedPids() } ?: emptySet()
+                ensureCurrent(run)
+                val status = guarded { service.status() }
+                ensureCurrent(run)
+                val info = guarded { service.vehicleInfo() }
+                ensureCurrent(run)
+                val stored = guarded { service.storedDtcs().map { CodeEntry(it.code, it.ecuId) } } ?: emptyList()
+                ensureCurrent(run)
+                val pending = guarded { service.pendingDtcs().map { CodeEntry(it.code, it.ecuId) } } ?: emptyList()
+                ensureCurrent(run)
+                val permanent = guarded { service.permanentDtcs().map { CodeEntry(it.code, it.ecuId) } } ?: emptyList()
+                ensureCurrent(run)
+                val readProblem = service.lastProblem?.let { "${it.request}: ${it.reason}" }
+                val freeze = freezeFrameOf(service)
+                ensureCurrent(run)
+                val mode06 = mode06Of(service)
+                ensureCurrent(run)
+                publish(run) {
+                    it.copy(
+                        supported = supported,
+                        vin = info?.vin,
+                        storedCodes = stored,
+                        pendingCodes = pending,
+                        permanentCodes = permanent,
+                        milOn = status?.milOn,
+                        dtcCount = status?.dtcCount,
+                        monitors = status?.monitors
+                            ?.map { MonitorState(it.name, it.supported, it.complete) }
+                            .orEmpty(),
+                        liveEcuId = status?.ecuId,
+                        freezeFrame = freeze,
+                        mode06 = mode06.results,
+                        mode06Problem = mode06.problem,
+                        calibrationIds = info?.calibrationIds.orEmpty(),
+                        calibrationVerificationNumbers = info?.calibrationVerificationNumbers.orEmpty(),
+                        ecuName = info?.ecuName,
+                        lastReadAtMs = System.currentTimeMillis(),
+                        reading = false,
+                        problem = if (status == null) "The vehicle did not return its status." else null,
+                        lastReadProblem = readProblem,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                publish(run) {
+                    it.copy(
+                        reading = false,
+                        problem = e.message ?: "The car did not answer.",
+                    )
+                }
             }
         }
     }
@@ -166,18 +180,20 @@ class DiagnosticsRepository(
     suspend fun readLiveValues(pids: List<Int> = DASHBOARD_PIDS) = readMutex.withLock {
         val run = generation.get()
         val service = serviceProvider() ?: return@withLock
-        val read = mutableMapOf<Int, PidValue>()
-        for (pid in pids) {
+        service.withExclusiveAccess {
+            val read = mutableMapOf<Int, PidValue>()
+            for (pid in pids) {
+                ensureCurrent(run)
+                guarded { service.readPid(pid) }?.let { read[pid] = it }
+            }
             ensureCurrent(run)
-            guarded { service.readPid(pid) }?.let { read[pid] = it }
-        }
-        ensureCurrent(run)
-        if (read.isEmpty()) return@withLock
-        publish(run) {
-            it.copy(
-                values = it.values + read,
-                lastReadAtMs = System.currentTimeMillis(),
-            )
+            if (read.isEmpty()) return@withExclusiveAccess
+            publish(run) {
+                it.copy(
+                    values = it.values + read,
+                    lastReadAtMs = System.currentTimeMillis(),
+                )
+            }
         }
     }
 
@@ -220,14 +236,27 @@ class DiagnosticsRepository(
             if (frame == null) null else FreezeFrameState(frame.dtc?.code, frame.values)
         }
 
-    /** Mode 06 for every MID the car advertises, merged. */
-    private suspend fun mode06Of(service: ObdService): List<Mode06State> {
-        val mids = guarded { service.supportedMode06Mids() } ?: return emptyList()
-        return mids.flatMap { mid ->
-            guarded { service.mode06Tests(mid) }.orEmpty().map {
+    private data class Mode06Read(val results: List<Mode06State>, val problem: String?)
+
+    /** Mode 06 for every MID the car advertises, with failures kept visible. */
+    private suspend fun mode06Of(service: ObdService): Mode06Read {
+        val mids = guarded { service.supportedMode06Mids() } ?: return Mode06Read(
+            emptyList(),
+            "The supported mode 06 tests could not be read.",
+        )
+        if (mids.isEmpty()) return Mode06Read(emptyList(), null)
+        val failed = mutableListOf<Int>()
+        val results = mids.flatMap { mid ->
+            val tests = guarded { service.mode06Tests(mid) }
+            if (tests.isNullOrEmpty()) failed.add(mid)
+            tests.orEmpty().map {
                 Mode06State(it.obdMid, it.tid, it.unitAndScaleId, it.testValue, it.minLimit, it.maxLimit, it.ecuId)
             }
         }
+        val problem = failed.takeIf { it.isNotEmpty() }?.let { missing ->
+            "Mode 06 results could not be read for ${missing.joinToString { "MID %02X".format(it) }}."
+        }
+        return Mode06Read(results, problem)
     }
 
     companion object {

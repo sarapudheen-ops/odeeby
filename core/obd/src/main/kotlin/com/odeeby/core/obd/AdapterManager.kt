@@ -180,7 +180,10 @@ class AdapterManager(
         val active = session ?: return null
         _state.value = _state.value.copy(selfTestRunning = true, lastError = null)
         return try {
-            AdapterSelfTest(active, clock).run(protocols, onProgress)
+            active.withExclusiveAccess {
+                active.restoreTerminalStateIfNeeded()
+                AdapterSelfTest(active, clock).run(protocols, onProgress)
+            }
         } catch (e: Exception) {
             _state.value = _state.value.copy(lastError = e.message ?: "Self-test failed")
             null

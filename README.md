@@ -78,9 +78,12 @@ Open the **Database** tab to:
 - Add DTC descriptions when a code is missing.
 
 Custom profiles use shard 90 so they cannot collide with bundled profiles. Changes are committed
-to the writable copy and survive restarts and app updates. `VehicleCatalogTest` exercises editing
-and persistence against a real SQLite database. The raw extraction artifacts under
-`carscanner_raw_db/` are reference data only and are not loaded by the app.
+to the writable copy and survive restarts and app updates. A compressed baseline of the last
+bundled database sits beside it; updates use a three-way merge so bundled corrections arrive while
+user additions, renames, edits and deletions are preserved. Keep `vehicle_catalog.db` and
+`vehicle_catalog.base.gz` together in backup/restore. `VehicleCatalogTest` exercises editing and
+persistence against a real SQLite database, and `CatalogMergeTest` covers the update merge. The raw
+extraction artifacts under `carscanner_raw_db/` are reference data only and are not loaded by the app.
 
 ## What works today
 

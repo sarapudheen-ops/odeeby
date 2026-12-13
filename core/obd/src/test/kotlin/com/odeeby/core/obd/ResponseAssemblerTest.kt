@@ -50,6 +50,47 @@ class ResponseAssemblerTest {
         assertTrue("bit 0 announces the next page", mask and 1 != 0)
     }
 
+    @Test
+    fun `supported pid pages match the Car Scanner capture`() {
+        // Verbatim generic-OBD responses from the user's Car Scanner log.
+        // Both ECUs advertise pages 00, 20 and 40 with different capabilities.
+        val first = can(
+            "7E9 06 41 00 98 18 80 01",
+            "7E8 06 41 00 BE 3E A8 13",
+        )
+        val second = can(
+            "7E9 06 41 20 00 18 00 01",
+            "7E8 06 41 20 80 05 A0 11",
+        )
+        val third = can(
+            "7E9 06 41 40 E0 80 00 00",
+            "7E8 06 41 40 FE D0 04 00",
+        )
+        assertEquals(listOf("7E9", "7E8"), first.answers.map { it.ecuId })
+
+        fun supported(ecu: String): Set<Int> = listOf(first, second, third).flatMapIndexed { page, response ->
+            val answer = response.answers.single { it.ecuId == ecu }
+            val mask = ((answer.payload[2].toInt() and 0xFF) shl 24) or
+                ((answer.payload[3].toInt() and 0xFF) shl 16) or
+                ((answer.payload[4].toInt() and 0xFF) shl 8) or
+                (answer.payload[5].toInt() and 0xFF)
+            ObdPids.supportedPids(page * 0x20, mask)
+        }.toSet()
+
+        assertEquals(
+            setOf(0x01, 0x04, 0x05, 0x0C, 0x0D, 0x11, 0x20, 0x2C, 0x2D, 0x40, 0x41, 0x42, 0x43, 0x49),
+            supported("7E9"),
+        )
+        assertEquals(
+            setOf(
+                0x01, 0x03, 0x04, 0x05, 0x06, 0x07, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x11,
+                0x13, 0x15, 0x1C, 0x1F, 0x20, 0x21, 0x2E, 0x30, 0x31, 0x33, 0x3C, 0x40,
+                0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x49, 0x4A, 0x4C, 0x56,
+            ),
+            supported("7E8"),
+        )
+    }
+
     // Test 3: a CAN codes answer with a count byte.
     @Test
     fun `CAN codes answer carries a count byte`() {
