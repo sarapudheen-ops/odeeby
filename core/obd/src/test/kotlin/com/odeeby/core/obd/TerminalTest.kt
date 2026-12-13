@@ -44,14 +44,11 @@ class TerminalTest {
         }
     }
 
-    // Section 4.6: the session-control and vendor commands that can persist.
+    // Session control changes ECU state even when it selects the default or extended session.
     @Test
-    fun `refuses a programming session and stops on a routine`() {
-        listOf("1002", "32 01", "3201").forEach {
+    fun `refuses every diagnostic session change and stops on a routine`() {
+        listOf("1001", "1002", "1003", "32 01", "3201").forEach {
             assertNotNull("$it must be refused", terminal.review(it).refusal)
-        }
-        listOf("1001", "1003").forEach {
-            assertNull("$it may be typed", terminal.review(it).refusal)
         }
     }
 

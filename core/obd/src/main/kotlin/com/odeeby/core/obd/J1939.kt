@@ -220,13 +220,16 @@ class J1939Reassembler(private val expectedPackets: Int, private val totalBytes:
     }
 
     fun assemble(): ByteArray? {
+        if (totalBytes <= 0 || expectedPackets != (totalBytes - 1) / 7 + 1) return null
         if (packets.size < expectedPackets) return null
         val out = mutableListOf<Byte>()
         for (seq in 1..expectedPackets) {
             val packet = packets[seq] ?: return null
-            out.addAll(packet.toList())
+            val requiredBytes = minOf(7, totalBytes - (seq - 1) * 7)
+            if (packet.size < requiredBytes) return null
+            out.addAll(packet.take(requiredBytes))
         }
-        return out.toByteArray().copyOf(totalBytes)
+        return out.toByteArray()
     }
 
     val receivedPackets: Int get() = packets.size

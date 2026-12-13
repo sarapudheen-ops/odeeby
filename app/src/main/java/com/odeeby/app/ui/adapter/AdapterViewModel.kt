@@ -10,6 +10,7 @@ import com.odeeby.app.adapter.BluetoothDiscovery
 import com.odeeby.app.diagnostics.DiagnosticsRepository
 import com.odeeby.app.ui.terminal.TerminalLine
 import com.odeeby.core.obd.AdapterState
+import com.odeeby.core.obd.LinkState
 import com.odeeby.core.obd.SelfTestReport
 import com.odeeby.core.obd.Terminal
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,6 +49,7 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
     init {
         viewModelScope.launch {
             connections.adapter.state.collect { adapterState ->
+                if (adapterState.link != LinkState.CONNECTED) app.diagnostics.clear()
                 _ui.value = _ui.value.copy(adapter = adapterState)
             }
         }
