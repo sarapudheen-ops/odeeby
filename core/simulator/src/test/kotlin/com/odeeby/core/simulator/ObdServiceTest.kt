@@ -282,7 +282,9 @@ class ObdServiceTest {
                 listOf(ObdEcu(protocolId = "elm-${selection.atSp.lowercase()}"))
             },
             beforeResponse = { command ->
-                if (command.startsWith("09")) kotlinx.coroutines.delay(1_000)
+                // Let the initial 0900 bitmap finish, then cancel the first
+                // slow legacy count read after ATST64 has been sent.
+                if (command == "0901") kotlinx.coroutines.delay(1_000)
             },
         )
         fake.connect()
