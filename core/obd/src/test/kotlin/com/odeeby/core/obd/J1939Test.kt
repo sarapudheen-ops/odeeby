@@ -214,6 +214,14 @@ class J1939Test {
     }
 
     @Test
+    fun `reassembler does not fill a short earlier packet with later padding`() {
+        val reassembler = J1939Reassembler(expectedPackets = 2, totalBytes = 8)
+        reassembler.accept(1, ByteArray(1))
+        reassembler.accept(2, ByteArray(7))
+        assertNull(reassembler.assemble())
+    }
+
+    @Test
     fun `reassembler rejects out of range sequence`() {
         val reassembler = J1939Reassembler(expectedPackets = 2, totalBytes = 10)
         assertFalse(reassembler.accept(0, ByteArray(7)))
