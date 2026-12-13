@@ -43,9 +43,9 @@ class VehicleScreenTest {
             .performScrollToNode(hasText(text, substring = true))
     }
 
-    private fun shows(text: String) {
+    private fun shows(text: String, substring: Boolean = false) {
         scrollTo(text)
-        compose.onNodeWithText(text).assertIsDisplayed()
+        compose.onNodeWithText(text, substring = substring).assertIsDisplayed()
     }
 
     @Test
@@ -153,7 +153,7 @@ class VehicleScreenTest {
             }
         }
         shows("On-board monitor tests (mode 06)")
-        shows("MID 01 · TID 01 · 100 km/h (limits 80..200 km/h) · ECU 7E8")
+        shows("100 km/h (limits 80..200 km/h)", substring = true)
         shows("Module identity")
         shows("ECU name: ECM")
         shows("Calibration IDs: CAL-001")

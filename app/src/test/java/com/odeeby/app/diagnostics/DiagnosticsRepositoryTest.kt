@@ -91,7 +91,7 @@ class DiagnosticsRepositoryTest {
             assertEquals(1, snapshot.mode06.size)
             assertEquals(0x01, snapshot.mode06.single().obdMid)
             assertEquals("7E8", snapshot.mode06.single().ecuId)
-            assertTrue(snapshot.mode06.single().label.startsWith("MID 01 · TID 01 · 100"))
+            assertEquals("MID 01 · TID 01 · 100 km/h (limits 80..200 km/h) · ECU 7E8", snapshot.mode06.single().label)
             // Mode 09: calibration ID, CVN and ECU name.
             assertEquals(listOf("CAL-001"), snapshot.calibrationIds)
             assertEquals(listOf("12345678"), snapshot.calibrationVerificationNumbers)

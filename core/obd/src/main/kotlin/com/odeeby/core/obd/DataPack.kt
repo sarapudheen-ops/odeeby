@@ -171,8 +171,12 @@ object DataPackValidator {
     private fun validatePidShape(element: JsonObject, path: String, errors: MutableList<ImportError>) {
         val mode = (element["mode"] as? JsonPrimitive)?.contentOrNull
         val pid = (element["pid"] as? JsonPrimitive)?.contentOrNull
-        if (mode != null && mode in modes && pid != null && pidPattern.matches(pid)) {
-            val digits = if (mode == "22") 4 else 2
+        val digits = when (mode) {
+            "01", "02" -> 2
+            "22" -> 4
+            else -> null
+        }
+        if (digits != null && pid != null && pidPattern.matches(pid)) {
             if (pid.length != digits) {
                 errors.add(ImportError("$path.pid", "Mode $mode requires exactly $digits hex digits"))
             }
