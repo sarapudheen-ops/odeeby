@@ -46,4 +46,9 @@ class ProtocolsTest {
         assertEquals("291", p.preset)
         assertFalse(p.sourceDocumented)
     }
+    @Test
+    fun `ATDPN recognizes explicit and automatic J1939`() {
+        assertEquals(BusFamily.J1939, busFamilyOfDpn("A"))
+        assertEquals(BusFamily.J1939, busFamilyOfDpn("AA"))
+    }
 }
