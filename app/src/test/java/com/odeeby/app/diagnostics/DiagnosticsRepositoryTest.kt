@@ -117,6 +117,12 @@ class DiagnosticsRepositoryTest {
             val problem = repository.snapshot.value.lastReadProblem
             assertNotNull("a refused codes answer must be visible", problem)
             assertTrue("the problem names the request, got $problem", problem!!.startsWith("03:"))
+            repository.readLiveValues()
+            assertTrue(
+                "the fake answers the dashboard PIDs, so the merge path ran",
+                repository.snapshot.value.values.isNotEmpty(),
+            )
+            assertEquals(problem, repository.snapshot.value.lastReadProblem)
         } finally {
             session.close()
         }
@@ -136,6 +142,64 @@ class DiagnosticsRepositoryTest {
             assertEquals(listOf("P0301"), snapshot.storedCodes.map { it.code })
         } finally {
             cleanSession.close()
+        }
+    }
+
+    @Test
+    fun `clear invalidates work that belongs to the previous connection`() = runTest {
+        val fake = FakeAdapter()
+        fake.connect()
+        val session = AdapterSession(fake, CoroutineScope(Dispatchers.Unconfined))
+        session.initialize()
+        var cleared = false
+        lateinit var repository: DiagnosticsRepository
+        repository = DiagnosticsRepository {
+            ObdService(session).also {
+                // The connection drops right after the read captured its
+                // generation - the race a real disconnect produces.
+                if (!cleared) {
+                    cleared = true
+                    repository.clear()
+                }
+            }
+        }
+        try {
+            val stale = runCatching { repository.readLiveValues() }
+            assertTrue(
+                "the stale read must abandon itself at the generation check",
+                stale.exceptionOrNull() is kotlinx.coroutines.CancellationException,
+            )
+            assertEquals(
+                "the cleared snapshot must stay empty",
+                DiagnosticsRepository.Snapshot(),
+                repository.snapshot.value,
+            )
+
+            // The next read belongs to the new generation and must work, so
+            // clearing invalidates old work without poisoning new reads.
+            repository.readLiveValues()
+            assertTrue(
+                "the new generation must be able to read",
+                repository.snapshot.value.values.isNotEmpty(),
+            )
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun `live ECU is the module that actually answered status`() = runTest {
+        val fake = FakeAdapter(
+            ecuFactory = { selection ->
+                listOf(ObdEcu(protocolId = "elm-${selection.atSp.lowercase()}", canResponseId = "7E9"))
+            },
+        )
+        val (repository, session) = repositoryFor(fake)
+        try {
+            repository.readIdentityAndCodes()
+            assertEquals("7E9", repository.snapshot.value.liveEcuId)
+        } finally {
+            session.close()
         }
     }
 }

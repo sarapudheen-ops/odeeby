@@ -3,10 +3,14 @@ package com.odeeby.app.diagnostics
 import com.odeeby.core.obd.ObdService
 import com.odeeby.core.obd.PidValue
 import com.odeeby.core.obd.SelfTestReport
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * The app's view of "what the car is saying right now".
@@ -84,67 +88,97 @@ class DiagnosticsRepository(
     private val _snapshot = MutableStateFlow(Snapshot())
     val snapshot: StateFlow<Snapshot> = _snapshot.asStateFlow()
 
+    private val readMutex = Mutex()
+    private val generation = AtomicLong()
+
+    /**
+     * Pairs with [generation]: the bump in [clear] and the final write of an
+     * in-flight read happen under this lock, so a read that passed its last
+     * [ensureCurrent] can no longer land on a snapshot [clear] has emptied.
+     * Held only across plain assignments, never across adapter I/O, so clearing
+     * never waits on a slow read.
+     */
+    private val stateLock = Any()
+
     /** Reads the slow-changing things once: VIN, supported PIDs, codes, MIL. */
-    suspend fun readIdentityAndCodes() {
+    suspend fun readIdentityAndCodes() = readMutex.withLock {
+        val run = generation.get()
         val service = serviceProvider() ?: run {
-            _snapshot.value = _snapshot.value.copy(problem = "Connect an adapter first.")
-            return
+            publish(run) { it.copy(problem = "Connect an adapter first.") }
+            return@withLock
         }
-        _snapshot.value = _snapshot.value.copy(reading = true, problem = null)
+        publish(run) { it.copy(reading = true, problem = null) }
         try {
             val supported = guarded { service.supportedPids() } ?: emptySet()
+            ensureCurrent(run)
             val status = guarded { service.status() }
+            ensureCurrent(run)
             val info = guarded { service.vehicleInfo() }
+            ensureCurrent(run)
             val stored = guarded { service.storedDtcs().map { CodeEntry(it.code, it.ecuId) } } ?: emptyList()
+            ensureCurrent(run)
             val pending = guarded { service.pendingDtcs().map { CodeEntry(it.code, it.ecuId) } } ?: emptyList()
+            ensureCurrent(run)
             val permanent = guarded { service.permanentDtcs().map { CodeEntry(it.code, it.ecuId) } } ?: emptyList()
+            ensureCurrent(run)
             val readProblem = service.lastProblem?.let { "${it.request}: ${it.reason}" }
             val freeze = freezeFrameOf(service)
+            ensureCurrent(run)
             val mode06 = mode06Of(service)
-            _snapshot.value = _snapshot.value.copy(
-                supported = supported,
-                vin = info?.vin,
-                storedCodes = stored,
-                pendingCodes = pending,
-                permanentCodes = permanent,
-                milOn = status?.milOn,
-                dtcCount = status?.dtcCount,
-                monitors = status?.monitors
-                    ?.map { MonitorState(it.name, it.supported, it.complete) }
-                    .orEmpty(),
-                liveEcuId = service.preferredEcu,
-                freezeFrame = freeze,
-                mode06 = mode06,
-                calibrationIds = info?.calibrationIds.orEmpty(),
-                calibrationVerificationNumbers = info?.calibrationVerificationNumbers.orEmpty(),
-                ecuName = info?.ecuName,
-                lastReadAtMs = System.currentTimeMillis(),
-                reading = false,
-                problem = null,
-                lastReadProblem = readProblem,
-            )
+            ensureCurrent(run)
+            publish(run) {
+                it.copy(
+                    supported = supported,
+                    vin = info?.vin,
+                    storedCodes = stored,
+                    pendingCodes = pending,
+                    permanentCodes = permanent,
+                    milOn = status?.milOn,
+                    dtcCount = status?.dtcCount,
+                    monitors = status?.monitors
+                        ?.map { MonitorState(it.name, it.supported, it.complete) }
+                        .orEmpty(),
+                    liveEcuId = status?.ecuId,
+                    freezeFrame = freeze,
+                    mode06 = mode06,
+                    calibrationIds = info?.calibrationIds.orEmpty(),
+                    calibrationVerificationNumbers = info?.calibrationVerificationNumbers.orEmpty(),
+                    ecuName = info?.ecuName,
+                    lastReadAtMs = System.currentTimeMillis(),
+                    reading = false,
+                    problem = if (status == null) "The vehicle did not return its status." else null,
+                    lastReadProblem = readProblem,
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            _snapshot.value = _snapshot.value.copy(
-                reading = false,
-                problem = e.message ?: "The car did not answer.",
-            )
+            publish(run) {
+                it.copy(
+                    reading = false,
+                    problem = e.message ?: "The car did not answer.",
+                )
+            }
         }
     }
 
     /** Polls the dashboard PIDs once and merges them into the snapshot. */
-    suspend fun readLiveValues(pids: List<Int> = DASHBOARD_PIDS) {
-        val service = serviceProvider() ?: return
+    suspend fun readLiveValues(pids: List<Int> = DASHBOARD_PIDS) = readMutex.withLock {
+        val run = generation.get()
+        val service = serviceProvider() ?: return@withLock
         val read = mutableMapOf<Int, PidValue>()
         for (pid in pids) {
+            ensureCurrent(run)
             guarded { service.readPid(pid) }?.let { read[pid] = it }
         }
-        if (read.isEmpty()) return
-        _snapshot.value = _snapshot.value.copy(
-            values = _snapshot.value.values + read,
-            lastReadAtMs = System.currentTimeMillis(),
-            problem = null,
-            lastReadProblem = service.lastProblem?.let { "${it.request}: ${it.reason}" },
-        )
+        ensureCurrent(run)
+        if (read.isEmpty()) return@withLock
+        publish(run) {
+            it.copy(
+                values = it.values + read,
+                lastReadAtMs = System.currentTimeMillis(),
+            )
+        }
     }
 
     fun setReport(report: SelfTestReport?) {
@@ -152,7 +186,28 @@ class DiagnosticsRepository(
     }
 
     fun clear() {
-        _snapshot.value = Snapshot()
+        synchronized(stateLock) {
+            generation.incrementAndGet()
+            _snapshot.value = Snapshot()
+        }
+    }
+
+    /**
+     * Applies [update] only when the connection is still the one [run] was
+     * captured on. The check and the write share [stateLock] with [clear], so
+     * an in-flight read from a previous connection can never repopulate a
+     * snapshot that has already been cleared.
+     */
+    private fun publish(run: Long, update: (Snapshot) -> Snapshot) {
+        synchronized(stateLock) {
+            if (generation.get() == run) {
+                _snapshot.value = update(_snapshot.value)
+            }
+        }
+    }
+
+    private fun ensureCurrent(run: Long) {
+        if (generation.get() != run) throw CancellationException("The vehicle connection changed.")
     }
 
     private suspend fun <T> guarded(block: suspend () -> T?): T? =
