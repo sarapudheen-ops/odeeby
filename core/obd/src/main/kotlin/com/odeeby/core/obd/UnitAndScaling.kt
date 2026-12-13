@@ -26,10 +26,15 @@ data class UnitAndScaling private constructor(
         return integer * factor + offset
     }
 
+    /** Formats only the number, for a range whose unit is already shown nearby. */
+    fun formatNumber(raw: Int): String {
+        if (anyBit) return if (raw == 0) "false" else "true"
+        return String.format(Locale.ROOT, "%.${decimals(factor)}f", apply(raw))
+    }
+
     /** Formats a raw value without losing its unit or misreading signed values. */
     fun format(raw: Int): String {
-        if (anyBit) return if (raw == 0) "false" else "true"
-        val number = String.format(Locale.ROOT, "%.${decimals(factor)}f", apply(raw))
+        val number = formatNumber(raw)
         return if (unit.isEmpty()) number else "$number $unit"
     }
 

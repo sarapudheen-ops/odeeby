@@ -103,8 +103,15 @@ class DiagnosticsRepositoryTest {
 
     @Test
     fun `missing mode 06 results are reported instead of looking like no tests`() = runTest {
-        val ecu = ObdEcu(protocolId = "elm-6").apply { mode06ResultsAvailable = false }
-        val fake = FakeAdapter(ecuFactory = { listOf(ecu) })
+        val fake = FakeAdapter(
+            ecuFactory = { selection ->
+                listOf(
+                    ObdEcu(protocolId = "elm-${selection.atSp.lowercase()}").apply {
+                        mode06ResultsAvailable = false
+                    },
+                )
+            },
+        )
         val (repository, session) = repositoryFor(fake)
         try {
             repository.readIdentityAndCodes()

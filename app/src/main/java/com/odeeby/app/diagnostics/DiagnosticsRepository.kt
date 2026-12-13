@@ -78,8 +78,8 @@ class DiagnosticsRepository(
             get() {
                 val scaling = UnitAndScaling.of(unitAndScaleId)
                 val value = scaling?.format(testValue) ?: testValue.toString()
-                val minimum = scaling?.format(minLimit) ?: minLimit.toString()
-                val maximum = scaling?.format(maxLimit) ?: maxLimit.toString()
+                val minimum = scaling?.formatNumber(minLimit) ?: minLimit.toString()
+                val maximum = scaling?.formatNumber(maxLimit) ?: maxLimit.toString()
                 val rawId = if (scaling == null) " · raw UAS %02X".format(unitAndScaleId) else ""
                 val test = "MID %02X · TID %02X".format(obdMid, tid)
                 return "$test · $value (limits $minimum..$maximum)" +
