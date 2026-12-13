@@ -73,8 +73,6 @@ class Terminal {
             when {
                 !CommandBlocklist.isReadOnlyService(service) ->
                     "Diagnostic request, but service $service changes the car. Refused."
-                !CommandBlocklist.isAllowedServicePayload(compact) ->
-                    "Diagnostic request, but this sub-function is not allowed from the terminal. Refused."
                 else -> "Read-only diagnostic request (service $service)."
             }
         }

@@ -180,8 +180,9 @@ class SafetyGateTest {
     fun `terminal blocklist allows reads and diagnostic payloads`() {
         listOf(
             "ATRV", "ATDP", "ATDPN", "ATSH7E0", "ATSP6", "STP51", "VTVERS", "STPRS",
-            "0100", "010C", "0902", "22F190", "3E00", "1902FF", "1003",
+            "0100", "010C", "0902", "22F190", "3E00", "1902FF",
         ).forEach { assertFalse("$it should be allowed", CommandBlocklist.isBlocked(it)) }
+        assertTrue("session control is not a read", CommandBlocklist.isBlocked("1003"))
     }
 
     @Test

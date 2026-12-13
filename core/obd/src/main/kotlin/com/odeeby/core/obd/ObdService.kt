@@ -163,9 +163,10 @@ class ObdService(
         // 0x03 answers 0x43, 0x07 answers 0x47 and 0x0A answers 0x4A.
         val request = "%02X".format(mode)
         val service = mode + 0x40
-        val answers = request(request).answersWithService(service)
+        val response = request(request)
+        val answers = response.answersWithService(service)
         val codes = mutableListOf<Dtc>()
-        var problem: Problem? = null
+        var problem: Problem? = if (answers.isEmpty()) Problem(request, "no ECU answered") else null
         for (answer in answers) {
             val decoded = ObdDecode.dtcs(answer.payload, answer.ecuId, canBus, service)
             decoded.malformed?.let {

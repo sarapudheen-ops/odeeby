@@ -133,7 +133,7 @@ object CommandBlocklist {
     private fun isDiagnosticPayload(cmd: String): Boolean {
         if (cmd.isEmpty() || !cmd.all { it in '0'..'9' || it in 'A'..'F' }) return false
         val service = cmd.take(2)
-        return service in READ_ONLY_SERVICES && isAllowedServicePayload(cmd)
+        return service in READ_ONLY_SERVICES
     }
 
     /**
@@ -144,35 +144,21 @@ object CommandBlocklist {
     private val READ_ONLY_SERVICES = setOf(
         // OBD-II read modes.
         "01", "02", "03", "05", "06", "07", "09", "0A",
-        // UDS reads, session control and keep-alive. Session control is
-        // further restricted by [isAllowedServicePayload] to 1001/1003.
-        "10", "19", "22", "23", "24", "3E",
+        // UDS reads and keep-alive. DiagnosticSessionControl (0x10) is not
+        // included: even the default/extended session changes ECU state.
+        "19", "22", "23", "24", "3E",
         // KWP2000 reads. 0x32 (StopRoutineByLocalIdentifier) is a write and
         // is deliberately absent; 0x31 routine control is a write too.
         "1A", "21",
     )
-
-    /**
-     * Sub-function guard for services that are read-only only in part.
-     *
-     * UDS 0x10 is a session switch: default (1001) and extended (1003) are
-     * read-context sessions a mechanic may need, while programming (1002) lets
-     * an ECU accept new software and is always refused. Every other
-     * sub-function is refused rather than guessed at.
-     */
-    fun isAllowedServicePayload(cmd: String): Boolean {
-        val compact = cmd.trim().uppercase().replace(" ", "")
-        if (!compact.startsWith("10")) return true
-        return compact == "10" || compact == "1001" || compact == "1003"
-    }
 
     /** Human-readable explanation for the terminal when a command is refused. */
     fun reasonFor(rawCommand: String): String {
         val cmd = rawCommand.trim().uppercase().replace(" ", "")
         return when {
             cmd.startsWith("10") ->
-                "Only session 1001 (default) or 1003 (extended) may be typed; " +
-                    "a programming session (1002) lets an ECU accept new software."
+                "DiagnosticSessionControl changes ECU state and is not read-only. " +
+                    "Use a named, safety-gated diagnostic session feature instead."
             cmd.startsWith("32") -> "0x32 stops a running routine and changes the vehicle state."
             cmd.contains("ATBD") -> "ATBD dumps the adapter's buffer and can stall the link."
             cmd.contains("ATFCS") ->
