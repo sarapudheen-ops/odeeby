@@ -324,9 +324,11 @@ class AdapterSelfTest(
         val service = if (request == "0100") 0x41 else 0x62
         return ResponseAssembler.assemble(result.lines, bus).answers.any { answer ->
             val data = answer.payload
-            data.isNotEmpty() && ((data[0].toInt() and 0xFF) == service ||
-                (data.size >= 3 && (data[0].toInt() and 0xFF) == 0x7F &&
-                    (data[1].toInt() and 0xFF) == (if (request == "0100") 0x01 else 0x22)))
+            val positive = data.isNotEmpty() && (data[0].toInt() and 0xFF) == service
+            val requestService = if (request == "0100") 0x01 else 0x22
+            val negative = data.size >= 3 && (data[0].toInt() and 0xFF) == 0x7F &&
+                (data[1].toInt() and 0xFF) == requestService
+            positive || negative
         }
     }
 
