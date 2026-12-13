@@ -11,6 +11,7 @@ import com.odeeby.core.obd.SelfTestReport
 import com.odeeby.core.obd.Transport
 import com.odeeby.core.transportbt.BleTransport
 import com.odeeby.core.transportbt.SppTransport
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -103,6 +104,13 @@ class AdapterConnectionManager(private val context: Context) {
                     activeLink = null
                 }
                 ok
+            } catch (e: CancellationException) {
+                runCatching { disconnectLocked() }
+                throw e
+            } catch (e: Exception) {
+                runCatching { disconnectLocked() }
+                adapter.reportError("Could not connect to $name: ${e.message ?: e::class.simpleName}")
+                false
             } finally {
                 _busy.value = false
             }

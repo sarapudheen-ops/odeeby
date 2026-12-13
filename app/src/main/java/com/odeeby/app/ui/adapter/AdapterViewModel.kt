@@ -92,6 +92,7 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
     fun stopScan() = discovery.stopBleScan()
 
     fun connect(candidate: AdapterCandidate) {
+        discovery.stopBleScan()
         viewModelScope.launch {
             _ui.value = _ui.value.copy(problem = null)
             val ok = connections.connect(candidate.address, candidate.name, candidate.transport)

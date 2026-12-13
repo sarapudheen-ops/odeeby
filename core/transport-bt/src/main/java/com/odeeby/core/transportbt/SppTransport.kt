@@ -8,6 +8,7 @@ import com.odeeby.core.obd.LinkState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -55,10 +56,18 @@ class SppTransport(
         try {
             val s = device.createRfcommSocketToServiceRecord(SPP_UUID)
             socket = s
-            s.connect()
-            linkStateFlow.value = LinkState.CONNECTED
-            readerJob = scope.launch(Dispatchers.IO) { readLoop(s) }
-            true
+            val watchdog = scope.launch(Dispatchers.IO) {
+                delay(CONNECT_TIMEOUT_MS)
+                if (linkStateFlow.value == LinkState.CONNECTING) runCatching { s.close() }
+            }
+            try {
+                s.connect()
+                linkStateFlow.value = LinkState.CONNECTED
+                readerJob = scope.launch(Dispatchers.IO) { readLoop(s) }
+                true
+            } finally {
+                watchdog.cancel()
+            }
         } catch (e: IOException) {
             linkStateFlow.value = LinkState.FAILED
             close()
@@ -114,6 +123,7 @@ class SppTransport(
     }
 
     companion object {
+        private const val CONNECT_TIMEOUT_MS = 10_000L
         val SPP_UUID: UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
     }
 }
