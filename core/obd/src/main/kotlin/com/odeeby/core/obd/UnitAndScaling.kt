@@ -1,5 +1,6 @@
 package com.odeeby.core.obd
 
+import java.math.BigDecimal
 import java.util.Locale
 
 /**
@@ -51,15 +52,8 @@ data class UnitAndScaling private constructor(
         private fun anyBit(id: Int) =
             UnitAndScaling(id, signed = false, factor = 1.0, offset = 0.0, unit = "", anyBit = true)
 
-        private fun decimals(factor: Double): Int {
-            var remaining = factor
-            var count = 0
-            while (remaining < 1.0 && count < 7) {
-                remaining *= 10.0
-                count++
-            }
-            return count
-        }
+        private fun decimals(factor: Double): Int =
+            BigDecimal.valueOf(factor).stripTrailingZeros().scale().coerceIn(0, 8)
 
         // SAE J1979 unit-and-scaling definitions. Reserved and unknown ids are
         // deliberately absent so callers can display their raw values instead.
