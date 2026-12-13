@@ -94,6 +94,7 @@ class VehicleCatalog(context: Context) : Closeable {
         arrayOf(code.trim().uppercase(Locale.ROOT)),
     ) { DtcRecord(it.string("source"), it.int("seq"), it.string("code"), it.string("description")) }
 
+    @Synchronized
     fun addBrand(name: String): Long {
         val id = nextId("brands", "id")
         val values = ContentValues().apply {
@@ -104,6 +105,7 @@ class VehicleCatalog(context: Context) : Closeable {
         return id
     }
 
+    @Synchronized
     fun renameBrand(id: Long, name: String) {
         val changed = database.update(
             "brands",
@@ -114,6 +116,7 @@ class VehicleCatalog(context: Context) : Closeable {
         check(changed == 1) { "That brand no longer exists." }
     }
 
+    @Synchronized
     fun addModel(brandId: Long, name: String): Long {
         require(exists("brands", "id", brandId)) { "Choose a brand first." }
         val id = nextId("models", "id")
@@ -126,6 +129,7 @@ class VehicleCatalog(context: Context) : Closeable {
         return id
     }
 
+    @Synchronized
     fun renameModel(id: Long, name: String) {
         val changed = database.update(
             "models",
@@ -137,6 +141,7 @@ class VehicleCatalog(context: Context) : Closeable {
     }
 
     /** Creates a custom profile and links it to [modelId] through one alias. */
+    @Synchronized
     fun createProfile(modelId: Long, requestedAlias: String): ProfileSummary {
         require(exists("models", "id", modelId)) { "Choose a model first." }
         val alias = requestedAlias.trim().ifEmpty { "custom:${UUID.randomUUID()}" }
@@ -181,43 +186,62 @@ class VehicleCatalog(context: Context) : Closeable {
         return summary
     }
 
-    /** Inserts a PID when seq is negative, otherwise updates that PID. */
+    /**
+     * Inserts a PID when seq is negative, otherwise updates that PID.
+     *
+     * The write and the `profiles.pid_count` refresh are one transaction, and
+     * the parent profile must exist: a PID whose profile is gone would be
+     * unreachable through every read path, so it is rejected instead of being
+     * written as an invisible global row. If the count refresh fails the PID
+     * change rolls back with it.
+     */
+    @Synchronized
     fun savePid(record: PidRecord) {
         require(record.command?.isNotBlank() == true) { "A command is required." }
         require(record.name?.isNotBlank() == true) { "A PID name is required." }
-        val seq = if (record.seq < 0) nextPidSeq(record.shard, record.docKey) else record.seq
-        val existing = if (record.seq >= 0) readExistingPid(record) else null
-        val effective = record.copy(
-            seq = seq,
-            details = record.details.copy(
-                pidId = record.details.pidId ?: existing?.pidId,
-                type = record.details.type ?: existing?.type,
-            ),
-        )
-        val values = pidValues(effective, existing?.rawJson)
-        if (record.seq < 0) {
-            database.insertOrThrow("pids", null, values)
-        } else {
-            val changed = database.update(
-                "pids",
-                values,
-                "shard = ? AND doc_key = ? AND seq = ?",
-                arrayOf(record.shard.toString(), record.docKey, seq.toString()),
+        inTransaction {
+            requireProfile(record)
+            val seq = if (record.seq < 0) nextPidSeq(record.shard, record.docKey) else record.seq
+            val existing = if (record.seq >= 0) readExistingPid(record) else null
+            val effective = record.copy(
+                seq = seq,
+                details = record.details.copy(
+                    pidId = record.details.pidId ?: existing?.pidId,
+                    type = record.details.type ?: existing?.type,
+                ),
             )
-            check(changed == 1) { "That PID no longer exists." }
+            val values = pidValues(effective, existing?.rawJson)
+            if (record.seq < 0) {
+                database.insertOrThrow("pids", null, values)
+            } else {
+                val changed = database.update(
+                    "pids",
+                    values,
+                    "shard = ? AND doc_key = ? AND seq = ?",
+                    arrayOf(record.shard.toString(), record.docKey, seq.toString()),
+                )
+                check(changed == 1) { "That PID no longer exists." }
+            }
+            updatePidCount(record.shard, record.docKey)
         }
-        updatePidCount(record.shard, record.docKey)
     }
 
+    /** Deletes one PID and refreshes its profile count as a single transaction. */
+    @Synchronized
     fun deletePid(record: PidRecord) {
-        database.delete(
-            "pids",
-            "shard = ? AND doc_key = ? AND seq = ?",
-            arrayOf(record.shard.toString(), record.docKey, record.seq.toString()),
-        )
-        updatePidCount(record.shard, record.docKey)
+        inTransaction {
+            requireProfile(record)
+            val deleted = database.delete(
+                "pids",
+                "shard = ? AND doc_key = ? AND seq = ?",
+                arrayOf(record.shard.toString(), record.docKey, record.seq.toString()),
+            )
+            check(deleted == 1) { "That PID no longer exists." }
+            updatePidCount(record.shard, record.docKey)
+        }
     }
 
+    @Synchronized
     fun addDtc(source: String, code: String, description: String): DtcRecord {
         val cleanSource = required(source, "Source").uppercase(Locale.ROOT)
         val cleanCode = required(code, "DTC code").uppercase(Locale.ROOT)
@@ -294,6 +318,42 @@ class VehicleCatalog(context: Context) : Closeable {
 
     private data class ExistingPid(val pidId: Long?, val type: Int?, val rawJson: String)
 
+    /** Runs [block] as one transaction; any failure rolls the whole write back. */
+    private inline fun inTransaction(block: () -> Unit) {
+        database.beginTransaction()
+        try {
+            block()
+            database.setTransactionSuccessful()
+        } finally {
+            database.endTransaction()
+        }
+    }
+
+    /**
+     * Rejects a PID write whose profile does not exist.
+     *
+     * The pids table carries a foreign key to profiles, but that alone is not
+     * enough to rely on: it is only enforced while foreign keys are switched on
+     * for the connection, and the message it produces names a constraint rather
+     * than the problem. Checking here makes the rule true on every connection
+     * and gives the form something a person can act on.
+     */
+    private fun requireProfile(record: PidRecord) {
+        require(profileExists(record.shard, record.docKey)) { "That profile no longer exists." }
+    }
+
+    private fun profileExists(shard: Int, docKey: String): Boolean = scalarLong(
+        "SELECT count(*) FROM profiles WHERE shard = ? AND doc_key = ?",
+        arrayOf(shard.toString(), docKey),
+    ) > 0
+
+    /**
+     * Recomputes the denormalised count for one profile.
+     *
+     * Fails loudly when no profile row matched: the caller runs this inside the
+     * PID transaction, so a failed count update must abort the PID change rather
+     * than leave the two disagreeing.
+     */
     private fun updatePidCount(shard: Int, docKey: String) {
         database.execSQL(
             "UPDATE profiles SET pid_count = " +
@@ -301,6 +361,7 @@ class VehicleCatalog(context: Context) : Closeable {
                 "WHERE shard = ? AND doc_key = ?",
             arrayOf(shard, docKey, shard, docKey),
         )
+        check(profileExists(shard, docKey)) { "The profile count could not be updated." }
     }
 
     private fun nextCustomDocKey(): Long = scalarLong(

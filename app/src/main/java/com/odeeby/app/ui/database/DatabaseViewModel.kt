@@ -7,170 +7,73 @@ import com.odeeby.app.OdeebyApp
 import com.odeeby.core.data.vehicle.Brand
 import com.odeeby.core.data.vehicle.PidRecord
 import com.odeeby.core.data.vehicle.ProfileSummary
-import com.odeeby.core.data.vehicle.VehicleCatalog
 import com.odeeby.core.data.vehicle.VehicleModel
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.launch
 
-/** Loads and edits the offline vehicle catalog on a worker thread. */
+/**
+ * The database screen's Android entry point.
+ *
+ * The sequencing rules live in [CatalogEditing], which is a plain class so they
+ * can be tested without an Application or a real database. This class only wires
+ * that to the process-wide writable catalog and this ViewModel's scope, so a
+ * configuration change cannot leave two sequences running against one catalog.
+ */
 class DatabaseViewModel(application: Application) : AndroidViewModel(application) {
-    private val catalog: VehicleCatalog = (application as OdeebyApp).vehicleCatalog
-    private val _ui = MutableStateFlow(DatabaseUiState())
-    val ui: StateFlow<DatabaseUiState> = _ui.asStateFlow()
+    private val editing = CatalogEditing(
+        catalog = VehicleCatalogStore((application as OdeebyApp).vehicleCatalog),
+        scope = viewModelScope,
+        worker = Dispatchers.IO,
+    )
+
+    val ui: StateFlow<DatabaseUiState> = editing.ui
 
     init {
         refresh()
     }
 
-    fun refresh() = load {
-        _ui.value = _ui.value.copy(
-            stats = catalog.stats(),
-            brands = catalog.brands(),
-        )
-    }
+    fun refresh(): Job = editing.refresh()
 
-    fun filterBrands(query: String) = load {
-        _ui.value = _ui.value.copy(brands = catalog.brands(query))
-    }
+    fun filterBrands(query: String): Job = editing.filterBrands(query)
 
-    fun filterModels(query: String) = load {
-        val brand = _ui.value.selection.brand ?: return@load
-        _ui.value = _ui.value.copy(models = catalog.models(brand.id, query))
-    }
+    fun filterModels(query: String): Job = editing.filterModels(query)
 
-    fun filterPids(query: String) = load {
-        val profile = _ui.value.selection.profile ?: return@load
-        _ui.value = _ui.value.copy(pids = catalog.pids(profile.shard, profile.docKey, query))
-    }
+    fun filterPids(query: String): Job = editing.filterPids(query)
 
-    fun selectBrand(brand: Brand) = load {
-        _ui.value = _ui.value.copy(
-            selection = CatalogSelection(brand = brand),
-            models = catalog.models(brand.id),
-        )
-    }
+    fun selectBrand(brand: Brand): Job = editing.selectBrand(brand)
 
-    fun selectModel(model: VehicleModel) = load {
-        val brand = _ui.value.selection.brand
-        _ui.value = _ui.value.copy(
-            selection = CatalogSelection(brand = brand, model = model),
-            profiles = catalog.profilesForModel(model.id),
-        )
-    }
+    fun selectModel(model: VehicleModel): Job = editing.selectModel(model)
 
-    fun selectProfile(profile: ProfileSummary) = load {
-        val selection = _ui.value.selection
-        _ui.value = _ui.value.copy(
-            selection = selection.copy(profile = profile),
-            pids = catalog.pids(profile.shard, profile.docKey),
-        )
-    }
+    fun selectProfile(profile: ProfileSummary): Job = editing.selectProfile(profile)
 
-    fun backToBrands() {
-        _ui.value = _ui.value.copy(selection = CatalogSelection())
-    }
+    fun backToBrands(): Job = editing.backToBrands()
 
-    fun backToModels() {
-        _ui.value = _ui.value.copy(selection = _ui.value.selection.copy(model = null, profile = null))
-    }
+    fun backToModels(): Job = editing.backToModels()
 
-    fun backToProfiles() {
-        _ui.value = _ui.value.copy(selection = _ui.value.selection.copy(profile = null))
-    }
+    fun backToProfiles(): Job = editing.backToProfiles()
 
-    fun addBrand(name: String) = edit {
-        catalog.addBrand(name)
-        refreshBlocking()
-    }
+    fun addBrand(name: String, onSuccess: () -> Unit = {}): Job = editing.addBrand(name, onSuccess)
 
-    fun renameBrand(brand: Brand, name: String) = edit {
-        catalog.renameBrand(brand.id, name)
-        refreshBlocking()
-    }
+    fun renameBrand(brand: Brand, name: String, onSuccess: () -> Unit = {}): Job =
+        editing.renameBrand(brand, name, onSuccess)
 
-    fun addModel(name: String) = edit {
-        val brand = _ui.value.selection.brand ?: return@edit
-        catalog.addModel(brand.id, name)
-        _ui.value = _ui.value.copy(models = catalog.models(brand.id), stats = catalog.stats())
-    }
+    fun addModel(name: String, onSuccess: () -> Unit = {}): Job = editing.addModel(name, onSuccess)
 
-    fun renameModel(model: VehicleModel, name: String) = edit {
-        catalog.renameModel(model.id, name)
-        val brand = _ui.value.selection.brand ?: return@edit
-        _ui.value = _ui.value.copy(models = catalog.models(brand.id))
-    }
+    fun renameModel(model: VehicleModel, name: String, onSuccess: () -> Unit = {}): Job =
+        editing.renameModel(model, name, onSuccess)
 
-    fun addProfile(alias: String) = edit {
-        val model = _ui.value.selection.model ?: return@edit
-        catalog.createProfile(model.id, alias)
-        _ui.value = _ui.value.copy(profiles = catalog.profilesForModel(model.id), stats = catalog.stats())
-    }
+    fun addProfile(alias: String, onSuccess: () -> Unit = {}): Job = editing.addProfile(alias, onSuccess)
 
-    fun savePid(existing: PidRecord?, form: PidForm) = edit {
-        val profile = _ui.value.selection.profile ?: return@edit
-        val record = form.toRecord(profile, existing?.seq ?: -1)
-        catalog.savePid(record)
-        _ui.value = _ui.value.copy(
-            pids = catalog.pids(profile.shard, profile.docKey),
-            stats = catalog.stats(),
-        )
-    }
+    fun savePid(existing: PidRecord?, form: PidForm, onSuccess: () -> Unit = {}): Job =
+        editing.savePid(existing, form, onSuccess)
 
-    fun deletePid(record: PidRecord) = edit {
-        val profile = _ui.value.selection.profile ?: return@edit
-        catalog.deletePid(record)
-        _ui.value = _ui.value.copy(
-            pids = catalog.pids(profile.shard, profile.docKey),
-            stats = catalog.stats(),
-        )
-    }
+    fun deletePid(record: PidRecord, onSuccess: () -> Unit = {}): Job = editing.deletePid(record, onSuccess)
 
-    fun addDtc(source: String, code: String, description: String) = edit {
-        catalog.addDtc(source, code, description)
-        _ui.value = _ui.value.copy(
-            dtcResults = catalog.findDtc(code),
-            stats = catalog.stats(),
-        )
-    }
+    fun addDtc(source: String, code: String, description: String, onSuccess: () -> Unit = {}): Job =
+        editing.addDtc(source, code, description, onSuccess)
 
-    fun findDtc(code: String) = load {
-        _ui.value = _ui.value.copy(dtcResults = catalog.findDtc(code))
-    }
+    fun findDtc(code: String): Job = editing.findDtc(code)
 
-    fun clearMessage() {
-        _ui.value = _ui.value.copy(message = null)
-    }
-
-    private fun refreshBlocking() {
-        _ui.value = _ui.value.copy(stats = catalog.stats(), brands = catalog.brands())
-    }
-
-    private fun load(block: () -> Unit) = viewModelScope.launch(Dispatchers.IO) {
-        _ui.value = _ui.value.copy(loading = true)
-        try {
-            block()
-            _ui.value = _ui.value.copy(loading = false)
-        } catch (error: Exception) {
-            showError(error)
-        }
-    }
-
-    private fun edit(block: () -> Unit) = viewModelScope.launch(Dispatchers.IO) {
-        try {
-            block()
-            _ui.value = _ui.value.copy(message = null)
-        } catch (error: Exception) {
-            showError(error)
-        }
-    }
-
-    private fun showError(error: Exception) {
-        _ui.value = _ui.value.copy(
-            loading = false,
-            message = error.message ?: "The database operation failed.",
-        )
-    }
+    fun clearMessage(): Job = editing.clearMessage()
 }

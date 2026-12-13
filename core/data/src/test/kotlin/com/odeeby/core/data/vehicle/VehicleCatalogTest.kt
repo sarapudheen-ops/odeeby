@@ -112,6 +112,104 @@ class VehicleCatalogTest {
         catalog.close()
     }
 
+    @Test
+    fun a_failed_profile_count_update_rolls_back_the_pid_write() {
+        val catalog = VehicleCatalog(context)
+        val brandId = catalog.addBrand("Test brand")
+        val modelId = catalog.addModel(brandId, "Test model")
+        val profile = catalog.createProfile(modelId, "rollback-alias")
+        SQLiteDatabase.openDatabase(databaseFile.path, null, SQLiteDatabase.OPEN_READWRITE).use {
+            it.execSQL(
+                "CREATE TRIGGER reject_count_update BEFORE UPDATE ON profiles " +
+                    "BEGIN SELECT RAISE(ABORT, 'count update rejected'); END;",
+            )
+        }
+        var rejected = false
+        try {
+            catalog.savePid(pid(profile, seq = -1, command = "010C", name = "Engine speed"))
+        } catch (_: Exception) {
+            rejected = true
+        }
+        assertTrue("the write must fail when the count cannot be updated", rejected)
+        assertTrue("the inserted PID must roll back", catalog.pids(profile.shard, profile.docKey).isEmpty())
+        assertEquals(0, catalog.profilesForModel(modelId).single().pidCount)
+        catalog.close()
+    }
+
+    @Test
+    fun a_failed_profile_count_update_rolls_back_a_pid_delete() {
+        val catalog = VehicleCatalog(context)
+        val brandId = catalog.addBrand("Test brand")
+        val modelId = catalog.addModel(brandId, "Test model")
+        val profile = catalog.createProfile(modelId, "rollback-alias")
+        catalog.savePid(pid(profile, seq = -1, command = "010C", name = "Engine speed"))
+        val stored = catalog.pids(profile.shard, profile.docKey).single()
+        SQLiteDatabase.openDatabase(databaseFile.path, null, SQLiteDatabase.OPEN_READWRITE).use {
+            it.execSQL(
+                "CREATE TRIGGER reject_count_update BEFORE UPDATE ON profiles " +
+                    "BEGIN SELECT RAISE(ABORT, 'count update rejected'); END;",
+            )
+        }
+        var rejected = false
+        try {
+            catalog.deletePid(stored)
+        } catch (_: Exception) {
+            rejected = true
+        }
+        assertTrue("the delete must fail when the count cannot be updated", rejected)
+        assertEquals("the deleted PID must roll back", 1, catalog.pids(profile.shard, profile.docKey).size)
+        assertEquals(1, catalog.profilesForModel(modelId).single().pidCount)
+        catalog.close()
+    }
+
+    @Test
+    fun a_pid_cannot_be_saved_for_a_missing_profile() {
+        val catalog = VehicleCatalog(context)
+        try {
+            val missing = ProfileSummary(shard = 90, docKey = "missing", profileId = null, pidCount = 0, aliases = emptyList())
+            catalog.savePid(pid(missing, seq = -1, command = "010C", name = "Engine speed"))
+        } catch (error: IllegalArgumentException) {
+            assertEquals("That profile no longer exists.", error.message)
+        } finally {
+            SQLiteDatabase.openDatabase(databaseFile.path, null, SQLiteDatabase.OPEN_READONLY).use {
+                assertEquals(
+                    "an orphan PID must never be written",
+                    0,
+                    it.rawQuery("SELECT count(*) FROM pids", null).use { cursor ->
+                        cursor.moveToFirst()
+                        cursor.getInt(0)
+                    },
+                )
+            }
+            catalog.close()
+        }
+    }
+
+    @Test
+    fun a_pid_cannot_be_deleted_for_a_missing_profile() {
+        val catalog = VehicleCatalog(context)
+        try {
+            val missing = ProfileSummary(shard = 90, docKey = "missing", profileId = null, pidCount = 0, aliases = emptyList())
+            catalog.deletePid(pid(missing, seq = 0, command = "010C", name = "Engine speed"))
+            throw AssertionError("a delete against a missing profile must be rejected")
+        } catch (error: IllegalArgumentException) {
+            assertEquals("That profile no longer exists.", error.message)
+        } finally {
+            catalog.close()
+        }
+    }
+
+    private fun pid(profile: ProfileSummary, seq: Int, command: String, name: String) = PidRecord(
+        shard = profile.shard,
+        docKey = profile.docKey,
+        seq = seq,
+        command = command,
+        name = name,
+        shortName = "RPM",
+        header = "7E0",
+        details = PidDetails(),
+    )
+
     @Test(expected = IllegalArgumentException::class)
     fun duplicate_profile_alias_is_rejected() {
         val catalog = VehicleCatalog(context)
@@ -131,11 +229,12 @@ class VehicleCatalogTest {
             "CREATE TABLE profiles (shard INTEGER NOT NULL, doc_key TEXT NOT NULL, pi INTEGER, " +
                 "pid_count INTEGER NOT NULL, aliases_json TEXT NOT NULL, metadata_json TEXT NOT NULL, " +
                 "PRIMARY KEY (shard, doc_key))",
-            "CREATE TABLE profile_aliases (alias TEXT PRIMARY KEY, shard INTEGER NOT NULL, doc_key TEXT NOT NULL)",
+            "CREATE TABLE profile_aliases (alias TEXT PRIMARY KEY, shard INTEGER NOT NULL, doc_key TEXT NOT NULL, " +
+                "FOREIGN KEY (shard, doc_key) REFERENCES profiles(shard, doc_key))",
             "CREATE TABLE pids (shard INTEGER NOT NULL, doc_key TEXT NOT NULL, seq INTEGER NOT NULL, " +
                 "pid_id INTEGER, cmd TEXT, name TEXT, short_name TEXT, header TEXT, tp INTEGER, unit INTEGER, " +
                 "max REAL, min REAL, mul REAL, div REAL, ofs REAL, raw_json TEXT NOT NULL, " +
-                "PRIMARY KEY (shard, doc_key, seq))",
+                "PRIMARY KEY (shard, doc_key, seq), FOREIGN KEY (shard, doc_key) REFERENCES profiles(shard, doc_key))",
             "CREATE TABLE dtcs (source TEXT NOT NULL, seq INTEGER NOT NULL, type INTEGER NOT NULL, " +
                 "code TEXT NOT NULL, description TEXT NOT NULL, PRIMARY KEY (source, seq))",
         )

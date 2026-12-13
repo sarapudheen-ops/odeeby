@@ -11,10 +11,24 @@ internal object CatalogAssetInstaller {
     private const val DATABASE_NAME = "vehicle_catalog.db"
     private const val COPY_BUFFER_BYTES = 256 * 1024
 
+    /**
+     * Opens the writable copy, installing it first if needed.
+     *
+     * Synchronised because installation is a copy-then-rename: two callers
+     * arriving at once must not both decompress the asset or race on the
+     * temporary file. Foreign keys are enabled on this connection so the
+     * schema's own constraints enforce what the catalog also checks in code:
+     * a PID cannot exist without its parent profile.
+     */
+    @Synchronized
     fun openWritable(context: Context): SQLiteDatabase {
         val target = context.getDatabasePath(DATABASE_NAME)
         if (!target.exists()) install(target, context)
-        return SQLiteDatabase.openDatabase(target.path, null, SQLiteDatabase.OPEN_READWRITE)
+        return SQLiteDatabase.openDatabase(target.path, null, SQLiteDatabase.OPEN_READWRITE).apply {
+            // Must be set outside a transaction, which is why it lives here and
+            // not inside a catalog write.
+            setForeignKeyConstraintsEnabled(true)
+        }
     }
 
     private fun install(target: File, context: Context) {
