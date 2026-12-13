@@ -112,7 +112,6 @@ class VehicleCatalogTest {
         catalog.close()
     }
 
-
     @Test
     fun a_failed_profile_count_update_rolls_back_the_pid_write() {
         val catalog = VehicleCatalog(context)
