@@ -333,9 +333,8 @@ class AdapterSelfTest(
     // A J1939 DM1 response is a 29-bit PGN FECA frame, not ISO-TP.
     private fun isDm1Frame(line: String): Boolean {
         val compact = line.filterNot { it == ' ' || it == ':' }.uppercase()
-        if (compact.length < 12 || compact.length % 2 != 0 || !compact.all { it in '0'..'9' || it in 'A'..'F' }) {
-            return false
-        }
+        if (compact.length < 12 || compact.length % 2 != 0) return false
+        if (!compact.all { it in '0'..'9' || it in 'A'..'F' }) return false
         val id = compact.take(8).toLongOrNull(16) ?: return false
         return id <= 0x1FFFFFFF && J1939Id.parse(id.toInt()).pgn == J1939Pgn.DM1_ACTIVE_DTC
     }
