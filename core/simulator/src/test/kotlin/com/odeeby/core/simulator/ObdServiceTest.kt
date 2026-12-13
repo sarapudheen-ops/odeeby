@@ -5,7 +5,9 @@ import com.odeeby.core.obd.ObdService
 import com.odeeby.core.obd.Protocols
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -270,6 +272,34 @@ class ObdServiceTest {
             service in setOf("01", "02", "03", "06", "07", "09", "0A")
         }
         assertTrue("only read services may reach the bus, saw $offenders", offenders.isEmpty())
+        session.close()
+    }
+
+    @Test
+    fun `a cancelled slow read still restores the adapter timeout`() = runTest {
+        val fake = FakeAdapter(
+            ecuFactory = { selection ->
+                listOf(ObdEcu(protocolId = "elm-${selection.atSp.lowercase()}"))
+            },
+            beforeResponse = { command ->
+                if (command.startsWith("09")) kotlinx.coroutines.delay(1_000)
+            },
+        )
+        fake.connect()
+        val session = AdapterSession(fake, this)
+        session.initialize()
+        session.selectProtocol(Protocols.all.first { it.id == "elm-3" })
+        val start = fake.written.size
+
+        val result = withTimeoutOrNull(10) { ObdService(session).vehicleInfo() }
+        advanceUntilIdle()
+
+        assertNull(result)
+        val commands = fake.written.drop(start)
+        val raised = commands.indexOf("ATST64")
+        val restored = commands.indexOf("ATST32")
+        assertTrue("the slow read must raise the timeout: $commands", raised >= 0)
+        assertTrue("cancellation must restore the timeout: $commands", restored > raised)
         session.close()
     }
 

@@ -63,6 +63,9 @@ class ObdEcu(
     /** Allows a test to vary fixed-field ECU-name responses without widening the constructor. */
     var reportedEcuName: String = "ECM"
 
+    /** Keeps the MID bitmap available while withholding its test records. */
+    var mode06ResultsAvailable: Boolean = true
+
     /**
      * Shorthand for the common case of naming only the stored codes, which most
      * tests care about. Use the primary constructor to set pending or permanent
@@ -111,7 +114,11 @@ class ObdEcu(
                 } else {
                     null
                 }
-                else -> byteArrayOf(0x46, 0x01, 0x01, 0x09, 0x00, 0x64, 0x00, 0x50, 0x00, 0xC8.toByte())
+                else -> if (mode06ResultsAvailable) {
+                    byteArrayOf(0x46, 0x01, 0x01, 0x09, 0x00, 0x64, 0x00, 0x50, 0x00, 0xC8.toByte())
+                } else {
+                    null
+                }
             }
             else -> null
         }

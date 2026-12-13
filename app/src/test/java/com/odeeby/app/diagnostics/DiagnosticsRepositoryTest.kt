@@ -102,6 +102,21 @@ class DiagnosticsRepositoryTest {
     }
 
     @Test
+    fun `missing mode 06 results are reported instead of looking like no tests`() = runTest {
+        val ecu = ObdEcu(protocolId = "elm-6").apply { mode06ResultsAvailable = false }
+        val fake = FakeAdapter(ecuFactory = { listOf(ecu) })
+        val (repository, session) = repositoryFor(fake)
+        try {
+            repository.readIdentityAndCodes()
+            val snapshot = repository.snapshot.value
+            assertTrue(snapshot.mode06.isEmpty())
+            assertEquals("Mode 06 results could not be read for MID 01.", snapshot.mode06Problem)
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
     fun `a refused decode reaches the screen and a clean read clears it`() = runTest {
         // A stored-codes answer with an even byte count on CAN has no count
         // byte, so the read path refuses to decode it rather than guessing.

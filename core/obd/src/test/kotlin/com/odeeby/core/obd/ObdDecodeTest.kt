@@ -27,16 +27,29 @@ class ObdDecodeTest {
         assertEquals(80, result.minLimit)
         assertEquals(200, result.maxLimit)
         assertEquals("7E8", result.ecuId)
-        assertEquals(Hex.encode(payload.copyOfRange(2, 10)), Hex.encode(result.raw))
+        assertEquals(Hex.encode(payload.copyOfRange(1, 10)), Hex.encode(result.raw))
     }
 
     @Test
     fun `mode 06 handles several TIDs in one answer`() {
-        val payload = Hex.decode("460101090064005000C8" + "020A0064003200C8")
+        // CAN sends 46 once, then repeats the MID in every nine-byte record.
+        val payload = Hex.decode("460101090064005000C8" + "01020A0064003200C8")
         val results = ObdDecode.mode06(payload, "7E8")
         assertEquals(2, results.size)
+        assertEquals(listOf(0x01, 0x01), results.map { it.obdMid })
         assertEquals(listOf(0x01, 0x02), results.map { it.tid })
         assertEquals(listOf(0x09, 0x0A), results.map { it.unitAndScaleId })
+        assertEquals(listOf(100, 100), results.map { it.testValue })
+        assertEquals(listOf(80, 50), results.map { it.minLimit })
+        assertEquals(listOf(200, 200), results.map { it.maxLimit })
+    }
+
+    @Test
+    fun `mode 06 ignores an incomplete trailing record`() {
+        val complete = "460101090064005000C8"
+        val results = ObdDecode.mode06(Hex.decode(complete + "01020A0064"), "7E8")
+        assertEquals(1, results.size)
+        assertEquals(0x01, results.single().tid)
     }
 
     // Test 12: readiness tables.

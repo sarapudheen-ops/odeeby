@@ -33,6 +33,9 @@ class VehicleCatalogTest {
         databaseFile.delete()
         SQLiteDatabase.openOrCreateDatabase(databaseFile, null).use { database ->
             SCHEMA.forEach(database::execSQL)
+            // These editing tests use an already-current database, not the
+            // large packaged-asset upgrade path covered by CatalogMergeTest.
+            database.execSQL("PRAGMA user_version = 1")
         }
     }
 
