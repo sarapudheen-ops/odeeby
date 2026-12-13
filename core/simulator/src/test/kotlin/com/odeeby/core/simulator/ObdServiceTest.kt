@@ -113,10 +113,19 @@ class ObdServiceTest {
     }
 
     @Test
+    fun `a zero freeze frame DTC means no frame exists`() = runTest {
+        val fake = car(dtc = emptyList())
+        service(fake) { obd, _ ->
+            assertNull(obd.freezeFrame())
+        }
+    }
+
+    @Test
     fun `no answering ECU is not treated as a confirmed empty code list`() = runTest {
         val fake = FakeAdapter(ecuFactory = { listOf(ObdEcu(protocolId = "elm-z")) })
         service(fake) { obd, _ ->
             assertTrue(obd.storedDtcs().isEmpty())
+            assertNull(obd.freezeFrame())
             assertEquals("03", obd.lastProblem?.request)
             assertTrue(obd.lastProblem?.reason?.contains("no ECU answered") == true)
         }

@@ -229,6 +229,21 @@ class ResponseAssemblerTest {
     }
 
     @Test
+    fun `a new frame does not hide an incomplete previous message`() {
+        val response = can("7E8 10 0A 43 04 01 43 01 96", "7E8 04 41 0C 1A F8")
+        assertEquals(1, response.answers.size)
+        assertEquals("410C1AF8", hex(response.answers.single()))
+        assertTrue(response.rejected.any { it.reason == "incomplete multi-frame message" })
+    }
+
+    @Test
+    fun `unknown bus still strips bare CAN ISO-TP framing`() {
+        val response = ResponseAssembler.assemble(listOf("04410C1AF8"), BusFamily.UNKNOWN)
+        assertEquals("410C1AF8", hex(response.answers.single()))
+        assertTrue(response.rejected.isEmpty())
+    }
+
+    @Test
     fun `identical answers from one ECU are reported once`() {
         val response = can("7E8 04 41 0C 1A F8", "7E8 04 41 0C 1A F8")
         assertEquals(1, response.answers.size)
@@ -256,6 +271,7 @@ class ResponseAssemblerTest {
         )
         assertEquals(1, iso.answers.size)
         assertEquals("410C5F40", hex(iso.answers.single()))
+        assertEquals("10", iso.answers.single().ecuId)
         assertEquals(1, pwm.answers.size)
         assertEquals("410C0000", hex(pwm.answers.single()))
     }
