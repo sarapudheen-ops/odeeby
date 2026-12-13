@@ -5,7 +5,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -36,7 +36,7 @@ data class CommandResult(
 ) {
     /** True when the adapter answered with any non-empty, non-error line. */
     val hasResponse: Boolean
-        get() = lines.any { it.isNotBlank() && !it.equals("NO DATA", true) }
+        get() = lines.any { it.isNotBlank() && ResponseAssembler.statusWord(it) == null }
 
     val firstLine: String get() = lines.firstOrNull()?.trim().orEmpty()
 
@@ -71,7 +71,8 @@ class CommandQueue(
     private val queue = Channel<AdapterCommand>(capacity = Channel.UNLIMITED)
     private val writeMutex = Mutex()
     private val parser = LineAssembler()
-    private val inFlight = MutableStateFlow<AdapterCommand?>(null)
+    private val lifecycleLock = Any()
+    private val pending = mutableSetOf<AdapterCommand>()
     private var pumpJob: Job? = null
     private var collectorJob: Job? = null
 
@@ -82,28 +83,27 @@ class CommandQueue(
     @Volatile
     private var drainRequired = false
 
-    fun start() {
-        if (pumpJob != null) return
+    fun start(): Unit = synchronized(lifecycleLock) {
+        if (closed || pumpJob != null) return@synchronized
         collectorJob = scope.launch {
             link.incoming().collect { bytes -> parser.accept(bytes) }
-        }
+        }.also { it.invokeOnCompletion { close() } }
         pumpJob = scope.launch {
             for (command in queue) {
-                if (closed) {
-                    command.result.complete(
-                        CommandResult(command.text, emptyList(), 0, timedOut = false, cancelled = true),
-                    )
-                    continue
-                }
-                val result = execute(command)
-                command.result.complete(result)
+                if (!command.result.isCompleted) execute(command)
             }
-        }
+        }.also { it.invokeOnCompletion { close() } }
     }
 
-    fun submit(command: AdapterCommand): AdapterCommand {
-        if (closed || queue.trySend(command).isFailure) cancelCommand(command)
-        return command
+    fun submit(command: AdapterCommand): AdapterCommand = synchronized(lifecycleLock) {
+        if (closed) {
+            cancelCommand(command)
+        } else {
+            pending.add(command)
+            command.result.invokeOnCompletion { synchronized(lifecycleLock) { pending.remove(command) } }
+            if (queue.trySend(command).isFailure) cancelCommand(command)
+        }
+        command
     }
 
     suspend fun send(text: String, timeoutMs: Long = AdapterCommand.DEFAULT_TIMEOUT_MS): CommandResult =
@@ -117,50 +117,53 @@ class CommandQueue(
     suspend fun sendTolerant(text: String, timeoutMs: Long = AdapterCommand.DEFAULT_TIMEOUT_MS): CommandResult =
         send(text, timeoutMs)
 
-    suspend fun cancelAll() {
-        if (inFlight.value != null) drainRequired = true
-        inFlight.value?.let(::cancelCommand)
-        while (true) {
-            val cmd = queue.tryReceive().getOrNull() ?: break
-            cancelCommand(cmd)
+    suspend fun cancelAll(): Unit = synchronized(lifecycleLock) {
+        if (pending.isNotEmpty()) drainRequired = true
+        pending.toList().forEach(::cancelCommand)
+        while (queue.tryReceive().isSuccess) {
+            // All accepted commands were completed through the pending registry.
         }
     }
 
-    fun close() {
+    fun close(): Unit = synchronized(lifecycleLock) {
         closed = true
-        inFlight.value?.let(::cancelCommand)
-        while (true) {
-            val cmd = queue.tryReceive().getOrNull() ?: break
-            cancelCommand(cmd)
-        }
         queue.close()
+        pending.toList().forEach(::cancelCommand)
+        while (queue.tryReceive().isSuccess) {
+            // Also release channel references; completion does not depend on the pump.
+        }
         pumpJob?.cancel()
         collectorJob?.cancel()
-        pumpJob = null
-        collectorJob = null
+        Unit
+    }
+
+    private fun finish(command: AdapterCommand, result: CommandResult, started: Long, error: String? = null) {
+        if (command.result.complete(result)) {
+            rawLog.add(LogEntry(started, command.text, result.lines, result.elapsedMs, error))
+        }
     }
 
     private fun cancelCommand(command: AdapterCommand) {
-        command.result.complete(
-            CommandResult(command.text, emptyList(), 0, timedOut = false, cancelled = true),
-        )
+        finish(command, CommandResult(command.text, emptyList(), 0, timedOut = false, cancelled = true), clock(), "Cancelled")
     }
 
-    private suspend fun execute(command: AdapterCommand): CommandResult {
+    private suspend fun execute(command: AdapterCommand) {
         val started = clock()
-        if (drainRequired) {
-            withTimeoutOrNull(STALE_RESPONSE_DRAIN_MS) { parser.awaitPrompt() }
-            drainRequired = false
-        }
-        parser.reset()
-        val wire = command.text.trim() + "\r"
-        inFlight.value = command
         try {
+            if (drainRequired) {
+                // Keep the collector running for the entire quarantine window, including
+                // fragmented bytes and additional prompts, then discard its parser state.
+                delay(STALE_RESPONSE_DRAIN_MS)
+                drainRequired = false
+            }
+            parser.reset()
+            if (command.result.isCompleted) return
+            val wire = command.text.trim() + "\r"
             val lines = withTimeoutOrNull(command.timeoutMs) {
                 writeMutex.withLock { link.write(wire.toByteArray(Charsets.US_ASCII)) }
                 parser.awaitPrompt()
             }
-            if (lines == null) drainRequired = true
+            if (lines == null || command.result.isCompleted) drainRequired = true
             val elapsed = clock() - started
             val result = CommandResult(
                 command = command.text,
@@ -169,17 +172,19 @@ class CommandQueue(
                 timedOut = lines == null,
                 cancelled = false,
             )
-            rawLog.add(LogEntry(started, command.text, result.lines, elapsed, null))
-            return result
+            finish(command, result, started, if (result.timedOut) "Timed out" else null)
         } catch (e: CancellationException) {
-            rawLog.add(LogEntry(started, command.text, emptyList(), clock() - started, e.message))
+            cancelCommand(command)
             throw e
         } catch (e: Exception) {
             val elapsed = clock() - started
-            rawLog.add(LogEntry(started, command.text, emptyList(), elapsed, e.message ?: e::class.simpleName))
-            return CommandResult(command.text, emptyList(), elapsed, timedOut = false, cancelled = true)
-        } finally {
-            if (inFlight.value === command) inFlight.value = null
+            drainRequired = true
+            finish(
+                command,
+                CommandResult(command.text, emptyList(), elapsed, timedOut = false, cancelled = true),
+                started,
+                e.message ?: e::class.simpleName,
+            )
         }
     }
 

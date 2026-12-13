@@ -1,6 +1,9 @@
 package com.odeeby.core.obd
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -102,6 +105,66 @@ class CommandQueueTest {
         assertTrue(result.timedOut)
         assertFalse(link.slowWriteCompleted)
         queue.close()
+    }
+
+    @Test
+    fun `close completes a command already dequeued for draining`() = runTest {
+        val queue = CommandQueue(ScriptedLink(backgroundScope), backgroundScope)
+        queue.start()
+        assertTrue(queue.send("OLD", timeoutMs = 10).timedOut)
+        val next = queue.submit(AdapterCommand("NEW"))
+        runCurrent()
+
+        queue.close()
+
+        assertTrue(next.result.isCompleted)
+        assertTrue(next.await().cancelled)
+    }
+
+    @Test
+    fun `scope cancellation completes all accepted commands`() = runTest {
+        val job = Job(backgroundScope.coroutineContext[Job])
+        val scope = CoroutineScope(backgroundScope.coroutineContext + job)
+        val queue = CommandQueue(ScriptedLink(scope), scope)
+        queue.start()
+        val commands = List(3) { queue.submit(AdapterCommand("WAIT")) }
+        runCurrent()
+
+        scope.cancel()
+        runCurrent()
+
+        assertTrue(commands.all { it.result.isCompleted && it.await().cancelled })
+        assertTrue(queue.submit(AdapterCommand("AFTER")).await().cancelled)
+    }
+
+    @Test
+    fun `cancelling the awaiting caller remains cancellation`() = runTest {
+        val queue = CommandQueue(ScriptedLink(backgroundScope), backgroundScope)
+        queue.start()
+        var cancelled = false
+        val caller = backgroundScope.launch {
+            try {
+                queue.send("WAIT")
+            } catch (e: CancellationException) {
+                cancelled = true
+                throw e
+            }
+        }
+        runCurrent()
+        caller.cancel()
+        runCurrent()
+
+        assertTrue(cancelled)
+        queue.close()
+    }
+
+    @Test
+    fun `only diagnostic data counts as a response`() {
+        val statuses = listOf("OK", "?", "CAN ERROR", "UNABLE TO CONNECT", "NO DATA", "STOPPED", "SEARCHING...")
+        for (status in statuses) {
+            assertFalse(status, CommandResult("TEST", listOf(status), 0, timedOut = false, cancelled = false).hasResponse)
+        }
+        assertTrue(CommandResult("0100", listOf("7E8 06 41 00 BE 3E B8 13"), 0, false, false).hasResponse)
     }
 
     @Test
