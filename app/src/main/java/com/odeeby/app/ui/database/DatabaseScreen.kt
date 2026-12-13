@@ -236,10 +236,11 @@ private fun DtcLookupPanel(state: DatabaseUiState, viewModel: DatabaseViewModel,
             "Add DTC description",
             listOf(FormField("Source", "CUSTOM"), FormField("Code", code), FormField("Description")),
             onDismiss = { adding = false },
-        ) {
-            viewModel.addDtc(it[0], it[1], it[2])
-            code = it[1]
-            adding = false
+        ) { values ->
+            viewModel.addDtc(values[0], values[1], values[2]) {
+                code = values[1]
+                adding = false
+            }
         }
     }
 }

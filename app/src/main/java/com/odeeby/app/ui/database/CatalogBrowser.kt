@@ -363,48 +363,40 @@ private fun EditorDialogs(
 ) {
     when (adding) {
         "brand" -> CatalogFormDialog("Add brand", listOf(FormField("Brand name")), dismiss) {
-            viewModel.addBrand(it[0])
-            dismiss()
+            viewModel.addBrand(it[0]) { dismiss() }
         }
         "model" -> CatalogFormDialog("Add model", listOf(FormField("Model name")), dismiss) {
-            viewModel.addModel(it[0])
-            dismiss()
+            viewModel.addModel(it[0]) { dismiss() }
         }
         "profile" -> CatalogFormDialog(
             "Add profile",
             listOf(FormField("Alias (optional; blank generates one)")),
             dismiss,
         ) {
-            viewModel.addProfile(it[0])
-            dismiss()
+            viewModel.addProfile(it[0]) { dismiss() }
         }
         "pid" -> PidEditorDialog(null, dismiss) {
-            viewModel.savePid(null, it)
-            dismiss()
+            viewModel.savePid(null, it) { dismiss() }
         }
     }
     editingBrand?.let { brand ->
         CatalogFormDialog("Rename brand", listOf(FormField("Brand name", brand.name)), dismiss) {
-            viewModel.renameBrand(brand, it[0])
-            dismiss()
+            viewModel.renameBrand(brand, it[0]) { dismiss() }
         }
     }
     editingModel?.let { model ->
         CatalogFormDialog("Rename model", listOf(FormField("Model name", model.name)), dismiss) {
-            viewModel.renameModel(model, it[0])
-            dismiss()
+            viewModel.renameModel(model, it[0]) { dismiss() }
         }
     }
     editingPid?.let { pid ->
         PidEditorDialog(pid, dismiss) {
-            viewModel.savePid(pid, it)
-            dismiss()
+            viewModel.savePid(pid, it) { dismiss() }
         }
     }
     deletingPid?.let { pid ->
-        CatalogFormDialog("Type DELETE to remove ${pid.displayName}", listOf(FormField("Confirmation")), dismiss) {
-            if (it[0] == "DELETE") viewModel.deletePid(pid)
-            dismiss()
+        CatalogFormDialog("Type DELETE to remove ${pid.displayName}", listOf(FormField("Confirmation")), dismiss) { values ->
+            if (values[0] == "DELETE") viewModel.deletePid(pid) { dismiss() } else dismiss()
         }
     }
 }
