@@ -1,5 +1,10 @@
 package com.odeeby.core.obd
 
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+
 /**
  * Adapter & Protocol Self-Test.
  *
@@ -156,14 +161,14 @@ data class SelfTestReport(
         /**
          * The reads the owner needs a raw copy of: supported PIDs, rpm, readiness,
          * freeze-frame support, stored / pending / permanent codes, mode 06, and
-         * the four mode 09 identity items. ATDP, ATDPN, ATH1 and ATC1 are recorded
-         * as adapter state for each one.
+         * the four mode 09 identity items. ATDP and ATDPN are recorded as
+         * adapter state without changing header or formatting settings.
          */
         val CAPTURE_REQUESTS = listOf(
             "0100", "010C", "0101", "020000", "03", "07", "0A", "0600", "0900", "0902", "0904", "0906", "090A",
         )
 
-        val CAPTURE_STATE_COMMANDS = listOf("ATDP", "ATDPN", "ATH1", "ATCAF1")
+        val CAPTURE_STATE_COMMANDS = listOf("ATDP", "ATDPN")
     }
 }
 
@@ -187,7 +192,7 @@ class AdapterSelfTest(
         onProgress: (Int, Int, SelfTestEntry) -> Unit = { _, _, _ -> },
     ): SelfTestReport {
         val started = clock()
-        val previousProtocol = session.protocol.value
+        val previousProtocol = checkNotNull(session.protocol.value) { "Protocol unknown; initialize the adapter before self-test." }
         val entries = mutableListOf<SelfTestEntry>()
         var restored = false
         try {
@@ -195,6 +200,7 @@ class AdapterSelfTest(
                 val entry = testOne(protocol)
                 entries.add(entry)
                 onProgress(index + 1, protocols.size, entry)
+                currentCoroutineContext().ensureActive()
             }
             // Captures must use the original protocol/bitrate, not the first
             // preset with a vaguely matching bus family.
@@ -213,12 +219,11 @@ class AdapterSelfTest(
                 captures = captures,
             )
         } finally {
-            if (!restored) restoreProtocol(previousProtocol)
+            if (!restored) withContext(NonCancellable) { restoreProtocol(previousProtocol) }
         }
     }
 
-    private suspend fun restoreProtocol(protocol: Protocol?) {
-        val target = protocol ?: Protocols.elmPresets.first { it.id == "elm-0" }
+    private suspend fun restoreProtocol(target: Protocol) {
         val result = session.selectProtocol(target)
         check(result.acknowledged) { "Could not restore protocol ${target.id}." }
     }
@@ -238,6 +243,21 @@ class AdapterSelfTest(
 
     private suspend fun testOne(protocol: Protocol): SelfTestEntry {
         val started = clock()
+        if (protocol.source == ProtocolSource.VT) {
+            return SelfTestEntry(
+                protocolId = protocol.id,
+                displayName = protocol.displayName,
+                preset = protocol.preset,
+                source = protocol.source.name,
+                selected = false,
+                stprs = null,
+                atdp = null,
+                atdpn = null,
+                probe = ProbeResult("none", "", emptyList(), answered = false, timedOut = false, elapsedMs = 0),
+                elapsedMs = clock() - started,
+                note = "undocumented vendor preset deliberately skipped for safety",
+            )
+        }
         val select = session.selectProtocol(protocol)
         val selected = select.acknowledged
         if (!selected) {
@@ -292,10 +312,33 @@ class AdapterSelfTest(
             kind = kind,
             request = request,
             response = r.lines,
-            answered = r.hasResponse,
+            answered = probeAnswered(r, protocol.bus, request),
             timedOut = r.timedOut,
             elapsedMs = clock() - started,
         )
+    }
+
+    internal fun probeAnswered(result: CommandResult, bus: BusFamily, request: String): Boolean {
+        if (result.cancelled || result.timedOut) return false
+        if (bus == BusFamily.J1939) return result.lines.any(::isDm1Frame)
+        val service = if (request == "0100") 0x41 else 0x62
+        return ResponseAssembler.assemble(result.lines, bus).answers.any { answer ->
+            val data = answer.payload
+            val positive = data.isNotEmpty() && (data[0].toInt() and 0xFF) == service
+            val requestService = if (request == "0100") 0x01 else 0x22
+            val negative = data.size >= 3 && (data[0].toInt() and 0xFF) == 0x7F &&
+                (data[1].toInt() and 0xFF) == requestService
+            positive || negative
+        }
+    }
+
+    // A J1939 DM1 response is a 29-bit PGN FECA frame, not ISO-TP.
+    private fun isDm1Frame(line: String): Boolean {
+        val compact = line.filterNot { it == ' ' || it == ':' }.uppercase()
+        if (compact.length < 12 || compact.length % 2 != 0) return false
+        if (!compact.all { it in '0'..'9' || it in 'A'..'F' }) return false
+        val id = compact.take(8).toLongOrNull(16) ?: return false
+        return id <= 0x1FFFFFFF && J1939Id.parse(id.toInt()).pgn == J1939Pgn.DM1_ACTIVE_DTC
     }
 
     private fun isRawCanPreset(protocol: Protocol): Boolean =

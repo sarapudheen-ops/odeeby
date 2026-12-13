@@ -10,6 +10,9 @@ import com.odeeby.core.obd.Protocols
 import com.odeeby.core.obd.SafetyGate
 import com.odeeby.core.obd.SelfTestReport
 import com.odeeby.core.obd.WriteRequest
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -33,7 +36,7 @@ class AdapterSessionTest {
         assertNotNull(caps)
         assertEquals("12.6V", caps!!.batteryVoltage)
         assertTrue(caps.supportedVtCommands.contains("VTVERS"))
-        assertTrue(caps.unsupportedVtCommands.any { it.startsWith("VTP291") })
+        assertTrue(caps.skippedCommands.contains("VTP291"))
         s.close()
     }
 
@@ -49,9 +52,10 @@ class AdapterSessionTest {
             assertTrue("$command must never be sent during init: $sent", sent.none { it == command })
         }
         // They are still reported, so the handoff document says what was skipped.
-        val unsupported = s.capabilities.value!!.unsupportedVtCommands
-        assertTrue(unsupported.any { it.startsWith("VTFACT") })
-        assertTrue(unsupported.any { it.startsWith("VTBOOT") })
+        val caps = s.capabilities.value!!
+        assertTrue(caps.skippedCommands.containsAll(blocked))
+        assertTrue(caps.unsupportedVtCommands.none { it in blocked })
+        assertTrue(caps.toText().contains("Commands deliberately skipped:"))
         s.close()
     }
 
@@ -99,6 +103,8 @@ class AdapterSessionTest {
 
         assertEquals(Protocols.all.size, report.entries.size)
         // The fake supports ELM presets, so all of them must be selected.
+        assertTrue(report.entries.first { it.protocolId == "vt-291" }.note!!.contains("skipped"))
+        assertTrue(fake.written.drop(probeStart).none { it == "VTP291" })
         val elmEntries = report.entries.filter { it.protocolId.startsWith("elm-") }
         assertTrue(elmEntries.all { it.selected })
         // Nothing in the self-test may be a write: all probes are read-only.
@@ -135,6 +141,68 @@ class AdapterSessionTest {
         assertEquals(BusFamily.ISO_9141_2, s.activeBus)
         s.selectProtocol(Protocols.all.first { it.id == "elm-0" })
         assertEquals(BusFamily.CAN_11BIT, s.activeBus)
+        s.close()
+    }
+
+    @Test
+    fun `self test restores exact protocol and captures without changing formatting`() = runTest {
+        val fake = FakeAdapter()
+        fake.connect()
+        val s = session(fake)
+        s.initialize()
+        val previous = Protocols.byId("elm-8")!!
+        s.selectProtocol(previous)
+        s.sendRaw("ATCAF0")
+        val start = fake.written.size
+        val report = AdapterSelfTest(s).run(listOf(Protocols.byId("elm-3")!!))
+        assertEquals(previous, s.protocol.value)
+        assertEquals("8", fake.state.atSp)
+        assertEquals(false, fake.state.canAutoFormat)
+        assertEquals("8", report.captures.first().state["ATDPN"])
+        val writes = fake.written.drop(start)
+        assertTrue(writes.indexOf("ATSP8") < writes.lastIndexOf("0100"))
+        assertTrue("capture must not change formatting", "ATCAF1" !in writes)
+        s.close()
+    }
+
+    @Test
+    fun `self test restores protocol when progress fails`() = runTest {
+        val fake = FakeAdapter()
+        fake.connect()
+        val s = session(fake)
+        s.initialize()
+        val previous = Protocols.byId("elm-8")!!
+        s.selectProtocol(previous)
+        try {
+            AdapterSelfTest(s).run(listOf(Protocols.byId("elm-3")!!)) { _, _, _ -> error("progress failed") }
+            error("expected failure")
+        } catch (e: IllegalStateException) {
+            assertEquals("progress failed", e.message)
+        }
+        assertEquals(previous, s.protocol.value)
+        assertEquals("8", fake.state.atSp)
+        s.close()
+    }
+
+    @Test
+    fun `self test restores automatic protocol after cancellation`() = runTest {
+        val fake = FakeAdapter()
+        fake.connect()
+        val s = session(fake)
+        s.initialize()
+        val job = launch {
+            try {
+                AdapterSelfTest(s).run(listOf(Protocols.byId("elm-3")!!)) { _, _, _ ->
+                    this.cancel(CancellationException("stop sweep"))
+                }
+            } finally {
+                assertEquals("0", fake.state.atSp)
+                assertEquals("elm-0", s.protocol.value?.id)
+                assertEquals(BusFamily.CAN_11BIT, s.activeBus)
+            }
+        }
+        job.join()
+        assertTrue(job.isCancelled)
         s.close()
     }
 
@@ -348,7 +416,7 @@ class AdapterSessionTest {
             "010C must have answered: ${live.lines}",
             live.lines.any { it.contains("41 0C") || it.contains("410C") },
         )
-        assertEquals("the adapter state is recorded with every read", 4, live.state.size)
+        assertEquals("the adapter state is recorded with every read", 2, live.state.size)
         val json = report.toJson()
         assertTrue("the JSON declares its schema version", json.contains("\"schemaVersion\": \"1.1\""))
         assertTrue("the JSON carries the raw capture of each read", json.contains("\"captures\": ["))
