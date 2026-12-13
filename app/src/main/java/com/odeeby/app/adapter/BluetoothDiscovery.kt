@@ -146,8 +146,8 @@ class BluetoothDiscovery(private val context: Context) {
     fun startBleScan() {
         val bt = adapter
         if (bt == null || !bluetoothReady() || !canStartBleScan()) {
-            _problem.value = bluetoothUnavailableReason() ?:
-                "Bluetooth scan permission is required to find a BLE adapter."
+            _problem.value = bluetoothUnavailableReason()
+                ?: "Bluetooth scan permission is required to find a BLE adapter."
             return
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return
