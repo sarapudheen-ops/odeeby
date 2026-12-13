@@ -118,6 +118,10 @@ class DiagnosticsRepositoryTest {
             assertNotNull("a refused codes answer must be visible", problem)
             assertTrue("the problem names the request, got $problem", problem!!.startsWith("03:"))
             repository.readLiveValues()
+            assertTrue(
+                "the fake answers the dashboard PIDs, so the merge path ran",
+                repository.snapshot.value.values.isNotEmpty(),
+            )
             assertEquals(problem, repository.snapshot.value.lastReadProblem)
         } finally {
             session.close()
@@ -147,14 +151,37 @@ class DiagnosticsRepositoryTest {
         fake.connect()
         val session = AdapterSession(fake, CoroutineScope(Dispatchers.Unconfined))
         session.initialize()
+        var cleared = false
         lateinit var repository: DiagnosticsRepository
         repository = DiagnosticsRepository {
-            ObdService(session).also { repository.clear() }
+            ObdService(session).also {
+                // The connection drops right after the read captured its
+                // generation - the race a real disconnect produces.
+                if (!cleared) {
+                    cleared = true
+                    repository.clear()
+                }
+            }
         }
         try {
-            val result = runCatching { repository.readLiveValues() }
-            assertTrue(result.exceptionOrNull() is kotlinx.coroutines.CancellationException)
-            assertEquals(DiagnosticsRepository.Snapshot(), repository.snapshot.value)
+            val stale = runCatching { repository.readLiveValues() }
+            assertTrue(
+                "the stale read must abandon itself at the generation check",
+                stale.exceptionOrNull() is kotlinx.coroutines.CancellationException,
+            )
+            assertEquals(
+                "the cleared snapshot must stay empty",
+                DiagnosticsRepository.Snapshot(),
+                repository.snapshot.value,
+            )
+
+            // The next read belongs to the new generation and must work, so
+            // clearing invalidates old work without poisoning new reads.
+            repository.readLiveValues()
+            assertTrue(
+                "the new generation must be able to read",
+                repository.snapshot.value.values.isNotEmpty(),
+            )
         } finally {
             session.close()
         }

@@ -91,16 +91,23 @@ class DiagnosticsRepository(
     private val readMutex = Mutex()
     private val generation = AtomicLong()
 
+    /**
+     * Pairs with [generation]: the bump in [clear] and the final write of an
+     * in-flight read happen under this lock, so a read that passed its last
+     * [ensureCurrent] can no longer land on a snapshot [clear] has emptied.
+     * Held only across plain assignments, never across adapter I/O, so clearing
+     * never waits on a slow read.
+     */
+    private val stateLock = Any()
+
     /** Reads the slow-changing things once: VIN, supported PIDs, codes, MIL. */
     suspend fun readIdentityAndCodes() = readMutex.withLock {
         val run = generation.get()
         val service = serviceProvider() ?: run {
-            if (generation.get() == run) {
-                _snapshot.value = _snapshot.value.copy(problem = "Connect an adapter first.")
-            }
+            publish(run) { it.copy(problem = "Connect an adapter first.") }
             return@withLock
         }
-        _snapshot.value = _snapshot.value.copy(reading = true, problem = null)
+        publish(run) { it.copy(reading = true, problem = null) }
         try {
             val supported = guarded { service.supportedPids() } ?: emptySet()
             ensureCurrent(run)
@@ -116,35 +123,38 @@ class DiagnosticsRepository(
             ensureCurrent(run)
             val readProblem = service.lastProblem?.let { "${it.request}: ${it.reason}" }
             val freeze = freezeFrameOf(service)
+            ensureCurrent(run)
             val mode06 = mode06Of(service)
             ensureCurrent(run)
-            _snapshot.value = _snapshot.value.copy(
-                supported = supported,
-                vin = info?.vin,
-                storedCodes = stored,
-                pendingCodes = pending,
-                permanentCodes = permanent,
-                milOn = status?.milOn,
-                dtcCount = status?.dtcCount,
-                monitors = status?.monitors
-                    ?.map { MonitorState(it.name, it.supported, it.complete) }
-                    .orEmpty(),
-                liveEcuId = status?.ecuId,
-                freezeFrame = freeze,
-                mode06 = mode06,
-                calibrationIds = info?.calibrationIds.orEmpty(),
-                calibrationVerificationNumbers = info?.calibrationVerificationNumbers.orEmpty(),
-                ecuName = info?.ecuName,
-                lastReadAtMs = System.currentTimeMillis(),
-                reading = false,
-                problem = if (status == null) "The vehicle did not return its status." else null,
-                lastReadProblem = readProblem,
-            )
+            publish(run) {
+                it.copy(
+                    supported = supported,
+                    vin = info?.vin,
+                    storedCodes = stored,
+                    pendingCodes = pending,
+                    permanentCodes = permanent,
+                    milOn = status?.milOn,
+                    dtcCount = status?.dtcCount,
+                    monitors = status?.monitors
+                        ?.map { MonitorState(it.name, it.supported, it.complete) }
+                        .orEmpty(),
+                    liveEcuId = status?.ecuId,
+                    freezeFrame = freeze,
+                    mode06 = mode06,
+                    calibrationIds = info?.calibrationIds.orEmpty(),
+                    calibrationVerificationNumbers = info?.calibrationVerificationNumbers.orEmpty(),
+                    ecuName = info?.ecuName,
+                    lastReadAtMs = System.currentTimeMillis(),
+                    reading = false,
+                    problem = if (status == null) "The vehicle did not return its status." else null,
+                    lastReadProblem = readProblem,
+                )
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (generation.get() == run) {
-                _snapshot.value = _snapshot.value.copy(
+            publish(run) {
+                it.copy(
                     reading = false,
                     problem = e.message ?: "The car did not answer.",
                 )
@@ -163,10 +173,12 @@ class DiagnosticsRepository(
         }
         ensureCurrent(run)
         if (read.isEmpty()) return@withLock
-        _snapshot.value = _snapshot.value.copy(
-            values = _snapshot.value.values + read,
-            lastReadAtMs = System.currentTimeMillis(),
-        )
+        publish(run) {
+            it.copy(
+                values = it.values + read,
+                lastReadAtMs = System.currentTimeMillis(),
+            )
+        }
     }
 
     fun setReport(report: SelfTestReport?) {
@@ -174,8 +186,24 @@ class DiagnosticsRepository(
     }
 
     fun clear() {
-        generation.incrementAndGet()
-        _snapshot.value = Snapshot()
+        synchronized(stateLock) {
+            generation.incrementAndGet()
+            _snapshot.value = Snapshot()
+        }
+    }
+
+    /**
+     * Applies [update] only when the connection is still the one [run] was
+     * captured on. The check and the write share [stateLock] with [clear], so
+     * an in-flight read from a previous connection can never repopulate a
+     * snapshot that has already been cleared.
+     */
+    private fun publish(run: Long, update: (Snapshot) -> Snapshot) {
+        synchronized(stateLock) {
+            if (generation.get() == run) {
+                _snapshot.value = update(_snapshot.value)
+            }
+        }
     }
 
     private fun ensureCurrent(run: Long) {

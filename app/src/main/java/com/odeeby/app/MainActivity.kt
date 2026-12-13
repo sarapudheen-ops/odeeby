@@ -94,6 +94,16 @@ private fun OdeebyAppContent(viewModel: AdapterViewModel = viewModel()) {
     val ui by viewModel.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
+    // Opening the Vehicle tab starts the identity/DTC read once per opening,
+    // whether the mechanic arrives through the tab bar or the adapter screen's
+    // Vehicle button. The trigger is the navigation event itself, not the
+    // composition, so rotating the device while the tab is already open fires
+    // no navigation and cannot start a second read.
+    val openTab: (AppTab) -> Unit = { next ->
+        if (next == AppTab.Vehicle && tab != AppTab.Vehicle) viewModel.readVehicle()
+        tab = next
+    }
+
     // Android 12+ needs BLUETOOTH_SCAN/CONNECT; older versions need location
     // to enumerate nearby devices. Ask once, then refresh the list.
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -132,11 +142,11 @@ private fun OdeebyAppContent(viewModel: AdapterViewModel = viewModel()) {
                     tab = current,
                     viewModel = viewModel,
                     ui = ui,
-                    onNavigate = { tab = it },
+                    onNavigate = openTab,
                 )
             }
         }
-        AppTabBar(current = tab, onSelect = { tab = it })
+        AppTabBar(current = tab, onSelect = openTab)
     }
 }
 
@@ -227,10 +237,7 @@ private fun TabContent(
                 onDisconnect = viewModel::disconnect,
                 onSelfTest = viewModel::runSelfTest,
                 onTerminal = { onNavigate(AppTab.Terminal) },
-                onVehicle = {
-                    viewModel.readVehicle()
-                    onNavigate(AppTab.Vehicle)
-                },
+                onVehicle = { onNavigate(AppTab.Vehicle) },
                 onDatabase = { onNavigate(AppTab.Database) },
             ),
         )
