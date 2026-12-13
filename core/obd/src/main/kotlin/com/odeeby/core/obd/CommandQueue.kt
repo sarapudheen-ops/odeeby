@@ -5,7 +5,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -151,9 +150,13 @@ class CommandQueue(
         val started = clock()
         try {
             if (drainRequired) {
-                // Keep the collector running for the entire quarantine window, including
-                // fragmented bytes and additional prompts, then discard its parser state.
-                delay(STALE_RESPONSE_DRAIN_MS)
+                // Without a prompt there is no safe boundary on this untagged stream.
+                // Fail closed rather than let an arbitrarily late answer satisfy a new command.
+                val drained = withTimeoutOrNull(STALE_RESPONSE_DRAIN_MS) { parser.awaitPrompt() }
+                if (drained == null) {
+                    close()
+                    return
+                }
                 drainRequired = false
             }
             parser.reset()

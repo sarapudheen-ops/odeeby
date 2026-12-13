@@ -3,12 +3,13 @@ package com.odeeby.core.obd
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -27,7 +28,7 @@ class CommandQueueTest {
         override val isConnected: Boolean = true
         override val connectionState: Flow<LinkState> = MutableStateFlow(LinkState.CONNECTED)
         override suspend fun write(bytes: ByteArray) = Unit
-        override fun incoming(): Flow<ByteArray> = emptyFlow()
+        override fun incoming(): Flow<ByteArray> = flow { awaitCancellation() }
         override suspend fun close() = Unit
     }
 
@@ -119,6 +120,16 @@ class CommandQueueTest {
 
         assertTrue(next.result.isCompleted)
         assertTrue(next.await().cancelled)
+    }
+
+    @Test
+    fun `missing late prompt closes the queue instead of reusing an ambiguous stream`() = runTest {
+        val queue = CommandQueue(SilentLink(), backgroundScope)
+        queue.start()
+        assertTrue(queue.send("OLD", timeoutMs = 10).timedOut)
+
+        assertTrue(queue.send("NEW").cancelled)
+        assertTrue(queue.submit(AdapterCommand("AFTER")).await().cancelled)
     }
 
     @Test
