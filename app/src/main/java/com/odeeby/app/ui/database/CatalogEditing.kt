@@ -93,7 +93,7 @@ class CatalogEditing(
             it.copy(selection = CatalogSelection(brand = brand), models = emptyList(), profiles = emptyList(), pids = emptyList())
         }
         return query(ticket) {
-            val models = catalog.models(brand.id)
+            val models = catalog.models(brand.id, "")
             commitIfCurrent(ticket) { it.copy(models = models) }
         }
     }
@@ -167,7 +167,7 @@ class CatalogEditing(
         return edit(onSuccess) {
             requireNotNull(brand) { "Choose a brand first." }
             catalog.addModel(brand.id, name)
-            _ui.update { it.copy(models = catalog.models(brand.id), stats = catalog.stats()) }
+            _ui.update { it.copy(models = catalog.models(brand.id, ""), stats = catalog.stats()) }
         }
     }
 
@@ -175,7 +175,7 @@ class CatalogEditing(
         catalog.renameModel(model.id, name)
         _ui.update { state ->
             val brand = state.selection.brand
-            if (brand == null) state else state.copy(models = catalog.models(brand.id))
+            if (brand == null) state else state.copy(models = catalog.models(brand.id, ""))
         }
     }
 
