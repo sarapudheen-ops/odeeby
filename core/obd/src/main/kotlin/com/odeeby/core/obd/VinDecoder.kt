@@ -15,7 +15,7 @@ data class VinInfo(
 /** SAE/ISO VIN decoding for the WMI, model-year cycle and check digit. */
 object VinDecoder {
     private val VALUES = buildMap {
-        ('0'..'9').forEach { digit -> put(digit, digit.digitToInt()) }
+        for (digit in '0'..'9') put(digit, digit.digitToInt())
         "ABCDEFGH".forEachIndexed { index, character -> put(character, index + 1) }
         "JKLMN".forEachIndexed { index, character -> put(character, index + 1) }
         put('P', 6)
@@ -31,7 +31,7 @@ object VinDecoder {
         return VinInfo(
             vin = vin,
             wmi = vin.take(3),
-            country = countryOf(vin.take(2)),
+            country = countryOf(vin.take(1)),
             manufacturer = MANUFACTURERS[vin.take(3)],
             modelYearCandidates = modelYears(vin[6]),
             checkDigitValid = checkDigit(vin),
