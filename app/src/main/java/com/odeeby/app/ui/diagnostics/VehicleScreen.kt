@@ -632,6 +632,11 @@ private fun ModuleInfoCard(snapshot: Snapshot) {
 
 @Composable
 private fun VehicleCard(snapshot: Snapshot) {
+    val supported = if (ReadSection.SUPPORTED_PIDS in snapshot.failedReads) {
+        "PIDs unavailable"
+    } else {
+        "${snapshot.supported.size} PIDs supported"
+    }
     OdeebyCard {
         CardHeading("Vehicle")
         Spacer(Modifier.height(Space.card))
@@ -646,11 +651,7 @@ private fun VehicleCard(snapshot: Snapshot) {
         )
         Spacer(Modifier.height(Space.snug))
         Text(
-            (if (ReadSection.SUPPORTED_PIDS in snapshot.failedReads) {
-                "PIDs unavailable"
-            } else {
-                "${snapshot.supported.size} PIDs supported"
-            }) + (snapshot.lastReadAtMs?.let { " · read at ${clockText(it)}" } ?: ""),
+            supported + (snapshot.lastReadAtMs?.let { " · read at ${clockText(it)}" } ?: ""),
             style = OdeebyType.caption,
             color = Odeeby.colors.faint,
         )
