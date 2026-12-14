@@ -234,6 +234,7 @@ private fun TabContent(
     ui: AdapterUiState,
     onNavigate: (AppTab) -> Unit,
 ) {
+    val context = LocalContext.current
     val connected = ui.adapter.link == LinkState.CONNECTED
     when (tab) {
         AppTab.Adapter -> AdapterScreen(

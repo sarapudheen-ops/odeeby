@@ -10,7 +10,7 @@ import java.util.Locale
  * is essential: an unsigned raw value and a signed two's-complement value can
  * have the same bytes but completely different meanings.
  */
-data class UnitAndScaling private constructor(
+class UnitAndScaling private constructor(
     val id: Int,
     private val signed: Boolean,
     private val factor: Double,
