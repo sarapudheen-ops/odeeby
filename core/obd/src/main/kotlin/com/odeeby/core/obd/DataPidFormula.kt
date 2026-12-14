@@ -43,18 +43,14 @@ object DataPidFormula {
         private fun term(): Double {
             var value = factor()
             while (true) {
-                when (take('*')) {
-                    true -> value *= factor()
-                    false -> {
-                        if (take('/')) {
-                            val divisor = factor()
-                            if (divisor == 0.0) throw ArithmeticException("Division by zero")
-                            value /= divisor
-                        } else {
-                            return value
-                        }
-                    }
+                if (take('*')) {
+                    value *= factor()
+                    continue
                 }
+                if (!take('/')) return value
+                val divisor = factor()
+                if (divisor == 0.0) throw ArithmeticException("Division by zero")
+                value /= divisor
             }
         }
 
@@ -78,17 +74,10 @@ object DataPidFormula {
 
         private fun number(): Double {
             val start = index
-            var dotSeen = false
-            while (true) {
-                val character = peek() ?: break
-                when {
-                    character.isDigit() -> index++
-                    character == '.' && !dotSeen -> {
-                        dotSeen = true
-                        index++
-                    }
-                    else -> break
-                }
+            while (peek()?.isDigit() == true) index++
+            if (peek() == '.') {
+                index++
+                while (peek()?.isDigit() == true) index++
             }
             if (start == index) error("Expected a number at $index")
             return text.substring(start, index).toDouble()

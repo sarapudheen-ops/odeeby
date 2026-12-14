@@ -145,10 +145,10 @@ class ObdService(
         try {
             val protocol = module?.protocol?.let { Protocols.byId(it) }
             if (module?.protocol != null && protocol == null) return null
-            if (protocol != null && protocol.id != previousProtocol?.id) {
-                if (!session.selectProtocol(protocol).acknowledged) return null
-            }
-            if (module != null && !session.setHeader(module.address).acknowledged) return null
+            val protocolReady = protocol == null || protocol.id == previousProtocol?.id ||
+                session.selectProtocol(protocol).acknowledged
+            val headerReady = module == null || session.setHeader(module.address).acknowledged
+            if (!protocolReady || !headerReady) return null
             val pid = definition.pid.toInt(16)
             val payload = when (definition.mode) {
                 "01" -> readPidPayload(0x01, pid)
@@ -156,9 +156,8 @@ class ObdService(
                 "22" -> readUdsPayload(pid)
                 else -> null
             } ?: return null
-            if (payload.size < definition.bytes) return null
-            val data = payload.copyOfRange(0, definition.bytes)
-            val value = DataPidFormula.evaluate(definition.formula, data) ?: return null
+            val data = if (payload.size >= definition.bytes) payload.copyOfRange(0, definition.bytes) else null
+            val value = data?.let { DataPidFormula.evaluate(definition.formula, it) } ?: return null
             return PidValue(
                 pid = pid,
                 name = definition.name,

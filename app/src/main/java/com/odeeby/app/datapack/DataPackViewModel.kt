@@ -87,6 +87,42 @@ class DataPackViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun runGuidedTest() {
+        val pack = active.value ?: return
+        if (guidedJob != null) return
+        val session = app.connections.adapter.currentSession ?: run {
+            _ui.value = _ui.value.copy(message = "Connect an adapter before running a guided test.")
+            return
+        }
+        guidedJob = viewModelScope.launch {
+            val total = pack.pids.size
+            _ui.value = _ui.value.copy(busy = true, running = true, progress = 0 to total, message = null, results = emptyMap())
+            try {
+                pack.pids.forEachIndexed { index, definition ->
+                    ensureActive()
+                    val service = ObdService(session)
+                    val result = runCatching {
+                        service.withExclusiveAccess { service.readDataPid(pack, definition) }
+                    }.getOrNull()
+                    val text = result?.let { "${it.formatted} ${it.unit}".trim() } ?: "No answer or invalid response"
+                    _ui.value = _ui.value.copy(
+                        progress = index + 1 to total,
+                        results = _ui.value.results + (definition.id to text),
+                    )
+                }
+            } finally {
+                _ui.value = _ui.value.copy(busy = false, running = false)
+                guidedJob = null
+            }
+        }
+    }
+
+    fun stopGuidedTest() {
+        guidedJob?.cancel()
+        guidedJob = null
+        _ui.value = _ui.value.copy(busy = false, running = false)
+    }
+
     companion object {
         private const val MAX_PACK_BYTES = 2 * 1024 * 1024
 

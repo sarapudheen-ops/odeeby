@@ -3,13 +3,11 @@ package com.odeeby.app.datapack
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
@@ -21,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.odeeby.app.ui.components.GhostButton
+import com.odeeby.app.ui.components.MeterBar
 import com.odeeby.app.ui.components.MonoText
 import com.odeeby.app.ui.components.OdeebyCard
 import com.odeeby.app.ui.components.PrimaryButton
@@ -109,6 +108,31 @@ fun DataPackScreen(
                 )
             }
             if (pack.pids.isNotEmpty()) {
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(Space.snug)) {
+                        if (ui.running) {
+                            PrimaryButton(
+                                label = "Stop guided test",
+                                onClick = viewModel::stopGuidedTest,
+                                modifier = Modifier.weight(1f),
+                            )
+                        } else {
+                            PrimaryButton(
+                                label = "Run guided test",
+                                onClick = viewModel::runGuidedTest,
+                                enabled = connected && !ui.busy,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    if (ui.running) {
+                        Spacer(Modifier.height(Space.snug))
+                        MeterBar(
+                            fraction = ui.progress.second.takeIf { it > 0 }?.let { ui.progress.first.toFloat() / it } ?: 0f,
+                            height = 6.dp,
+                        )
+                    }
+                }
                 item { SectionLabel("Data-pack PIDs") }
                 items(pack.pids, key = { it.id }) { definition ->
                     PidCard(

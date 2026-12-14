@@ -122,7 +122,7 @@ extraction artifacts under `carscanner_raw_db/` are reference data only and are 
 | M3 | Generic read path and vehicle screen | Core and first screen done, green in CI |
 | M2 | Manufacturer data-pack import/export and formula reads | Done, green in CI |
 | M4 | Offline VIN decode | Done, green in CI |
-| M4 | Guided tests | Not started |
+| M4 | Guided tests | Done, sequential data-pack runs with progress and Stop |
 
 ## Verification status
 
