@@ -68,6 +68,8 @@ fun SelfTestScreen(
     progress: Pair<Int, Int>,
     onRun: () -> Unit,
     modifier: Modifier = Modifier,
+    connected: Boolean = true,
+    problem: String? = null,
 ) {
     val clipboard = LocalClipboardManager.current
     LazyColumn(
@@ -89,6 +91,8 @@ fun SelfTestScreen(
                     onRun = onRun,
                     onCopyText = { report?.let { clipboard.setText(AnnotatedString(it.toText())) } },
                     onCopyJson = { report?.let { clipboard.setText(AnnotatedString(it.toJson())) } },
+                    connected = connected,
+                    problem = problem,
                 )
             }
         }
@@ -124,6 +128,8 @@ private fun SummaryCard(
     onRun: () -> Unit,
     onCopyText: () -> Unit,
     onCopyJson: () -> Unit,
+    connected: Boolean,
+    problem: String?,
 ) {
     val verdict = SelfTestVerdict.of(report)
     OdeebyCard(tone = verdict.tone) {
@@ -156,9 +162,18 @@ private fun SummaryCard(
         PrimaryButton(
             label = if (report == null) "Start self-test" else "Run again",
             onClick = onRun,
+            enabled = connected,
             icon = OdeebyIcon.Checklist,
             modifier = Modifier.fillMaxWidth(),
         )
+        if (!connected || problem != null) {
+            Spacer(Modifier.height(Space.snug))
+            Text(
+                text = problem ?: "Connect an adapter before starting the self-test.",
+                style = OdeebyType.caption,
+                color = Odeeby.colors.danger,
+            )
+        }
         if (report != null) {
             Spacer(Modifier.height(Space.snug))
             CopyRow(onCopyText = onCopyText, onCopyJson = onCopyJson)

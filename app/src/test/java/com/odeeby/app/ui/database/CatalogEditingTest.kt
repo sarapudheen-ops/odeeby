@@ -134,6 +134,13 @@ class CatalogEditingTest {
         assertEquals("the write must keep its own profile", profileB.docKey, store.saved.toList().single().docKey)
         assertEquals(profileB.shard, store.saved.toList().single().shard)
         assertEquals("navigation must not be undone by the save", profileA, editing.ui.value.selection.profile)
+        awaitUntil { editing.ui.value.pids.isNotEmpty() }
+        assertEquals(
+            "B's saved rows must never be published beneath A's heading",
+            listOf("From A"),
+            editing.ui.value.pids.map { it.name },
+        )
+        assertEquals(listOf(profileA.docKey), editing.ui.value.pids.map { it.docKey }.distinct())
     }
 
     @Test
@@ -148,6 +155,7 @@ class CatalogEditingTest {
 
         awaitUntil { editing.ui.value.message != null }
         assertEquals("Divisor must not be zero.", editing.ui.value.message)
+        awaitUntil { !editing.ui.value.saving }
         assertFalse("a rejected save must not report success", saved.get())
         assertEquals("the selection must be untouched", profileA, editing.ui.value.selection.profile)
         assertTrue("nothing may reach the store", store.saved.isEmpty())

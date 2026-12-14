@@ -24,6 +24,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.odeeby.app.diagnostics.DiagnosticsRepository
+import com.odeeby.app.diagnostics.DiagnosticsRepository.ReadSection
 import com.odeeby.app.diagnostics.DiagnosticsRepository.Snapshot
 import com.odeeby.app.ui.components.CardHeading
 import com.odeeby.app.ui.components.EmptyNote
@@ -244,8 +245,11 @@ private fun CheckEngineCard(snapshot: Snapshot) {
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "${snapshot.storedCodes.size} stored · ${snapshot.pendingCodes.size} pending · " +
-                        "${snapshot.permanentCodes.size} permanent",
+                    listOf(
+                        codeSummary(snapshot, ReadSection.STORED_CODES, "stored", snapshot.storedCodes.size),
+                        codeSummary(snapshot, ReadSection.PENDING_CODES, "pending", snapshot.pendingCodes.size),
+                        codeSummary(snapshot, ReadSection.PERMANENT_CODES, "permanent", snapshot.permanentCodes.size),
+                    ).joinToString(" · "),
                     style = OdeebyType.caption,
                     color = if (mil == true) colors.content else Odeeby.colors.dim,
                 )
@@ -273,6 +277,9 @@ private fun CheckEngineCard(snapshot: Snapshot) {
         }
     }
 }
+
+private fun codeSummary(snapshot: Snapshot, section: ReadSection, label: String, count: Int): String =
+    if (section in snapshot.failedReads) "$label unavailable" else "$count $label"
 
 /**
  * Every monitor the ECU reported, supported or not.
@@ -629,14 +636,21 @@ private fun VehicleCard(snapshot: Snapshot) {
         CardHeading("Vehicle")
         Spacer(Modifier.height(Space.card))
         MonoText(
-            text = snapshot.vin?.let { "VIN $it" } ?: "VIN not reported",
+            text = when {
+                ReadSection.VEHICLE_INFO in snapshot.failedReads -> "VIN read failed"
+                snapshot.vin != null -> "VIN ${snapshot.vin}"
+                else -> "VIN not reported"
+            },
             style = OdeebyType.mono.copy(fontWeight = FontWeight.Bold),
             color = Odeeby.colors.text,
         )
         Spacer(Modifier.height(Space.snug))
         Text(
-            "${snapshot.supported.size} PIDs supported" +
-                (snapshot.lastReadAtMs?.let { " · read at ${clockText(it)}" } ?: ""),
+            (if (ReadSection.SUPPORTED_PIDS in snapshot.failedReads) {
+                "PIDs unavailable"
+            } else {
+                "${snapshot.supported.size} PIDs supported"
+            }) + (snapshot.lastReadAtMs?.let { " · read at ${clockText(it)}" } ?: ""),
             style = OdeebyType.caption,
             color = Odeeby.colors.faint,
         )

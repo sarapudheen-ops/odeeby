@@ -73,6 +73,8 @@ class ObdService(
         val calibrationVerificationNumbers: List<String>,
         val ecuName: String?,
         val supportedInfoTypes: Set<Int>,
+        /** True when no ECU answered the mode 09 capability request. */
+        val readFailed: Boolean = false,
     )
 
     /** A decode that could not be trusted, surfaced instead of guessed at. */
@@ -313,7 +315,15 @@ class ObdService(
      * the multi-message answer gets a longer timeout.
      */
     suspend fun vehicleInfo(): VehicleInfo {
-        val supported = mode09SupportedTypes()
+        val supported = mode09SupportedTypes() ?: return VehicleInfo(
+            vin = null,
+            vinEcuId = null,
+            calibrationIds = emptyList(),
+            calibrationVerificationNumbers = emptyList(),
+            ecuName = null,
+            supportedInfoTypes = emptySet(),
+            readFailed = true,
+        )
         val timeout = if (canBus) DEFAULT_TIMEOUT_MS else LEGACY_TIMEOUT_MS
         val vin = if (0x02 in supported) vinFromChunks(mode09Chunks(0x02, timeout)) else null
         return VehicleInfo(
@@ -369,11 +379,11 @@ class ObdService(
      * identity items are read from that module and its bitmap is the one that
      * describes them.
      */
-    private suspend fun mode09SupportedTypes(): Set<Int> {
+    private suspend fun mode09SupportedTypes(): Set<Int>? {
         val answers = request("0900").answersWithService(0x49)
             .filter { it.payload.size >= 6 && (it.payload[1].toInt() and 0xFF) == 0x00 }
         val answer = answers.firstOrNull { it.ecuId == preferredEcu } ?: answers.firstOrNull()
-            ?: return DEFAULT_INFO_TYPES
+            ?: return null
         val bitmap = answer.payload.copyOfRange(2, 6)
         val types = sortedSetOf<Int>()
         for (bit in 0 until 32) {

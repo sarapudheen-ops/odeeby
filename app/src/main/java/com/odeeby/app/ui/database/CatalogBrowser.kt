@@ -91,6 +91,7 @@ fun CatalogBrowser(state: DatabaseUiState, viewModel: DatabaseViewModel) {
     }
 
     EditorDialogs(
+        state = state,
         adding = adding,
         editingBrand = editingBrand,
         editingModel = editingModel,
@@ -353,6 +354,7 @@ private fun CatalogRow(
 
 @Composable
 private fun EditorDialogs(
+    state: DatabaseUiState,
     adding: String?,
     editingBrand: Brand?,
     editingModel: VehicleModel?,
@@ -362,47 +364,85 @@ private fun EditorDialogs(
     dismiss: () -> Unit,
 ) {
     when (adding) {
-        "brand" -> CatalogFormDialog("Add brand", listOf(FormField("Brand name")), dismiss) {
+        "brand" -> CatalogFormDialog(
+            "Add brand",
+            listOf(FormField("Brand name")),
+            dismiss,
+            saving = state.saving,
+            errorMessage = state.message,
+        ) {
             viewModel.addBrand(it[0]) { dismiss() }
         }
-        "model" -> CatalogFormDialog("Add model", listOf(FormField("Model name")), dismiss) {
+        "model" -> CatalogFormDialog(
+            "Add model",
+            listOf(FormField("Model name")),
+            dismiss,
+            saving = state.saving,
+            errorMessage = state.message,
+        ) {
             viewModel.addModel(it[0]) { dismiss() }
         }
         "profile" -> CatalogFormDialog(
             "Add profile",
             listOf(FormField("Alias (optional; blank generates one)")),
             dismiss,
+            saving = state.saving,
+            errorMessage = state.message,
         ) {
             viewModel.addProfile(it[0]) { dismiss() }
         }
-        "pid" -> PidEditorDialog(null, dismiss) {
+        "pid" -> PidEditorDialog(null, dismiss, state.saving, state.message) {
             viewModel.savePid(null, it) { dismiss() }
         }
     }
     editingBrand?.let { brand ->
-        CatalogFormDialog("Rename brand", listOf(FormField("Brand name", brand.name)), dismiss) {
+        CatalogFormDialog(
+            "Rename brand",
+            listOf(FormField("Brand name", brand.name)),
+            dismiss,
+            saving = state.saving,
+            errorMessage = state.message,
+        ) {
             viewModel.renameBrand(brand, it[0]) { dismiss() }
         }
     }
     editingModel?.let { model ->
-        CatalogFormDialog("Rename model", listOf(FormField("Model name", model.name)), dismiss) {
+        CatalogFormDialog(
+            "Rename model",
+            listOf(FormField("Model name", model.name)),
+            dismiss,
+            saving = state.saving,
+            errorMessage = state.message,
+        ) {
             viewModel.renameModel(model, it[0]) { dismiss() }
         }
     }
     editingPid?.let { pid ->
-        PidEditorDialog(pid, dismiss) {
+        PidEditorDialog(pid, dismiss, state.saving, state.message) {
             viewModel.savePid(pid, it) { dismiss() }
         }
     }
     deletingPid?.let { pid ->
-        CatalogFormDialog("Type DELETE to remove ${pid.displayName}", listOf(FormField("Confirmation")), dismiss) { values ->
+        CatalogFormDialog(
+            "Type DELETE to remove ${pid.displayName}",
+            listOf(FormField("Confirmation")),
+            dismiss,
+            saving = state.saving,
+            errorMessage = state.message,
+        ) { values ->
             if (values[0] == "DELETE") viewModel.deletePid(pid) { dismiss() } else dismiss()
         }
     }
 }
 
 @Composable
-private fun PidEditorDialog(record: PidRecord?, onDismiss: () -> Unit, onSave: (PidForm) -> Unit) {
+private fun PidEditorDialog(
+    record: PidRecord?,
+    onDismiss: () -> Unit,
+    saving: Boolean,
+    errorMessage: String?,
+    onSave: (PidForm) -> Unit,
+) {
     val form = record?.let(PidForm::from) ?: PidForm()
     val fields = listOf(
         FormField("Command (required)", form.command),
@@ -416,7 +456,13 @@ private fun PidEditorDialog(record: PidRecord?, onDismiss: () -> Unit, onSave: (
         FormField("Minimum", form.minimum),
         FormField("Maximum", form.maximum),
     )
-    CatalogFormDialog(if (record == null) "Add PID" else "Edit PID", fields, onDismiss) { values ->
+    CatalogFormDialog(
+        title = if (record == null) "Add PID" else "Edit PID",
+        fields = fields,
+        onDismiss = onDismiss,
+        saving = saving,
+        errorMessage = errorMessage,
+    ) { values ->
         onSave(
             PidForm(
                 command = values[0],

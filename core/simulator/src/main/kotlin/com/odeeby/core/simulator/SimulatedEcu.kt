@@ -66,6 +66,11 @@ class ObdEcu(
     /** Keeps the MID bitmap available while withholding its test records. */
     var mode06ResultsAvailable: Boolean = true
 
+    var unansweredPids: Set<Int> = emptySet()
+    var supportedPidsAvailable: Boolean = true
+    var storedCodesAvailable: Boolean = true
+    var vehicleInfoAvailable: Boolean = true
+
     /**
      * Shorthand for the common case of naming only the stored codes, which most
      * tests care about. Use the primary constructor to set pending or permanent
@@ -100,10 +105,14 @@ class ObdEcu(
         return when (mode) {
             0x01 -> handleMode01(request)
             0x02 -> handleMode02(request)
-            0x03 -> codes.storedAnswer?.let(com.odeeby.core.obd.Hex::decode) ?: encodeDtcs(0x43, codes.stored)
+            0x03 -> if (storedCodesAvailable) {
+                codes.storedAnswer?.let(com.odeeby.core.obd.Hex::decode) ?: encodeDtcs(0x43, codes.stored)
+            } else {
+                null
+            }
             0x07 -> encodeDtcs(0x47, codes.pending)
             0x0A -> encodeDtcs(0x4A, codes.permanent)
-            0x09 -> handleMode09(request)
+            0x09 -> if (vehicleInfoAvailable) handleMode09(request) else null
             0x04 -> byteArrayOf(0x44)
             // 0600 advertises MID 0x01; the optional next page advertises
             // MID 0x21 so tests can prove per-ECU bitmap walking.
@@ -126,6 +135,7 @@ class ObdEcu(
 
     private fun handleMode01(request: ByteArray): ByteArray? {
         val pid = request.getOrNull(1)?.toInt()?.and(0xFF) ?: return null
+        if (pid in unansweredPids || (!supportedPidsAvailable && pid and 0x1F == 0)) return null
         val data = when (pid) {
             // Advertises 01, 04, 05, 0C, 0D and 0F, then says "no more pages".
             0x00 -> byteArrayOf(0x98.toByte(), 0x18, 0x00, 0x00)

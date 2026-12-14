@@ -24,6 +24,16 @@ class DiagnosticsRepository(
     private val serviceProvider: () -> ObdService?,
 ) {
 
+    /** A section whose latest read failed, rather than returned a genuine empty result. */
+    enum class ReadSection {
+        SUPPORTED_PIDS,
+        VEHICLE_INFO,
+        STORED_CODES,
+        PENDING_CODES,
+        PERMANENT_CODES,
+        STATUS,
+    }
+
     data class Snapshot(
         val values: Map<Int, PidValue> = emptyMap(),
         val supported: Set<Int> = emptySet(),
@@ -54,6 +64,8 @@ class DiagnosticsRepository(
         val problem: String? = null,
         /** The last decode the read path refused to trust, or null. */
         val lastReadProblem: String? = null,
+        /** Sections that failed during this read; previous valid values are retained. */
+        val failedReads: Set<ReadSection> = emptySet(),
         val report: SelfTestReport? = null,
     )
 
@@ -121,17 +133,24 @@ class DiagnosticsRepository(
         service.withExclusiveAccess {
             publish(run) { it.copy(reading = true, problem = null) }
             try {
-                val supported = guarded { service.supportedPids() } ?: emptySet()
+                val failures = mutableSetOf<ReadSection>()
+                val supported = guarded { service.supportedPids() }
+                if (supported.isNullOrEmpty()) failures.add(ReadSection.SUPPORTED_PIDS)
                 ensureCurrent(run)
                 val status = guarded { service.status() }
+                if (status == null) failures.add(ReadSection.STATUS)
                 ensureCurrent(run)
-                val info = guarded { service.vehicleInfo() }
+                val info = guarded { service.vehicleInfo().takeUnless { it.readFailed } }
+                if (info == null) failures.add(ReadSection.VEHICLE_INFO)
                 ensureCurrent(run)
-                val stored = guarded { service.storedDtcs().map { CodeEntry(it.code, it.ecuId) } } ?: emptyList()
+                val stored = guarded { service.storedDtcs().map { CodeEntry(it.code, it.ecuId) } }
+                if (stored == null || service.lastProblem?.request == "03") failures.add(ReadSection.STORED_CODES)
                 ensureCurrent(run)
-                val pending = guarded { service.pendingDtcs().map { CodeEntry(it.code, it.ecuId) } } ?: emptyList()
+                val pending = guarded { service.pendingDtcs().map { CodeEntry(it.code, it.ecuId) } }
+                if (pending == null || service.lastProblem?.request == "07") failures.add(ReadSection.PENDING_CODES)
                 ensureCurrent(run)
-                val permanent = guarded { service.permanentDtcs().map { CodeEntry(it.code, it.ecuId) } } ?: emptyList()
+                val permanent = guarded { service.permanentDtcs().map { CodeEntry(it.code, it.ecuId) } }
+                if (permanent == null || service.lastProblem?.request == "0A") failures.add(ReadSection.PERMANENT_CODES)
                 ensureCurrent(run)
                 val readProblem = service.lastProblem?.let { "${it.request}: ${it.reason}" }
                 val freeze = freezeFrameOf(service)
@@ -140,27 +159,29 @@ class DiagnosticsRepository(
                 ensureCurrent(run)
                 publish(run) {
                     it.copy(
-                        supported = supported,
-                        vin = info?.vin,
-                        storedCodes = stored,
-                        pendingCodes = pending,
-                        permanentCodes = permanent,
-                        milOn = status?.milOn,
-                        dtcCount = status?.dtcCount,
+                        supported = supported ?: it.supported,
+                        vin = info?.vin ?: it.vin,
+                        storedCodes = stored ?: it.storedCodes,
+                        pendingCodes = pending ?: it.pendingCodes,
+                        permanentCodes = permanent ?: it.permanentCodes,
+                        milOn = status?.milOn ?: it.milOn,
+                        dtcCount = status?.dtcCount ?: it.dtcCount,
                         monitors = status?.monitors
                             ?.map { MonitorState(it.name, it.supported, it.complete) }
-                            .orEmpty(),
-                        liveEcuId = status?.ecuId,
+                            ?: it.monitors,
+                        liveEcuId = status?.ecuId ?: it.liveEcuId,
                         freezeFrame = freeze,
                         mode06 = mode06.results,
                         mode06Problem = mode06.problem,
-                        calibrationIds = info?.calibrationIds.orEmpty(),
-                        calibrationVerificationNumbers = info?.calibrationVerificationNumbers.orEmpty(),
-                        ecuName = info?.ecuName,
+                        calibrationIds = info?.calibrationIds ?: it.calibrationIds,
+                        calibrationVerificationNumbers = info?.calibrationVerificationNumbers
+                            ?: it.calibrationVerificationNumbers,
+                        ecuName = info?.ecuName ?: it.ecuName,
                         lastReadAtMs = System.currentTimeMillis(),
                         reading = false,
                         problem = if (status == null) "The vehicle did not return its status." else null,
                         lastReadProblem = readProblem,
+                        failedReads = failures,
                     )
                 }
             } catch (e: CancellationException) {
@@ -187,11 +208,12 @@ class DiagnosticsRepository(
                 guarded { service.readPid(pid) }?.let { read[pid] = it }
             }
             ensureCurrent(run)
-            if (read.isEmpty()) return@withExclusiveAccess
             publish(run) {
                 it.copy(
-                    values = it.values + read,
-                    lastReadAtMs = System.currentTimeMillis(),
+                    // Every requested PID is refreshed: silence becomes a dash,
+                    // never a convincing old value with a new timestamp.
+                    values = it.values - pids.toSet() + read,
+                    lastReadAtMs = if (read.isEmpty()) it.lastReadAtMs else System.currentTimeMillis(),
                 )
             }
         }

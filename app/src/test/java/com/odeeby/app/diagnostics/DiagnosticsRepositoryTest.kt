@@ -102,6 +102,74 @@ class DiagnosticsRepositoryTest {
     }
 
     @Test
+    fun `failed reads keep valid values and are marked unavailable`() = runTest {
+        lateinit var ecu: ObdEcu
+        val fake = FakeAdapter(
+            ecuFactory = { selection ->
+                ecu = ObdEcu(protocolId = "elm-${selection.atSp.lowercase()}")
+                listOf(ecu)
+            },
+        )
+        val (repository, session) = repositoryFor(fake)
+        try {
+            repository.readIdentityAndCodes()
+            val original = repository.snapshot.value
+            assertTrue(original.supported.isNotEmpty())
+            assertNotNull(original.vin)
+            assertTrue(original.storedCodes.isNotEmpty())
+
+            ecu.supportedPidsAvailable = false
+            ecu.vehicleInfoAvailable = false
+            ecu.storedCodesAvailable = false
+            repository.readIdentityAndCodes()
+
+            val snapshot = repository.snapshot.value
+            assertEquals(original.supported, snapshot.supported)
+            assertEquals(original.vin, snapshot.vin)
+            assertEquals(original.storedCodes, snapshot.storedCodes)
+            assertEquals(
+                setOf(
+                    DiagnosticsRepository.ReadSection.SUPPORTED_PIDS,
+                    DiagnosticsRepository.ReadSection.VEHICLE_INFO,
+                    DiagnosticsRepository.ReadSection.STORED_CODES,
+                ),
+                snapshot.failedReads,
+            )
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun `a pid that stops answering becomes a dash instead of a stale value`() = runTest {
+        lateinit var ecu: ObdEcu
+        val fake = FakeAdapter(
+            ecuFactory = { selection ->
+                ecu = ObdEcu(protocolId = "elm-${selection.atSp.lowercase()}")
+                listOf(ecu)
+            },
+        )
+        val (repository, session) = repositoryFor(fake)
+        val requested = listOf(0x0C, 0x0D)
+        try {
+            repository.readLiveValues(requested)
+            assertEquals(requested.toSet(), repository.snapshot.value.values.keys)
+
+            ecu.unansweredPids = setOf(0x0C)
+            repository.readLiveValues(requested)
+            assertEquals(setOf(0x0D), repository.snapshot.value.values.keys)
+
+            val lastAnswer = repository.snapshot.value.lastReadAtMs
+            ecu.unansweredPids = requested.toSet()
+            repository.readLiveValues(requested)
+            assertTrue(repository.snapshot.value.values.keys.none { it in requested })
+            assertEquals("silence must not advance the answer timestamp", lastAnswer, repository.snapshot.value.lastReadAtMs)
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
     fun `missing mode 06 results are reported instead of looking like no tests`() = runTest {
         val fake = FakeAdapter(
             ecuFactory = { selection ->

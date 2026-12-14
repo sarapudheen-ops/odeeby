@@ -177,6 +177,31 @@ class VehicleScreenTest {
     }
 
     @Test
+    fun failed_sections_are_unavailable_instead_of_fake_empty_results() {
+        compose.setContent {
+            OdeebyTheme {
+                VehicleScreen(
+                    snapshot = DiagnosticsRepository.Snapshot(
+                        vin = "PREVIOUS-VIN",
+                        supported = setOf(0x0C),
+                        storedCodes = listOf(DiagnosticsRepository.CodeEntry("P0301", "7E8")),
+                        failedReads = setOf(
+                            DiagnosticsRepository.ReadSection.SUPPORTED_PIDS,
+                            DiagnosticsRepository.ReadSection.VEHICLE_INFO,
+                            DiagnosticsRepository.ReadSection.STORED_CODES,
+                        ),
+                    ),
+                    connected = true,
+                    actions = noActions,
+                )
+            }
+        }
+        shows("stored unavailable", substring = true)
+        shows("VIN read failed")
+        shows("PIDs unavailable")
+    }
+
+    @Test
     fun names_the_ecu_live_values_come_from() {
         compose.setContent {
             OdeebyTheme {

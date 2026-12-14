@@ -199,22 +199,26 @@ class CatalogEditing(
      */
     fun savePid(existing: PidRecord?, form: PidForm, onSuccess: () -> Unit = {}): Job {
         val profile = _ui.value.selection.profile
+        val ticket = navigation
         return edit(onSuccess) {
             requireNotNull(profile) { "Choose a profile first." }
             val record = form.toRecord(profile, existing?.seq ?: -1, existing?.details)
             catalog.savePid(record)
             val pids = catalog.pids(profile.shard, profile.docKey)
-            _ui.update { it.copy(pids = pids, stats = catalog.stats()) }
+            _ui.update { it.copy(stats = catalog.stats()) }
+            commitIfCurrent(ticket) { it.copy(pids = pids) }
         }
     }
 
     fun deletePid(record: PidRecord, onSuccess: () -> Unit = {}): Job {
         val profile = _ui.value.selection.profile
+        val ticket = navigation
         return edit(onSuccess) {
             requireNotNull(profile) { "Choose a profile first." }
             catalog.deletePid(record)
             val pids = catalog.pids(profile.shard, profile.docKey)
-            _ui.update { it.copy(pids = pids, stats = catalog.stats()) }
+            _ui.update { it.copy(stats = catalog.stats()) }
+            commitIfCurrent(ticket) { it.copy(pids = pids) }
         }
     }
 
@@ -276,17 +280,22 @@ class CatalogEditing(
      */
     private fun edit(onSuccess: () -> Unit, block: () -> Unit): Job = scope.launch {
         operationMutex.withLock {
-            val succeeded = withContext(worker) {
-                try {
-                    block()
-                    _ui.update { it.copy(message = null) }
-                    true
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    showError(error)
-                    false
+            _ui.update { it.copy(saving = true) }
+            val succeeded = try {
+                withContext(worker) {
+                    try {
+                        block()
+                        _ui.update { it.copy(message = null) }
+                        true
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        showError(error)
+                        false
+                    }
                 }
+            } finally {
+                _ui.update { it.copy(saving = false) }
             }
             if (succeeded) scope.launch { onSuccess() }
         }

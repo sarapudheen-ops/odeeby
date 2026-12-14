@@ -21,6 +21,7 @@ data class CatalogSelection(
 /** All mutable state needed by the database screen. */
 data class DatabaseUiState(
     val loading: Boolean = false,
+    val saving: Boolean = false,
     val stats: CatalogStats? = null,
     val brands: List<Brand> = emptyList(),
     val models: List<VehicleModel> = emptyList(),

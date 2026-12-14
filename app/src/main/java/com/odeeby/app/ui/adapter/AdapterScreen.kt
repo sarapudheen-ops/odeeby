@@ -57,6 +57,7 @@ data class AdapterActions(
     val onTerminal: () -> Unit,
     val onVehicle: () -> Unit,
     val onDatabase: () -> Unit,
+    val onPermissions: () -> Unit = {},
 )
 
 /** One immutable snapshot of everything the adapter screen draws. */
@@ -292,9 +293,9 @@ private fun ConnectionActions(
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         // "Refresh list" is pinned by AdapterScreenTest.
         PrimaryButton(
-            label = "Refresh list",
-            onClick = actions.onRefresh,
-            enabled = list.bluetoothReady && !busy,
+            label = if (list.bluetoothReady) "Refresh list" else "Bluetooth settings",
+            onClick = if (list.bluetoothReady) actions.onRefresh else actions.onPermissions,
+            enabled = !busy,
             icon = OdeebyIcon.Refresh,
             modifier = Modifier.weight(1f),
         )
