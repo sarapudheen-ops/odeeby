@@ -29,6 +29,7 @@ import com.odeeby.app.diagnostics.DiagnosticsRepository.Snapshot
 import com.odeeby.app.ui.components.CardHeading
 import com.odeeby.app.ui.components.EmptyNote
 import com.odeeby.app.ui.components.Gauge
+import com.odeeby.app.ui.components.GhostButton
 import com.odeeby.app.ui.components.HairLine
 import com.odeeby.app.ui.components.LabelValueRow
 import com.odeeby.app.ui.components.MeterBar
@@ -174,23 +175,12 @@ private fun LinkStrip(
 
 @Composable
 private fun RefreshAction(connected: Boolean, reading: Boolean, onRefresh: () -> Unit) {
-    val enabled = connected && !reading
-    val tint = if (enabled) Odeeby.colors.primary else Odeeby.colors.faint
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(Corners.pill))
-            .clickable(enabled = enabled, onClick = onRefresh)
-            .padding(horizontal = 2.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        OdeebyIconView(OdeebyIcon.Refresh, tint = tint, size = 15.dp, strokeWidth = 2.dp)
-        Text(
-            text = if (reading) "Reading…" else "Read again",
-            style = OdeebyType.button,
-            color = tint,
-        )
-    }
+    GhostButton(
+        label = if (reading) "Reading…" else "Read again",
+        onClick = onRefresh,
+        enabled = connected && !reading,
+        icon = OdeebyIcon.Refresh,
+    )
 }
 
 @Composable

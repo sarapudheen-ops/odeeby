@@ -68,6 +68,11 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
                 _ui.value = _ui.value.copy(busy = working)
             }
         }
+        viewModelScope.launch {
+            discovery.problem.collect { message ->
+                _ui.value = _ui.value.copy(problem = message)
+            }
+        }
         refresh()
     }
 
@@ -85,7 +90,11 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun scan() {
-        discovery.startBleScan()
+        if (_ui.value.scanning) {
+            discovery.stopBleScan()
+        } else {
+            discovery.startBleScan()
+        }
         _ui.value = _ui.value.copy(scanning = discovery.scanning.value, problem = discovery.problem.value)
     }
 

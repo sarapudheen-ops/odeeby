@@ -117,13 +117,12 @@ private fun BrandList(
     onAdd: () -> Unit,
     onEdit: (Brand) -> Unit,
 ) {
-    var query by remember { mutableStateOf("") }
-    LaunchedEffect(query) { viewModel.filterBrands(query) }
+    LaunchedEffect(state.brandQuery) { viewModel.filterBrands(state.brandQuery) }
     CatalogListFrame(
         spec = CatalogFrameSpec("brands", "Brands", null, "Add brand"),
         listState = rememberLazyListState(),
-        query = query,
-        actions = CatalogFrameActions(onAdd = onAdd, onQueryChange = { query = it }),
+        query = state.brandQuery,
+        actions = CatalogFrameActions(onAdd = onAdd, onQueryChange = viewModel::filterBrands),
     ) {
         items(state.brands, key = { it.id }) { brand ->
             CatalogRow(brand.name, "Brand ${brand.id}", { viewModel.selectBrand(brand) }) {
@@ -141,13 +140,12 @@ private fun ModelList(
     onAdd: () -> Unit,
     onEdit: (VehicleModel) -> Unit,
 ) {
-    var query by remember { mutableStateOf("") }
-    LaunchedEffect(query) { viewModel.filterModels(query) }
+    LaunchedEffect(state.modelQuery) { viewModel.filterModels(state.modelQuery) }
     CatalogListFrame(
         spec = CatalogFrameSpec(brand.id, brand.name, viewModel::backToBrands, "Add model"),
         listState = rememberLazyListState(),
-        query = query,
-        actions = CatalogFrameActions(onAdd = onAdd, onQueryChange = { query = it }),
+        query = state.modelQuery,
+        actions = CatalogFrameActions(onAdd = onAdd, onQueryChange = viewModel::filterModels),
     ) {
         items(state.models, key = { it.id }) { model ->
             CatalogRow(model.name, "Model ${model.id}", { viewModel.selectModel(model) }) {
@@ -198,13 +196,12 @@ private fun PidList(
     onEdit: (PidRecord) -> Unit,
     onDelete: (PidRecord) -> Unit,
 ) {
-    var query by remember { mutableStateOf("") }
-    LaunchedEffect(query) { viewModel.filterPids(query) }
+    LaunchedEffect(state.pidQuery) { viewModel.filterPids(state.pidQuery) }
     CatalogListFrame(
         spec = CatalogFrameSpec(profile.docKey, profile.title, viewModel::backToProfiles, "Add PID"),
         listState = rememberLazyListState(),
-        query = query,
-        actions = CatalogFrameActions(onAdd = onAdd, onQueryChange = { query = it }),
+        query = state.pidQuery,
+        actions = CatalogFrameActions(onAdd = onAdd, onQueryChange = viewModel::filterPids),
     ) {
         items(state.pids, key = { it.seq }) { pid ->
             OdeebyCard {
@@ -279,17 +276,7 @@ private fun CatalogFrameHeader(spec: CatalogFrameSpec, actions: CatalogFrameActi
         horizontalArrangement = Arrangement.spacedBy(Space.snug),
     ) {
         spec.onBack?.let { back ->
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(Corners.pill))
-                    .clickable(onClick = back)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OdeebyIconView(OdeebyIcon.Back, Odeeby.colors.primary, size = 14.dp, strokeWidth = 2.2.dp)
-                Spacer(Modifier.width(2.dp))
-                Text("Back", style = OdeebyType.micro, color = Odeeby.colors.primary)
-            }
+            GhostButton(label = "Back", onClick = back, icon = OdeebyIcon.Back)
         }
         SectionLabel(spec.title, modifier = Modifier.weight(1f))
         PrimaryButton(label = spec.addLabel, onClick = actions.onAdd, icon = OdeebyIcon.Plus, compact = true)
@@ -455,17 +442,18 @@ private fun PidEditorDialog(
     onSave: (PidForm) -> Unit,
 ) {
     val form = record?.let(PidForm::from) ?: PidForm()
+    var cleared by remember(record) { mutableStateOf(setOf<PidNumericField>()) }
     val fields = listOf(
         FormField("Command (required)", form.command),
         FormField("Name (required)", form.name),
         FormField("Short name", form.shortName),
         FormField("Header", form.header),
-        FormField("Unit code", form.unitCode),
-        FormField("Multiplier", form.multiplier),
-        FormField("Divisor", form.divisor),
-        FormField("Offset", form.offset),
-        FormField("Minimum", form.minimum),
-        FormField("Maximum", form.maximum),
+        FormField("Unit code", form.unitCode, clearable = true),
+        FormField("Multiplier", form.multiplier, clearable = true),
+        FormField("Divisor", form.divisor, clearable = true),
+        FormField("Offset", form.offset, clearable = true),
+        FormField("Minimum", form.minimum, clearable = true),
+        FormField("Maximum", form.maximum, clearable = true),
     )
     CatalogFormDialog(
         title = if (record == null) "Add PID" else "Edit PID",
@@ -473,6 +461,16 @@ private fun PidEditorDialog(
         onDismiss = onDismiss,
         saving = saving,
         errorMessage = errorMessage,
+        onClearField = { index ->
+            when (index) {
+                4 -> cleared = cleared + PidNumericField.UNIT
+                5 -> cleared = cleared + PidNumericField.MULTIPLIER
+                6 -> cleared = cleared + PidNumericField.DIVISOR
+                7 -> cleared = cleared + PidNumericField.OFFSET
+                8 -> cleared = cleared + PidNumericField.MINIMUM
+                9 -> cleared = cleared + PidNumericField.MAXIMUM
+            }
+        },
     ) { values ->
         onSave(
             PidForm(
@@ -486,6 +484,7 @@ private fun PidEditorDialog(
                 offset = values[7],
                 minimum = values[8],
                 maximum = values[9],
+                clearFields = cleared,
             ),
         )
     }

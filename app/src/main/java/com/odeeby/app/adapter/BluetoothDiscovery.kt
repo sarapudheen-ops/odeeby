@@ -13,9 +13,15 @@ import androidx.core.content.ContextCompat
 import com.odeeby.core.obd.AdapterIdentity
 import com.odeeby.core.obd.Transport
 import com.odeeby.core.transportbt.VgateNames
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 
 /** A Bluetooth device the user can try to connect to. */
 data class AdapterCandidate(
@@ -25,6 +31,13 @@ data class AdapterCandidate(
     val vgate: Boolean,
     val bonded: Boolean,
 )
+
+internal fun mergeAdapterCandidates(
+    bonded: List<AdapterCandidate>,
+    ble: Collection<AdapterCandidate>,
+): List<AdapterCandidate> = (bonded + ble)
+    .distinctBy { it.transport to it.address }
+    .sortedWith(compareByDescending<AdapterCandidate> { it.vgate }.thenBy { it.name })
 
 /**
  * Bluetooth discovery for the vLinker MC+.
@@ -49,6 +62,10 @@ class BluetoothDiscovery(private val context: Context) {
 
     private var scanner: android.bluetooth.le.BluetoothLeScanner? = null
     private var scanCallback: ScanCallback? = null
+    private var bondedCandidates = emptyList<AdapterCandidate>()
+    private val bleCandidates = linkedMapOf<String, AdapterCandidate>()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var scanTimeout: Job? = null
 
     private val bluetoothManager: BluetoothManager?
         get() = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
@@ -120,7 +137,7 @@ class BluetoothDiscovery(private val context: Context) {
             return
         }
         val bonded = runCatching { bt.bondedDevices ?: emptySet() }.getOrDefault(emptySet())
-        val known = bonded
+        bondedCandidates = bonded
             .filter { it.name != null }
             .map {
                 AdapterCandidate(
@@ -131,14 +148,17 @@ class BluetoothDiscovery(private val context: Context) {
                     bonded = true,
                 )
             }
-            .sortedWith(compareByDescending<AdapterCandidate> { it.vgate }.thenBy { it.name })
-        _candidates.value = known
-        _problem.value = if (known.isEmpty()) {
+        publishCandidates()
+        _problem.value = if (_candidates.value.isEmpty()) {
             "No paired devices yet. Pair the adapter in Android Bluetooth settings first: " +
                 "hold the adapter button, choose \"vLinker MC-Android\", PIN 1234."
         } else {
             null
         }
+    }
+
+    private fun publishCandidates() {
+        _candidates.value = mergeAdapterCandidates(bondedCandidates, bleCandidates.values)
     }
 
     /** Starts a BLE scan. The user must accept the runtime permission first. */
@@ -152,41 +172,48 @@ class BluetoothDiscovery(private val context: Context) {
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return
         stopBleScan()
+        bleCandidates.clear()
+        publishCandidates()
+        _problem.value = null
         val bleScanner = bt.bluetoothLeScanner
         if (bleScanner == null) {
             _problem.value = "This phone cannot scan for BLE devices."
             return
         }
-        val found = linkedMapOf<String, AdapterCandidate>()
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 val label = result.scanRecord?.deviceName ?: result.device?.name ?: return
                 val device = result.device ?: return
-                found[device.address] = AdapterCandidate(
+                bleCandidates[device.address] = AdapterCandidate(
                     name = label,
                     address = device.address,
                     transport = Transport.BLE,
                     vgate = VgateNames.isVgateBle(label),
                     bonded = false,
                 )
-                _candidates.value = found.values.sortedWith(
-                    compareByDescending<AdapterCandidate> { it.vgate }.thenBy { it.name },
-                )
+                publishCandidates()
+                _problem.value = null
             }
 
             override fun onScanFailed(errorCode: Int) {
+                stopBleScan()
                 _problem.value = "BLE scan failed (code $errorCode). Try once more, then restart Bluetooth."
-                _scanning.value = false
             }
         }
         bleScanner.startScan(callback)
         scanner = bleScanner
         scanCallback = callback
         _scanning.value = true
+        scanTimeout = scope.launch {
+            delay(SCAN_DURATION_MS)
+            stopBleScan()
+        }
     }
 
     @SuppressLint("MissingPermission")
     fun stopBleScan() {
+        scanTimeout?.cancel()
+        scanTimeout = null
         val bleScanner = scanner
         val callback = scanCallback
         scanner = null
@@ -203,4 +230,8 @@ class BluetoothDiscovery(private val context: Context) {
 
     fun identityOf(candidate: AdapterCandidate): AdapterIdentity =
         AdapterIdentity(transport = candidate.transport, name = candidate.name, address = candidate.address)
+
+    companion object {
+        private const val SCAN_DURATION_MS = 15_000L
+    }
 }

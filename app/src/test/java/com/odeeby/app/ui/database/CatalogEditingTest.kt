@@ -208,6 +208,32 @@ class CatalogEditingTest {
         assertEquals(2.0, written.divisor!!, 0.0)
     }
 
+    @Test
+    fun `saving a pid preserves the active filter`() {
+        val store = BlockingStore().apply { putPid(profileA, name = "Engine speed") }
+        val editing = editingOf(store)
+        editing.selectProfile(profileA)
+        awaitUntil { editing.ui.value.pids.isNotEmpty() }
+        editing.filterPids("rpm")
+        awaitUntil { editing.ui.value.pidQuery == "rpm" }
+
+        editing.savePid(null, PidForm(command = "010C", name = "Engine speed"))
+        awaitUntil { store.saved.isNotEmpty() && store.pidFilters.lastOrNull() == "rpm" }
+
+        assertEquals("rpm", editing.ui.value.pidQuery)
+        assertEquals("rpm", store.pidFilters.last())
+    }
+
+    @Test
+    fun `dtc results keep the executed query and expose a genuine empty result`() {
+        val editing = editingOf(BlockingStore())
+        editing.findDtc("p0301")
+        awaitUntil { editing.ui.value.dtcQuery == "P0301" && !editing.ui.value.loading }
+
+        assertEquals("P0301", editing.ui.value.dtcQuery)
+        assertTrue("the completed lookup has no descriptions", editing.ui.value.dtcResults.isEmpty())
+    }
+
     private fun editingOf(store: CatalogStore) = CatalogEditing(store, scope, Dispatchers.Default)
 
     private fun ProfileSummary.key(): Pair<Int, String> = shard to docKey
@@ -228,6 +254,7 @@ class CatalogEditingTest {
         val started: MutableSet<Pair<Int, String>> = ConcurrentHashMap.newKeySet()
         val finished: MutableSet<Pair<Int, String>> = ConcurrentHashMap.newKeySet()
         val saved = java.util.Collections.synchronizedList(mutableListOf<PidRecord>())
+        val pidFilters = java.util.Collections.synchronizedList(mutableListOf<String>())
         val inside = AtomicInteger(0)
         val brands = java.util.Collections.synchronizedList(mutableListOf<String>())
 
@@ -259,6 +286,7 @@ class CatalogEditingTest {
 
         override fun pids(shard: Int, docKey: String, filter: String): List<PidRecord> {
             val key = shard to docKey
+            pidFilters += filter
             inside.incrementAndGet()
             try {
                 started += key

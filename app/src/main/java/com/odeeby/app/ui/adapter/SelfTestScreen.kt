@@ -235,10 +235,10 @@ private data class SelfTestVerdict(
 
     companion object {
         fun of(report: SelfTestReport?): SelfTestVerdict {
-            val entries = report?.entries.orEmpty()
-            val total = entries.size
-            val answered = entries.count { it.probe.answered && it.probe.response.isNotEmpty() }
-            val accepted = entries.count { it.selected }
+            val executable = report?.entries.orEmpty().filter { it.probe.request.isNotBlank() }
+            val total = executable.size
+            val answered = executable.count { it.probe.answered && it.probe.response.isNotEmpty() }
+            val accepted = executable.count { it.selected }
             val tone = when {
                 total == 0 -> Tone.Neutral
                 answered == total -> Tone.Ok
@@ -306,7 +306,7 @@ private fun ExplainerCard() {
         HairLine()
         Spacer(Modifier.height(Space.card))
         Text(
-            "Every protocol is asked one read-only question. The app never sends a write.",
+            "Every executable protocol is asked one read-only question. Deliberately skipped presets are not failures.",
             style = OdeebyType.micro,
             color = Odeeby.colors.faint,
         )
@@ -341,8 +341,10 @@ private fun Step(number: Int, text: String) {
  */
 @Composable
 private fun EntryCard(entry: SelfTestEntry) {
-    val answered = entry.probe.answered && entry.probe.response.isNotEmpty()
+    val skipped = entry.probe.request.isBlank()
+    val answered = !skipped && entry.probe.answered && entry.probe.response.isNotEmpty()
     val tone = when {
+        skipped -> Tone.Neutral
         answered -> Tone.Ok
         entry.probe.timedOut -> Tone.Danger
         else -> Tone.Warn
@@ -382,21 +384,26 @@ private fun EntryCard(entry: SelfTestEntry) {
                     )
                     StatusChip(
                         label = when {
+                            skipped -> "skipped"
                             answered -> "answered"
                             entry.probe.timedOut -> "no answer"
                             else -> "silent"
                         },
                         tone = tone,
-                        icon = if (answered) OdeebyIcon.Check else OdeebyIcon.Cross,
+                        icon = if (answered) OdeebyIcon.Check else if (skipped) null else OdeebyIcon.Cross,
                     )
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = buildString {
-                        append(if (entry.selected) "preset accepted" else "preset refused")
-                        append(" · ")
-                        append(if (answered) "answered" else if (entry.probe.timedOut) "no answer" else "silent")
-                        append(" · ${entry.elapsedMs} ms")
+                        if (skipped) {
+                            append("deliberately skipped")
+                        } else {
+                            append(if (entry.selected) "preset accepted" else "preset refused")
+                            append(" · ")
+                            append(if (answered) "answered" else if (entry.probe.timedOut) "no answer" else "silent")
+                            append(" · ${entry.elapsedMs} ms")
+                        }
                     },
                     style = OdeebyType.caption,
                     color = Odeeby.colors.dim,
