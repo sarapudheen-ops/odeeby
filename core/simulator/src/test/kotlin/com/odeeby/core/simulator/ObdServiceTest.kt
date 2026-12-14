@@ -296,7 +296,8 @@ class ObdServiceTest {
         val result = withTimeoutOrNull(10) { ObdService(session).vehicleInfo() }
         advanceUntilIdle()
 
-        assertNull(result)
+        assertNotNull(result)
+        assertTrue("a cancelled capability read is a failure, not an empty identity", result!!.readFailed)
         val commands = fake.written.drop(start)
         val raised = commands.indexOf("ATST64")
         val restored = commands.indexOf("ATST32")
