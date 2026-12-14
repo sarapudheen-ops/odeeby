@@ -180,9 +180,9 @@ class ObdEcu(
 
     private fun handleMode09(request: ByteArray): ByteArray? {
         val pid = request.getOrNull(1)?.toInt()?.and(0xFF) ?: return null
+        if (pid == 0x00) return byteArrayOf(0x49, 0x00, 0x55, 0x55, 0x55, 0x55)
         if (legacy) return legacyMode09(pid)
         return when (pid) {
-            0x00 -> byteArrayOf(0x49, 0x00, 0x55, 0x55, 0x55, 0x55)
             0x02 -> {
                 val vinBytes = vin.toByteArray(Charsets.US_ASCII)
                 byteArrayOf(0x49, 0x02, 0x01) + vinBytes

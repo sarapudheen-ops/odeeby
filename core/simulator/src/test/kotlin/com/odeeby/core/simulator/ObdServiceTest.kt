@@ -9,6 +9,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -295,6 +296,7 @@ class ObdServiceTest {
         val start = fake.written.size
 
         val job = launch { ObdService(session).vehicleInfo() }
+        yield()
         var waited = 0
         while (fake.written.none { it == "ATST64" } && waited < 100) {
             advanceTimeBy(1)
