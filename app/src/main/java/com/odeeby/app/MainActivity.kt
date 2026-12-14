@@ -305,7 +305,7 @@ private fun TabContent(
             connected = connected,
             problem = ui.problem,
         )
-        AppTab.Database -> DatabaseScreen()
+        AppTab.Database -> DatabaseScreen(connected = connected)
     }
 }
 

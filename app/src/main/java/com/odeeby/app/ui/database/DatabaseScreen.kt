@@ -34,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.odeeby.app.datapack.DataPackScreen
 import com.odeeby.app.ui.components.GhostButton
 import com.odeeby.app.ui.components.MonoText
 import com.odeeby.app.ui.components.OdeebyCard
@@ -48,12 +49,12 @@ import com.odeeby.app.ui.theme.OdeebyType
 import com.odeeby.app.ui.theme.Space
 import com.odeeby.core.data.vehicle.DtcRecord
 
-private enum class DatabaseTab(val label: String) { CATALOG("Catalog"), DTC("DTC lookup") }
+private enum class DatabaseTab(val label: String) { CATALOG("Catalog"), DTC("DTC lookup"), PACKS("Data packs") }
 
 /**
  * Offline catalog browser/editor and trouble-code lookup.
  *
- * Both halves answer questions the app can answer with no car and no network:
+ * These tabs answer questions the app can answer with no car and no network:
  * "what does P0301 mean here" and "what PIDs does this model use". The catalog
  * is editable in place, so the browser is also the editor.
  */
@@ -61,6 +62,7 @@ private enum class DatabaseTab(val label: String) { CATALOG("Catalog"), DTC("DTC
 fun DatabaseScreen(
     modifier: Modifier = Modifier,
     viewModel: DatabaseViewModel = viewModel(),
+    connected: Boolean = false,
 ) {
     val state by viewModel.ui.collectAsStateWithLifecycle()
     var tab by remember { mutableStateOf(DatabaseTab.CATALOG) }
@@ -101,12 +103,13 @@ fun DatabaseScreen(
             when (tab) {
                 DatabaseTab.CATALOG -> CatalogBrowser(state = state, viewModel = viewModel)
                 DatabaseTab.DTC -> DtcLookupPanel(state = state, viewModel = viewModel)
+                DatabaseTab.PACKS -> DataPackScreen(connected = connected)
             }
         }
     }
 }
 
-/** Two-option segmented control with a single selected pill. */
+/** Segmented control with a single selected pill. */
 @Composable
 private fun SegmentedTabs(current: DatabaseTab, onSelect: (DatabaseTab) -> Unit) {
     Row(

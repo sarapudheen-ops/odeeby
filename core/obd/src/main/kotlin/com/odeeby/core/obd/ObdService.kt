@@ -2,6 +2,7 @@ package com.odeeby.core.obd
 
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import java.math.BigDecimal
 
 /**
  * Read-only OBD-II (SAE J1979) interrogation built on a live [AdapterSession].
@@ -136,6 +137,45 @@ class ObdService(
 
     /** Reads several PIDs in order, skipping the ones the car does not answer. */
     suspend fun readPids(pids: List<Int>): List<PidValue> = pids.mapNotNull { readPid(it) }
+
+    /** Reads one manufacturer data-pack PID and restores the previous adapter state. */
+    suspend fun readDataPid(pack: DataPack, definition: PidDefinition): PidValue? {
+        val module = definition.ecu?.let { id -> pack.modules.firstOrNull { it.id == id } ?: return null }
+        val previousProtocol = session.protocol.value
+        try {
+            val protocol = module?.protocol?.let { Protocols.byId(it) }
+            if (module?.protocol != null && protocol == null) return null
+            if (protocol != null && protocol.id != previousProtocol?.id) {
+                if (!session.selectProtocol(protocol).acknowledged) return null
+            }
+            if (module != null && !session.setHeader(module.address).acknowledged) return null
+            val pid = definition.pid.toInt(16)
+            val payload = when (definition.mode) {
+                "01" -> readPidPayload(0x01, pid)
+                "02" -> readMode02Payload(frame = 0, pid = pid)
+                "22" -> readUdsPayload(pid)
+                else -> null
+            } ?: return null
+            if (payload.size < definition.bytes) return null
+            val data = payload.copyOfRange(0, definition.bytes)
+            val value = DataPidFormula.evaluate(definition.formula, data) ?: return null
+            return PidValue(
+                pid = pid,
+                name = definition.name,
+                value = value,
+                unit = definition.unit.orEmpty(),
+                raw = data,
+                formatted = BigDecimal.valueOf(value).stripTrailingZeros().toPlainString(),
+            )
+        } finally {
+            withContext(NonCancellable) {
+                session.restoreNeutralState()
+                if (previousProtocol != null && previousProtocol.id != session.protocol.value?.id) {
+                    session.selectProtocol(previousProtocol)
+                }
+            }
+        }
+    }
 
     /**
      * Mode 01 PID 01: MIL, DTC count and readiness from one ECU.
@@ -476,6 +516,17 @@ class ObdService(
         }
         val chosen = answers.firstOrNull { it.ecuId == preferredEcu } ?: answers.firstOrNull() ?: return null
         return ObdDecode.stripEcho(chosen.payload, 2)
+    }
+
+    /** Sends a UDS ReadDataByIdentifier request and returns the DID's data bytes. */
+    private suspend fun readUdsPayload(did: Int): ByteArray? {
+        val answers = request("22%04X".format(did)).answersWithService(0x62).filter {
+            it.payload.size >= 3 &&
+                (it.payload[1].toInt() and 0xFF) == (did ushr 8 and 0xFF) &&
+                (it.payload[2].toInt() and 0xFF) == (did and 0xFF)
+        }
+        val chosen = answers.firstOrNull { it.ecuId == preferredEcu } ?: answers.firstOrNull() ?: return null
+        return chosen.payload.copyOfRange(3, chosen.payload.size)
     }
 
     /** Sends "02 <pid> <frame>" and returns the data bytes after the echo. */

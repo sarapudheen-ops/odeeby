@@ -1,7 +1,10 @@
 package com.odeeby.core.simulator
 
 import com.odeeby.core.obd.AdapterSession
+import com.odeeby.core.obd.DataPack
 import com.odeeby.core.obd.ObdService
+import com.odeeby.core.obd.PidDefinition
+import com.odeeby.core.obd.Provenance
 import com.odeeby.core.obd.Protocols
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -460,4 +463,70 @@ class ObdServiceTest {
             session.close()
         }
     }
+
+    @Test
+    fun `data pack formulas decode generic and UDS PIDs while restoring adapter state`() = runTest {
+        val generic = car()
+        service(generic) { obd, _ ->
+            val definition = PidDefinition(
+                id = "engine-rpm",
+                mode = "01",
+                pid = "0C",
+                name = "Engine RPM",
+                unit = "rpm",
+                bytes = 2,
+                formula = "((A*256)+B)/4",
+                provenance = provenance(),
+            )
+            val result = obd.readDataPid(DataPack("1.0", "test", "1.0.0", provenance = provenance()), definition)
+            assertNotNull(result)
+            assertEquals(1726.0, result!!.value!!, 0.001)
+            assertEquals("1726", result.formatted)
+            assertEquals("rpm", result.unit)
+        }
+
+        val uds = FakeAdapter(
+            ecuFactory = { selection ->
+                listOf(UdsEcu(protocolId = "stn-${selection.stPreset ?: selection.atSp}"))
+            },
+        )
+        service(uds) { obd, _ ->
+            val pack = DataPack(
+                schemaVersion = "1.0",
+                id = "test-uds",
+                version = "1.0.0",
+                provenance = provenance(),
+                modules = listOf(
+                    com.odeeby.core.obd.ModuleDefinition(
+                        id = "ecm",
+                        name = "Engine",
+                        address = "7E1",
+                        protocol = "stn-33",
+                        provenance = provenance(),
+                    ),
+                ),
+            )
+            val definition = PidDefinition(
+                id = "vin-first-byte",
+                mode = "22",
+                pid = "F190",
+                name = "VIN first byte",
+                bytes = 17,
+                formula = "A",
+                ecu = "ecm",
+                provenance = provenance(),
+            )
+            val result = obd.readDataPid(pack, definition)
+            assertNotNull(result)
+            assertEquals(87.0, result!!.value!!, 0.001)
+            assertEquals("7DF", uds.state.header)
+        }
+    }
+
+    private fun provenance() = Provenance(
+        source = "test",
+        license = "private",
+        date = "2026-01-01",
+        verification = "source-documented",
+    )
 }

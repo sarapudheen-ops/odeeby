@@ -1,0 +1,103 @@
+package com.odeeby.app.datapack
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.odeeby.app.OdeebyApp
+import com.odeeby.core.obd.ImportResult
+import com.odeeby.core.obd.ObdService
+import com.odeeby.core.obd.PidDefinition
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+
+/** UI state for one active pack and its on-demand read results. */
+data class DataPackUiState(
+    val busy: Boolean = false,
+    val message: String? = null,
+    val results: Map<String, String> = emptyMap(),
+)
+
+class DataPackViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application as OdeebyApp
+    private val repository = app.dataPacks
+    val active = repository.active
+    private val _ui = MutableStateFlow(DataPackUiState())
+    val ui: StateFlow<DataPackUiState> = _ui.asStateFlow()
+
+    fun import(uri: Uri) {
+        viewModelScope.launch {
+            _ui.value = _ui.value.copy(busy = true, message = null)
+            val result = runCatching {
+                app.contentResolver.openInputStream(uri)?.use { input ->
+                    String(readPackBytes(input), Charsets.UTF_8)
+                } ?: error("The selected file could not be opened.")
+            }.getOrElse { error ->
+                _ui.value = _ui.value.copy(busy = false, message = error.message)
+                return@launch
+            }
+            when (result) {
+                is ImportResult.Success -> _ui.value = _ui.value.copy(busy = false, results = emptyMap())
+                is ImportResult.Rejected -> _ui.value = _ui.value.copy(
+                    busy = false,
+                    message = result.errors.joinToString("\n", transform = com.odeeby.core.obd.ImportError::toString),
+                )
+            }
+        }
+    }
+
+    fun select(id: String) {
+        repository.select(id)
+        _ui.value = _ui.value.copy(message = null, results = emptyMap())
+    }
+
+    fun deleteActive() {
+        active.value?.let { repository.delete(it.id) }
+        _ui.value = _ui.value.copy(results = emptyMap())
+    }
+
+    fun exportActive(): String? = repository.activeJson()
+
+    fun read(definition: PidDefinition) {
+        val pack = active.value ?: return
+        val session = app.connections.adapter.currentSession ?: run {
+            _ui.value = _ui.value.copy(message = "Connect an adapter before reading a data-pack PID.")
+            return
+        }
+        viewModelScope.launch {
+            _ui.value = _ui.value.copy(busy = true, message = null)
+            val service = ObdService(session)
+            val result = runCatching {
+                service.withExclusiveAccess { service.readDataPid(pack, definition) }
+            }.getOrNull()
+            val text = result?.let { "${it.formatted} ${it.unit}".trim() } ?: "No answer or invalid response"
+            _ui.value = _ui.value.copy(
+                busy = false,
+                results = _ui.value.results + (definition.id to text),
+            )
+        }
+    }
+
+    companion object {
+        private const val MAX_PACK_BYTES = 2 * 1024 * 1024
+
+        private fun readPackBytes(input: InputStream): ByteArray {
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                if (output.size() + count > MAX_PACK_BYTES) {
+                    output.close()
+                    throw IllegalArgumentException("Data packs must be at most 2 MB.")
+                }
+                output.write(buffer, 0, count)
+            }
+            return output.toByteArray()
+        }
+    }
+}
