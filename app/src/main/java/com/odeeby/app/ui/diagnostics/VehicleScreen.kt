@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -48,6 +49,7 @@ import com.odeeby.app.ui.theme.OdeebyType
 import com.odeeby.app.ui.theme.Space
 import com.odeeby.core.obd.ObdPids
 import com.odeeby.core.obd.PidValue
+import com.odeeby.core.obd.VinDecoder
 
 /**
  * The first real diagnostic screen: what the car is, what it reports, and the
@@ -644,6 +646,25 @@ private fun VehicleCard(snapshot: Snapshot) {
             style = OdeebyType.caption,
             color = Odeeby.colors.faint,
         )
+        val vinInfo = remember(snapshot.vin) { snapshot.vin?.let(VinDecoder::decode) }
+        if (vinInfo != null && ReadSection.VEHICLE_INFO !in snapshot.failedReads) {
+            Spacer(Modifier.height(Space.snug))
+            Text(
+                "${vinInfo.manufacturer ?: "Manufacturer unknown"} · ${vinInfo.country ?: "Country unknown"}",
+                style = OdeebyType.caption,
+                color = Odeeby.colors.dim,
+            )
+            Text(
+                "Model year: ${vinInfo.modelYearText.ifEmpty { "unknown" }}",
+                style = OdeebyType.caption,
+                color = Odeeby.colors.dim,
+            )
+            Text(
+                "Check digit: ${if (vinInfo.checkDigitValid) "valid" else "invalid"}",
+                style = OdeebyType.caption,
+                color = if (vinInfo.checkDigitValid) Odeeby.colors.dim else Odeeby.colors.danger,
+            )
+        }
     }
 }
 

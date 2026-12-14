@@ -202,6 +202,22 @@ class VehicleScreenTest {
     }
 
     @Test
+    fun decodes_vin_details_offline() {
+        compose.setContent {
+            OdeebyTheme {
+                VehicleScreen(
+                    snapshot = DiagnosticsRepository.Snapshot(vin = "1HGCM82633A004352"),
+                    connected = true,
+                    actions = noActions,
+                )
+            }
+        }
+        shows("Honda · United States")
+        shows("Model year: 1980 or 2010")
+        shows("Check digit: valid")
+    }
+
+    @Test
     fun names_the_ecu_live_values_come_from() {
         compose.setContent {
             OdeebyTheme {
