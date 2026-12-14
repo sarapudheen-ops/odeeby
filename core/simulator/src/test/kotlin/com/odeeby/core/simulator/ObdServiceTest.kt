@@ -4,8 +4,8 @@ import com.odeeby.core.obd.AdapterSession
 import com.odeeby.core.obd.DataPack
 import com.odeeby.core.obd.ObdService
 import com.odeeby.core.obd.PidDefinition
-import com.odeeby.core.obd.Provenance
 import com.odeeby.core.obd.Protocols
+import com.odeeby.core.obd.Provenance
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
