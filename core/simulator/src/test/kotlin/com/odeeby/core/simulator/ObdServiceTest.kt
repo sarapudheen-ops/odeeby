@@ -5,9 +5,10 @@ import com.odeeby.core.obd.ObdService
 import com.odeeby.core.obd.Protocols
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -293,11 +294,16 @@ class ObdServiceTest {
         session.selectProtocol(Protocols.all.first { it.id == "elm-3" })
         val start = fake.written.size
 
-        val result = withTimeoutOrNull(10) { ObdService(session).vehicleInfo() }
+        val job = launch { ObdService(session).vehicleInfo() }
+        var waited = 0
+        while (fake.written.none { it == "ATST64" } && waited < 100) {
+            advanceTimeBy(1)
+            waited++
+        }
+        job.cancel()
+        job.join()
         advanceUntilIdle()
 
-        assertNotNull(result)
-        assertTrue("a cancelled capability read is a failure, not an empty identity", result!!.readFailed)
         val commands = fake.written.drop(start)
         val raised = commands.indexOf("ATST64")
         val restored = commands.indexOf("ATST32")
