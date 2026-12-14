@@ -24,6 +24,7 @@ import com.odeeby.app.ui.components.MonoText
 import com.odeeby.app.ui.components.OdeebyCard
 import com.odeeby.app.ui.components.PrimaryButton
 import com.odeeby.app.ui.components.SectionLabel
+import com.odeeby.app.ui.components.Tone
 import com.odeeby.app.ui.theme.Odeeby
 import com.odeeby.app.ui.theme.OdeebyType
 import com.odeeby.app.ui.theme.Space
@@ -129,6 +130,7 @@ fun DataPackScreen(
                         Spacer(Modifier.height(Space.snug))
                         MeterBar(
                             fraction = ui.progress.second.takeIf { it > 0 }?.let { ui.progress.first.toFloat() / it } ?: 0f,
+                            tone = Tone.Accent,
                             height = 6.dp,
                         )
                     }
