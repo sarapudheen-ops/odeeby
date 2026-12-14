@@ -369,7 +369,11 @@ private fun EditorDialogs(
     viewModel: DatabaseViewModel,
     dismiss: () -> Unit,
 ) {
-    val (adding, editingBrand, editingModel, editingPid, deletingPid) = selection
+    val adding = selection.adding
+    val editingBrand = selection.editingBrand
+    val editingModel = selection.editingModel
+    val editingPid = selection.editingPid
+    val deletingPid = selection.deletingPid
     when (adding) {
         "brand" -> CatalogFormDialog(
             "Add brand",
