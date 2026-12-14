@@ -151,11 +151,11 @@ class DiagnosticsRepository(
                 ensureCurrent(run)
                 publish(run) {
                     it.copy(
-                        supported = supported ?: it.supported,
+                        supported = retain(ReadSection.SUPPORTED_PIDS in failures, it.supported, supported),
                         vin = info?.vin ?: it.vin,
-                        storedCodes = codes.stored ?: it.storedCodes,
-                        pendingCodes = codes.pending ?: it.pendingCodes,
-                        permanentCodes = codes.permanent ?: it.permanentCodes,
+                        storedCodes = retain(ReadSection.STORED_CODES in failures, it.storedCodes, codes.stored),
+                        pendingCodes = retain(ReadSection.PENDING_CODES in failures, it.pendingCodes, codes.pending),
+                        permanentCodes = retain(ReadSection.PERMANENT_CODES in failures, it.permanentCodes, codes.permanent),
                         milOn = status?.milOn ?: it.milOn,
                         dtcCount = status?.dtcCount ?: it.dtcCount,
                         monitors = status?.monitors
@@ -239,6 +239,8 @@ class DiagnosticsRepository(
     private fun ensureCurrent(run: Long) {
         if (generation.get() != run) throw CancellationException("The vehicle connection changed.")
     }
+
+    private fun <T> retain(failed: Boolean, previous: T, next: T?): T = if (failed) previous else next ?: previous
 
     private suspend fun <T> guarded(block: suspend () -> T?): T? =
         withTimeoutOrNull(READ_TIMEOUT_MS) { runCatching { block() }.getOrNull() }
