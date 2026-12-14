@@ -270,11 +270,8 @@ private fun Composer(
                             Odeeby.colors.surfaceRaised
                         },
                     )
-                    .semantics {
-                        contentDescription = "Send command"
-                        role = Role.Button
-                    }
-                    .clickableIf(connected && input.isNotBlank(), onSend),
+                    .semantics { contentDescription = "Send command" }
+                    .clickableIf(connected && input.isNotBlank(), onSend, role = Role.Button),
                 contentAlignment = Alignment.Center,
             ) {
                 OdeebyIconView(
@@ -300,5 +297,5 @@ private fun TerminalLink(label: String, enabled: Boolean, onClick: () -> Unit) {
     GhostButton(label = label.uppercase(), onClick = onClick, enabled = enabled)
 }
 
-private fun Modifier.clickableIf(enabled: Boolean, onClick: () -> Unit): Modifier =
-    if (enabled) clickable(onClick = onClick) else this
+private fun Modifier.clickableIf(enabled: Boolean, onClick: () -> Unit, role: Role? = null): Modifier =
+    if (enabled) clickable(onClick = onClick, role = role) else this
