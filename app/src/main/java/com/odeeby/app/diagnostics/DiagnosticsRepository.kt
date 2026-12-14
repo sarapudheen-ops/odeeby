@@ -143,15 +143,7 @@ class DiagnosticsRepository(
                 val info = guarded { service.vehicleInfo().takeUnless { it.readFailed } }
                 if (info == null) failures.add(ReadSection.VEHICLE_INFO)
                 ensureCurrent(run)
-                val stored = guarded { service.storedDtcs().map { CodeEntry(it.code, it.ecuId) } }
-                if (stored == null || service.lastProblem?.request == "03") failures.add(ReadSection.STORED_CODES)
-                ensureCurrent(run)
-                val pending = guarded { service.pendingDtcs().map { CodeEntry(it.code, it.ecuId) } }
-                if (pending == null || service.lastProblem?.request == "07") failures.add(ReadSection.PENDING_CODES)
-                ensureCurrent(run)
-                val permanent = guarded { service.permanentDtcs().map { CodeEntry(it.code, it.ecuId) } }
-                if (permanent == null || service.lastProblem?.request == "0A") failures.add(ReadSection.PERMANENT_CODES)
-                ensureCurrent(run)
+                val codes = readCodeSections(service, run, failures)
                 val readProblem = service.lastProblem?.let { "${it.request}: ${it.reason}" }
                 val freeze = freezeFrameOf(service)
                 ensureCurrent(run)
@@ -161,9 +153,9 @@ class DiagnosticsRepository(
                     it.copy(
                         supported = supported ?: it.supported,
                         vin = info?.vin ?: it.vin,
-                        storedCodes = stored ?: it.storedCodes,
-                        pendingCodes = pending ?: it.pendingCodes,
-                        permanentCodes = permanent ?: it.permanentCodes,
+                        storedCodes = codes.stored ?: it.storedCodes,
+                        pendingCodes = codes.pending ?: it.pendingCodes,
+                        permanentCodes = codes.permanent ?: it.permanentCodes,
                         milOn = status?.milOn ?: it.milOn,
                         dtcCount = status?.dtcCount ?: it.dtcCount,
                         monitors = status?.monitors
@@ -257,6 +249,29 @@ class DiagnosticsRepository(
             val frame = service.freezeFrame()
             if (frame == null) null else FreezeFrameState(frame.dtc?.code, frame.values)
         }
+
+    private data class CodeReads(
+        val stored: List<CodeEntry>?,
+        val pending: List<CodeEntry>?,
+        val permanent: List<CodeEntry>?,
+    )
+
+    private suspend fun readCodeSections(
+        service: ObdService,
+        run: Long,
+        failures: MutableSet<ReadSection>,
+    ): CodeReads {
+        val stored = guarded { service.storedDtcs().map { CodeEntry(it.code, it.ecuId) } }
+        if (stored == null || service.lastProblem?.request == "03") failures.add(ReadSection.STORED_CODES)
+        ensureCurrent(run)
+        val pending = guarded { service.pendingDtcs().map { CodeEntry(it.code, it.ecuId) } }
+        if (pending == null || service.lastProblem?.request == "07") failures.add(ReadSection.PENDING_CODES)
+        ensureCurrent(run)
+        val permanent = guarded { service.permanentDtcs().map { CodeEntry(it.code, it.ecuId) } }
+        if (permanent == null || service.lastProblem?.request == "0A") failures.add(ReadSection.PERMANENT_CODES)
+        ensureCurrent(run)
+        return CodeReads(stored, pending, permanent)
+    }
 
     private data class Mode06Read(val results: List<Mode06State>, val problem: String?)
 

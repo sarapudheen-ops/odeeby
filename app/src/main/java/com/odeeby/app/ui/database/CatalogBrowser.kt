@@ -91,12 +91,14 @@ fun CatalogBrowser(state: DatabaseUiState, viewModel: DatabaseViewModel) {
     }
 
     EditorDialogs(
+        selection = EditorSelection(
+            adding = adding,
+            editingBrand = editingBrand,
+            editingModel = editingModel,
+            editingPid = editingPid,
+            deletingPid = deletingPid,
+        ),
         state = state,
-        adding = adding,
-        editingBrand = editingBrand,
-        editingModel = editingModel,
-        editingPid = editingPid,
-        deletingPid = deletingPid,
         viewModel = viewModel,
         dismiss = {
             adding = null
@@ -352,17 +354,22 @@ private fun CatalogRow(
     }
 }
 
+private data class EditorSelection(
+    val adding: String?,
+    val editingBrand: Brand?,
+    val editingModel: VehicleModel?,
+    val editingPid: PidRecord?,
+    val deletingPid: PidRecord?,
+)
+
 @Composable
 private fun EditorDialogs(
+    selection: EditorSelection,
     state: DatabaseUiState,
-    adding: String?,
-    editingBrand: Brand?,
-    editingModel: VehicleModel?,
-    editingPid: PidRecord?,
-    deletingPid: PidRecord?,
     viewModel: DatabaseViewModel,
     dismiss: () -> Unit,
 ) {
+    val (adding, editingBrand, editingModel, editingPid, deletingPid) = selection
     when (adding) {
         "brand" -> CatalogFormDialog(
             "Add brand",
