@@ -213,7 +213,7 @@ class VehicleScreenTest {
             }
         }
         shows("Honda · United States")
-        shows("Model year: 1980 or 2010")
+        shows("Model year: 2003 or 2033")
         shows("Check digit: valid")
     }
 

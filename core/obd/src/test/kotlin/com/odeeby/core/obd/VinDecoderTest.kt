@@ -13,7 +13,7 @@ class VinDecoderTest {
         assertEquals("1HG", info.wmi)
         assertEquals("United States", info.country)
         assertEquals("Honda", info.manufacturer)
-        assertEquals(listOf(1980, 2010), info.modelYearCandidates)
+        assertEquals(listOf(2003, 2033), info.modelYearCandidates)
         assertTrue(info.checkDigitValid)
     }
 
