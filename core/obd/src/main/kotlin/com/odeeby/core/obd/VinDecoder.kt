@@ -15,6 +15,7 @@ data class VinInfo(
 /** SAE/ISO VIN decoding for the WMI, model-year cycle and check digit. */
 object VinDecoder {
     private val VALUES = buildMap {
+        ('0'..'9').forEach { digit -> put(digit, digit.digitToInt()) }
         "ABCDEFGH".forEachIndexed { index, character -> put(character, index + 1) }
         "JKLMN".forEachIndexed { index, character -> put(character, index + 1) }
         put('P', 6)
@@ -22,7 +23,7 @@ object VinDecoder {
         "STUVWXYZ".forEachIndexed { index, character -> put(character, index + 2) }
     }
     private val WEIGHTS = listOf(8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2)
-    private val YEAR_LETTERS = "ABCDEFGHJKLMNPRSTVWXY"
+    private const val YEAR_LETTERS = "ABCDEFGHJKLMNPRSTVWXY"
 
     fun decode(rawVin: String): VinInfo? {
         val vin = rawVin.trim().uppercase()
