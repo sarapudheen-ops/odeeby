@@ -39,7 +39,7 @@ class VinDecoderTest {
         assertNull(VinDecoder.decode("1HGCM82633A00435O"))
         assertNull(VinDecoder.decode("1HGCM82633A00435Q"))
 
-        val unknown = requireNotNull(VinDecoder.decode("ZZZZZZ1JZXW000001"))
+        val unknown = requireNotNull(VinDecoder.decode("0000001JZXW000001"))
         assertNull(unknown.manufacturer)
         assertNull(unknown.country)
     }

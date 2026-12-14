@@ -33,7 +33,7 @@ object VinDecoder {
             wmi = vin.take(3),
             country = countryOf(vin.take(1)),
             manufacturer = MANUFACTURERS[vin.take(3)],
-            modelYearCandidates = modelYears(vin[6]),
+            modelYearCandidates = modelYears(vin[9]),
             checkDigitValid = checkDigit(vin),
         )
     }
