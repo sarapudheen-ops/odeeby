@@ -72,6 +72,7 @@ dependencies {
     implementation(project(":core:obd"))
     implementation(project(":core:transport-bt"))
     implementation(project(":core:data"))
+    implementation(libs.kotlinx.serialization.json)
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

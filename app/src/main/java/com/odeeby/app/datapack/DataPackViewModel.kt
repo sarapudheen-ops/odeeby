@@ -11,6 +11,8 @@ import com.odeeby.core.obd.PidDefinition
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -18,6 +20,8 @@ import java.io.InputStream
 /** UI state for one active pack and its on-demand read results. */
 data class DataPackUiState(
     val busy: Boolean = false,
+    val running: Boolean = false,
+    val progress: Pair<Int, Int> = 0 to 0,
     val message: String? = null,
     val results: Map<String, String> = emptyMap(),
 )
@@ -25,6 +29,7 @@ data class DataPackUiState(
 class DataPackViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as OdeebyApp
     private val repository = app.dataPacks
+    private var guidedJob: Job? = null
     val active = repository.active
     private val _ui = MutableStateFlow(DataPackUiState())
     val ui: StateFlow<DataPackUiState> = _ui.asStateFlow()

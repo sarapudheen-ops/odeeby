@@ -44,7 +44,7 @@ class DataPackRepository(context: Context) {
                 temporary.delete()
             }
         }.getOrElse { error ->
-            ImportResult.Rejected(listOf(com.odeeby.core.obd.ImportError("$", error.message ?: "Could not save the data pack."))
+            ImportResult.Rejected(listOf(com.odeeby.core.obd.ImportError("$", error.message ?: "Could not save the data pack.")))
         }
     }
 
