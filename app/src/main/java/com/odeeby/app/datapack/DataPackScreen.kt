@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -28,6 +29,7 @@ import com.odeeby.app.ui.components.Tone
 import com.odeeby.app.ui.theme.Odeeby
 import com.odeeby.app.ui.theme.OdeebyType
 import com.odeeby.app.ui.theme.Space
+import com.odeeby.core.obd.DataPack
 import com.odeeby.core.obd.PidDefinition
 
 /** Imports, exports and exercises manufacturer packs without any cloud service. */
@@ -100,59 +102,73 @@ fun DataPackScreen(
                 )
             }
         } else {
-            item {
-                Text(
-                    "${pack.brand ?: "Generic"} · ${pack.provenance.source} · ${pack.provenance.license} · " +
-                        "${pack.provenance.verification}",
-                    style = OdeebyType.caption,
-                    color = Odeeby.colors.faint,
-                )
-            }
-            if (pack.pids.isNotEmpty()) {
-                item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(Space.snug)) {
-                        if (ui.running) {
-                            PrimaryButton(
-                                label = "Stop guided test",
-                                onClick = viewModel::stopGuidedTest,
-                                modifier = Modifier.weight(1f),
-                            )
-                        } else {
-                            PrimaryButton(
-                                label = "Run guided test",
-                                onClick = viewModel::runGuidedTest,
-                                enabled = connected && !ui.busy,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                    if (ui.running) {
-                        Spacer(Modifier.height(Space.snug))
-                        MeterBar(
-                            fraction = ui.progress.second.takeIf { it > 0 }?.let { ui.progress.first.toFloat() / it } ?: 0f,
-                            tone = Tone.Accent,
-                            height = 6.dp,
-                        )
-                    }
-                }
-                item { SectionLabel("Data-pack PIDs") }
-                items(pack.pids, key = { it.id }) { definition ->
-                    PidCard(
-                        definition = definition,
-                        result = ui.results[definition.id],
+            activeDataPack(
+                pack = pack,
+                ui = ui,
+                connected = connected,
+                onRun = viewModel::runGuidedTest,
+                onStop = viewModel::stopGuidedTest,
+                onRead = viewModel::read,
+            )
+        }
+    }
+}
+
+private fun LazyListScope.activeDataPack(
+    pack: DataPack,
+    ui: DataPackUiState,
+    connected: Boolean,
+    onRun: () -> Unit,
+    onStop: () -> Unit,
+    onRead: (PidDefinition) -> Unit,
+) {
+    item {
+        Text(
+            "${pack.brand ?: "Generic"} · ${pack.provenance.source} · ${pack.provenance.license} · " +
+                "${pack.provenance.verification}",
+            style = OdeebyType.caption,
+            color = Odeeby.colors.faint,
+        )
+    }
+    if (pack.pids.isNotEmpty()) {
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.snug)) {
+                if (ui.running) {
+                    PrimaryButton(label = "Stop guided test", onClick = onStop, modifier = Modifier.weight(1f))
+                } else {
+                    PrimaryButton(
+                        label = "Run guided test",
+                        onClick = onRun,
                         enabled = connected && !ui.busy,
-                        onRead = { viewModel.read(definition) },
+                        modifier = Modifier.weight(1f),
                     )
                 }
             }
-            if (pack.dtcs.isNotEmpty()) {
-                item { SectionLabel("Data-pack DTCs") }
-                items(pack.dtcs, key = { it.code }) { dtc ->
-                    OdeebyCard {
-                        MonoText(dtc.code, color = Odeeby.colors.primary)
-                        Text(dtc.description, style = OdeebyType.body, color = Odeeby.colors.text)
-                    }
-                }
+            if (ui.running) {
+                Spacer(Modifier.height(Space.snug))
+                MeterBar(
+                    fraction = ui.progress.second.takeIf { it > 0 }?.let { ui.progress.first.toFloat() / it } ?: 0f,
+                    tone = Tone.Accent,
+                    height = 6.dp,
+                )
+            }
+        }
+        item { SectionLabel("Data-pack PIDs") }
+        items(pack.pids, key = { it.id }) { definition ->
+            PidCard(
+                definition = definition,
+                result = ui.results[definition.id],
+                enabled = connected && !ui.busy,
+                onRead = { onRead(definition) },
+            )
+        }
+    }
+    if (pack.dtcs.isNotEmpty()) {
+        item { SectionLabel("Data-pack DTCs") }
+        items(pack.dtcs, key = { it.code }) { dtc ->
+            OdeebyCard {
+                MonoText(dtc.code, color = Odeeby.colors.primary)
+                Text(dtc.description, style = OdeebyType.body, color = Odeeby.colors.text)
             }
         }
     }
