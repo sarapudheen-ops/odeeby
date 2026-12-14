@@ -45,7 +45,7 @@ object VinDecoder {
     }
 
     private fun modelYears(code: Char): List<Int> {
-        if (code.isDigit()) return listOf(2001 + code.digitToInt(), 2031 + code.digitToInt())
+        if (code.isDigit()) return listOf(2000 + code.digitToInt(), 2030 + code.digitToInt())
         val index = YEAR_LETTERS.indexOf(code)
         if (index < 0) return emptyList()
         val first = 1980 + index
