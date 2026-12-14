@@ -3,7 +3,7 @@ package com.odeeby.core.obd
 /** Evaluates the deliberately small, non-executable data-pack arithmetic language. */
 object DataPidFormula {
     fun evaluate(formula: String, data: ByteArray): Double? {
-        if (data.isEmpty() || data.size > 8) return null
+        if (data.isEmpty()) return null
         val values = DoubleArray(8) { index -> if (index < data.size) data[index].toInt().and(0xFF).toDouble() else 0.0 }
         return try {
             val value = Parser(formula, values, data.size).parse()
