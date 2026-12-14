@@ -10,6 +10,8 @@ object DataPidFormula {
             value.takeIf { it.isFinite() }
         } catch (_: IllegalArgumentException) {
             null
+        } catch (_: IllegalStateException) {
+            null
         } catch (_: ArithmeticException) {
             null
         }

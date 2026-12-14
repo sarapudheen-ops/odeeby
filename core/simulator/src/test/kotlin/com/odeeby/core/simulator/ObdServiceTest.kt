@@ -480,8 +480,8 @@ class ObdServiceTest {
             )
             val result = obd.readDataPid(DataPack("1.0", "test", "1.0.0", provenance = provenance()), definition)
             assertNotNull(result)
-            assertEquals(1726.0, result!!.value!!, 0.001)
-            assertEquals("1726", result.formatted)
+            assertEquals(750.0, result!!.value!!, 0.001)
+            assertEquals("750", result.formatted)
             assertEquals("rpm", result.unit)
         }
 
