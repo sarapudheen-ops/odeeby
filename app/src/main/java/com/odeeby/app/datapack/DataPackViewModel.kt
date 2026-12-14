@@ -8,11 +8,11 @@ import com.odeeby.app.OdeebyApp
 import com.odeeby.core.obd.ImportResult
 import com.odeeby.core.obd.ObdService
 import com.odeeby.core.obd.PidDefinition
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
