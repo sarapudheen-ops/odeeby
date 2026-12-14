@@ -59,7 +59,6 @@ private enum class DatabaseTab(val label: String) { CATALOG("Catalog"), DTC("DTC
  */
 @Composable
 fun DatabaseScreen(
-    onBack: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: DatabaseViewModel = viewModel(),
 ) {

@@ -305,7 +305,7 @@ private fun TabContent(
             connected = connected,
             problem = ui.problem,
         )
-        AppTab.Database -> DatabaseScreen(onBack = { onNavigate(AppTab.Adapter) })
+        AppTab.Database -> DatabaseScreen()
     }
 }
 
