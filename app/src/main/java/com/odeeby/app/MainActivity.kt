@@ -7,7 +7,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -74,22 +73,15 @@ import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        Log.i(STARTUP_TAG, "diagnostic-v1: onCreate entered")
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        Log.i(STARTUP_TAG, "diagnostic-v1: installing Compose content")
         setContent {
-            Log.i(STARTUP_TAG, "diagnostic-v1: content lambda entered")
             OdeebyTheme {
-                Log.i(STARTUP_TAG, "diagnostic-v1: theme entered")
                 Surface(modifier = Modifier.fillMaxSize(), color = Odeeby.colors.background) {
-                    Log.i(STARTUP_TAG, "diagnostic-v1: before app content")
                     OdeebyAppContent()
-                    Log.i(STARTUP_TAG, "diagnostic-v1: after app content")
                 }
             }
         }
-        Log.i(STARTUP_TAG, "diagnostic-v1: setContent returned")
     }
 }
 
@@ -105,10 +97,8 @@ class MainActivity : ComponentActivity() {
  */
 @Composable
 private fun OdeebyAppContent(viewModel: AdapterViewModel = viewModel()) {
-    Log.i(STARTUP_TAG, "diagnostic-v1: app content entered")
     var tab by rememberSaveable { mutableStateOf(AppTab.Adapter) }
     val ui by viewModel.ui.collectAsStateWithLifecycle()
-    Log.i(STARTUP_TAG, "diagnostic-v1: UI state collected")
     val context = LocalContext.current
 
     // Opening the Vehicle tab starts the identity/DTC read once per opening,
@@ -150,13 +140,11 @@ private fun OdeebyAppContent(viewModel: AdapterViewModel = viewModel()) {
             .fillMaxSize()
             .background(Odeeby.colors.background),
     ) {
-        Log.i(STARTUP_TAG, "diagnostic-v1: before header")
         OdeebyHeader(
             tab = tab,
             connected = connected,
             adapterName = ui.adapter.identity?.name,
         )
-        Log.i(STARTUP_TAG, "diagnostic-v1: after header")
         Box(Modifier.weight(1f)) {
             AnimatedContent(
                 targetState = tab,
@@ -188,7 +176,6 @@ private fun OdeebyHeader(
     connected: Boolean,
     adapterName: String?,
 ) {
-    Log.i(STARTUP_TAG, "diagnostic-v1: header entered for ${tab.label}")
     val statusPadding = WindowInsets.statusBars.asPaddingValues()
     Column(
         Modifier
@@ -247,7 +234,6 @@ private fun TabContent(
     ui: AdapterUiState,
     onNavigate: (AppTab) -> Unit,
 ) {
-    Log.i(STARTUP_TAG, "diagnostic-v1: tab content entered for ${tab.label}")
     val context = LocalContext.current
     val connected = ui.adapter.link == LinkState.CONNECTED
     when (tab) {
@@ -323,7 +309,6 @@ private fun TabContent(
     }
 }
 
-private const val STARTUP_TAG = "OdeebyStartup"
 private const val POLL_INTERVAL_MS = 2_000L
 
 internal fun bluetoothPermissionsFor(sdkInt: Int): List<String> = buildList {
