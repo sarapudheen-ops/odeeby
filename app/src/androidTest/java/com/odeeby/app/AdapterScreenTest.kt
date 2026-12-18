@@ -120,4 +120,60 @@ class AdapterScreenTest {
         compose.onNodeWithText("Connect").performClick()
         assert(connectedTo == "00:1D:A5:68:98:8B") { "Connect must pass the chosen address" }
     }
+
+    @Test
+    fun connected_actions_fit() {
+        compose.setContent {
+            OdeebyTheme {
+                AdapterScreen(
+                    state = AdapterState(link = LinkState.CONNECTED),
+                    list = AdapterList(candidates = emptyList(), scanning = false, problem = null, bluetoothReady = true),
+                    busy = false,
+                    actions = AdapterActions(
+                        onRefresh = {},
+                        onScan = {},
+                        onConnect = {},
+                        onDisconnect = {},
+                        onSelfTest = {},
+                        onTerminal = {},
+                        onVehicle = {},
+                        onDatabase = {},
+                    ),
+                )
+            }
+        }
+        scrollTo("Vehicle")
+        compose.onNodeWithText("Vehicle").assertIsDisplayed()
+        scrollTo("Terminal")
+        compose.onNodeWithText("Terminal").assertIsDisplayed()
+        scrollTo("Disconnect")
+        compose.onNodeWithText("Disconnect").assertIsDisplayed()
+    }
+
+    @Test
+    fun scanning_can_be_stopped() {
+        var stopScan = false
+        compose.setContent {
+            OdeebyTheme {
+                AdapterScreen(
+                    state = AdapterState(link = LinkState.DISCONNECTED),
+                    list = AdapterList(candidates = emptyList(), scanning = true, problem = null, bluetoothReady = true),
+                    busy = false,
+                    actions = AdapterActions(
+                        onRefresh = {},
+                        onScan = { stopScan = true },
+                        onConnect = {},
+                        onDisconnect = {},
+                        onSelfTest = {},
+                        onTerminal = {},
+                        onVehicle = {},
+                        onDatabase = {},
+                    ),
+                )
+            }
+        }
+        scrollTo("Stop scan")
+        compose.onNodeWithText("Stop scan").performClick()
+        assert(stopScan) { "the scanning action must offer Stop scan" }
+    }
 }

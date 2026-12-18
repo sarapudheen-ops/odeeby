@@ -1,5 +1,9 @@
 package com.odeeby.core.obd
 
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import java.math.BigDecimal
+
 /**
  * Read-only OBD-II (SAE J1979) interrogation built on a live [AdapterSession].
  *
@@ -70,6 +74,8 @@ class ObdService(
         val calibrationVerificationNumbers: List<String>,
         val ecuName: String?,
         val supportedInfoTypes: Set<Int>,
+        /** True when no ECU answered the mode 09 capability request. */
+        val readFailed: Boolean = false,
     )
 
     /** A decode that could not be trusted, surfaced instead of guessed at. */
@@ -89,6 +95,12 @@ class ObdService(
     private val bus: BusFamily get() = session.activeBus
 
     private val canBus: Boolean get() = bus.framing == BusFraming.CAN
+
+    /** Prevents self-tests and terminal commands from interleaving with this read operation. */
+    suspend fun <T> withExclusiveAccess(block: suspend () -> T): T = session.withExclusiveAccess {
+        session.restoreTerminalStateIfNeeded()
+        block()
+    }
 
     // ------------------------------------------------------------- PIDs ----
 
@@ -125,6 +137,44 @@ class ObdService(
 
     /** Reads several PIDs in order, skipping the ones the car does not answer. */
     suspend fun readPids(pids: List<Int>): List<PidValue> = pids.mapNotNull { readPid(it) }
+
+    /** Reads one manufacturer data-pack PID and restores the previous adapter state. */
+    suspend fun readDataPid(pack: DataPack, definition: PidDefinition): PidValue? {
+        val module = definition.ecu?.let { id -> pack.modules.firstOrNull { it.id == id } ?: return null }
+        val previousProtocol = session.protocol.value
+        try {
+            val protocol = module?.protocol?.let { Protocols.byId(it) }
+            if (module?.protocol != null && protocol == null) return null
+            val protocolReady = protocol == null || protocol.id == previousProtocol?.id ||
+                session.selectProtocol(protocol).acknowledged
+            val headerReady = module == null || session.setHeader(module.address).acknowledged
+            if (!protocolReady || !headerReady) return null
+            val pid = definition.pid.toInt(16)
+            val payload = when (definition.mode) {
+                "01" -> readPidPayload(0x01, pid)
+                "02" -> readMode02Payload(frame = 0, pid = pid)
+                "22" -> readUdsPayload(pid)
+                else -> null
+            } ?: return null
+            val data = if (payload.size >= definition.bytes) payload.copyOfRange(0, definition.bytes) else null
+            val value = data?.let { DataPidFormula.evaluate(definition.formula, it) } ?: return null
+            return PidValue(
+                pid = pid,
+                name = definition.name,
+                value = value,
+                unit = definition.unit.orEmpty(),
+                raw = data,
+                formatted = BigDecimal.valueOf(value).stripTrailingZeros().toPlainString(),
+            )
+        } finally {
+            withContext(NonCancellable) {
+                session.restoreNeutralState()
+                if (previousProtocol != null && previousProtocol.id != session.protocol.value?.id) {
+                    session.selectProtocol(previousProtocol)
+                }
+            }
+        }
+    }
 
     /**
      * Mode 01 PID 01: MIL, DTC count and readiness from one ECU.
@@ -265,7 +315,7 @@ class ObdService(
     }
 
     private suspend fun mode06BitmapAnswers(base: Int): List<EcuAnswer> =
-        request("06%02X".format(base)).answersWithService(0x46).filter {
+        mode06Request("06%02X".format(base)).answersWithService(0x46).filter {
             it.payload.size >= 6 && (it.payload[1].toInt() and 0xFF) == base
         }
 
@@ -277,7 +327,7 @@ class ObdService(
     suspend fun mode06Tests(obdMid: Int): List<Mode06Result> {
         require(obdMid in 0..0xFF) { "OBD MID out of range: $obdMid" }
         if (!canBus) return emptyList()
-        val answers = request("06%02X".format(obdMid)).answersWithService(0x46).filter {
+        val answers = mode06Request("06%02X".format(obdMid)).answersWithService(0x46).filter {
             it.payload.size >= 2 && (it.payload[1].toInt() and 0xFF) == obdMid
         }
         return answers.flatMap { answer ->
@@ -304,7 +354,15 @@ class ObdService(
      * the multi-message answer gets a longer timeout.
      */
     suspend fun vehicleInfo(): VehicleInfo {
-        val supported = mode09SupportedTypes()
+        val supported = mode09SupportedTypes() ?: return VehicleInfo(
+            vin = null,
+            vinEcuId = null,
+            calibrationIds = emptyList(),
+            calibrationVerificationNumbers = emptyList(),
+            ecuName = null,
+            supportedInfoTypes = emptySet(),
+            readFailed = true,
+        )
         val timeout = if (canBus) DEFAULT_TIMEOUT_MS else LEGACY_TIMEOUT_MS
         val vin = if (0x02 in supported) vinFromChunks(mode09Chunks(0x02, timeout)) else null
         return VehicleInfo(
@@ -360,11 +418,11 @@ class ObdService(
      * identity items are read from that module and its bitmap is the one that
      * describes them.
      */
-    private suspend fun mode09SupportedTypes(): Set<Int> {
+    private suspend fun mode09SupportedTypes(): Set<Int>? {
         val answers = request("0900").answersWithService(0x49)
             .filter { it.payload.size >= 6 && (it.payload[1].toInt() and 0xFF) == 0x00 }
         val answer = answers.firstOrNull { it.ecuId == preferredEcu } ?: answers.firstOrNull()
-            ?: return DEFAULT_INFO_TYPES
+            ?: return null
         val bitmap = answer.payload.copyOfRange(2, 6)
         val types = sortedSetOf<Int>()
         for (bit in 0 until 32) {
@@ -420,14 +478,34 @@ class ObdService(
 
     // --------------------------------------------------------- plumbing ----
 
+    /** Unlike a clean NO DATA answer, transport and adapter failures must reach the UI. */
+    private suspend fun mode06Request(text: String): AssembledResponse {
+        val result = session.sendRaw(text)
+        if (result.timedOut) error("Mode 06 request $text timed out")
+        if (result.unsupported) error("The adapter does not support mode 06 request $text")
+        val response = ResponseAssembler.assemble(result.lines, bus)
+        val failure = response.status.firstOrNull { line ->
+            val status = line.text.uppercase()
+            status != "NO DATA" && status != "OK" && !status.startsWith("SEARCHING")
+        }
+        if (failure != null) error("Mode 06 request $text failed: ${failure.text}")
+        if (!response.hasAnswer && response.rejected.isNotEmpty()) {
+            error("Mode 06 request $text was rejected: ${response.rejected.first().reason ?: "invalid response"}")
+        }
+        return response
+    }
+
     /** Sends one request and assembles the answer for the active bus. */
     private suspend fun request(text: String, timeoutMs: Long = DEFAULT_TIMEOUT_MS): AssembledResponse {
         val slow = timeoutMs > DEFAULT_TIMEOUT_MS
         if (slow) session.raiseTimeout()
-        val result = session.sendRaw(text, timeoutMs)
-        if (slow) session.restoreDefaultTimeout()
-        if (result.unsupported) return AssembledResponse.EMPTY
-        return ResponseAssembler.assemble(result.lines, bus)
+        try {
+            val result = session.sendRaw(text, timeoutMs)
+            if (result.unsupported) return AssembledResponse.EMPTY
+            return ResponseAssembler.assemble(result.lines, bus)
+        } finally {
+            if (slow) withContext(NonCancellable) { session.restoreDefaultTimeout() }
+        }
     }
 
     /** Sends one PID request and returns the data bytes after service and PID. */
@@ -437,6 +515,17 @@ class ObdService(
         }
         val chosen = answers.firstOrNull { it.ecuId == preferredEcu } ?: answers.firstOrNull() ?: return null
         return ObdDecode.stripEcho(chosen.payload, 2)
+    }
+
+    /** Sends a UDS ReadDataByIdentifier request and returns the DID's data bytes. */
+    private suspend fun readUdsPayload(did: Int): ByteArray? {
+        val answers = request("22%04X".format(did)).answersWithService(0x62).filter {
+            it.payload.size >= 3 &&
+                (it.payload[1].toInt() and 0xFF) == (did ushr 8 and 0xFF) &&
+                (it.payload[2].toInt() and 0xFF) == (did and 0xFF)
+        }
+        val chosen = answers.firstOrNull { it.ecuId == preferredEcu } ?: answers.firstOrNull() ?: return null
+        return chosen.payload.copyOfRange(3, chosen.payload.size)
     }
 
     /** Sends "02 <pid> <frame>" and returns the data bytes after the echo. */

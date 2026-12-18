@@ -64,6 +64,30 @@ class PidFormTest {
     }
 
     @Test
+    fun `clear actions remove stored numeric metadata explicitly`() {
+        val existing = PidDetails(
+            unit = 14,
+            multiplier = 0.25,
+            divisor = 2.0,
+            offset = -1.0,
+            minimum = 0.0,
+            maximum = 100.0,
+        )
+        val record = PidForm(
+            command = "010C",
+            name = "Engine speed",
+            clearFields = PidNumericField.entries.toSet(),
+        ).toRecord(profile, seq = 0, existing = existing)
+
+        assertNull(record.details.unit)
+        assertNull(record.details.multiplier)
+        assertNull(record.details.divisor)
+        assertNull(record.details.offset)
+        assertNull(record.details.minimum)
+        assertNull(record.details.maximum)
+    }
+
+    @Test
     fun `a new pid with every numeric box blank has no metadata`() {
         val record = PidForm(command = "010C", name = "Engine speed").toRecord(profile, seq = -1)
 

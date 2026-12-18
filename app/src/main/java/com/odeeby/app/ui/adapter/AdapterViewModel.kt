@@ -68,6 +68,11 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
                 _ui.value = _ui.value.copy(busy = working)
             }
         }
+        viewModelScope.launch {
+            discovery.problem.collect { message ->
+                _ui.value = _ui.value.copy(problem = message)
+            }
+        }
         refresh()
     }
 
@@ -85,7 +90,11 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun scan() {
-        discovery.startBleScan()
+        if (_ui.value.scanning) {
+            discovery.stopBleScan()
+        } else {
+            discovery.startBleScan()
+        }
         _ui.value = _ui.value.copy(scanning = discovery.scanning.value, problem = discovery.problem.value)
     }
 
@@ -140,7 +149,7 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             appendTerminal(TerminalLine("> ${submission.command}", TerminalLine.Kind.SENT))
             appendTerminal(TerminalLine(terminalGate.describe(submission.command), TerminalLine.Kind.NOTE))
-            val result = runCatching { session.sendRaw(submission.command) }.getOrNull()
+            val result = runCatching { session.sendTerminal(submission.command) }.getOrNull()
             if (result == null) {
                 appendTerminal(TerminalLine("no answer", TerminalLine.Kind.NOTE))
                 return@launch

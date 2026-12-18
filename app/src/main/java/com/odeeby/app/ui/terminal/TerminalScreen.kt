@@ -36,10 +36,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import com.odeeby.app.ui.components.GhostButton
 import com.odeeby.app.ui.components.OdeebyIcon
 import com.odeeby.app.ui.components.OdeebyIconView
 import com.odeeby.app.ui.components.SectionLabel
@@ -266,7 +270,8 @@ private fun Composer(
                             Odeeby.colors.surfaceRaised
                         },
                     )
-                    .clickableIf(connected && input.isNotBlank(), onSend),
+                    .semantics { contentDescription = "Send command" }
+                    .clickableIf(connected && input.isNotBlank(), onSend, role = Role.Button),
                 contentAlignment = Alignment.Center,
             ) {
                 OdeebyIconView(
@@ -289,16 +294,8 @@ private fun Composer(
 @Composable
 private fun TerminalLink(label: String, enabled: Boolean, onClick: () -> Unit) {
     // Protocol text: adapter commands are upper case on the wire.
-    Text(
-        text = label.uppercase(),
-        style = OdeebyType.sectionLabel,
-        color = if (enabled) Odeeby.colors.primary else Odeeby.colors.faint,
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .clickableIf(enabled, onClick)
-            .padding(vertical = 6.dp, horizontal = 2.dp),
-    )
+    GhostButton(label = label.uppercase(), onClick = onClick, enabled = enabled)
 }
 
-private fun Modifier.clickableIf(enabled: Boolean, onClick: () -> Unit): Modifier =
-    if (enabled) clickable(onClick = onClick) else this
+private fun Modifier.clickableIf(enabled: Boolean, onClick: () -> Unit, role: Role? = null): Modifier =
+    if (enabled) clickable(onClick = onClick, role = role) else this

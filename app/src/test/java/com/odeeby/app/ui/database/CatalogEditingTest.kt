@@ -134,6 +134,13 @@ class CatalogEditingTest {
         assertEquals("the write must keep its own profile", profileB.docKey, store.saved.toList().single().docKey)
         assertEquals(profileB.shard, store.saved.toList().single().shard)
         assertEquals("navigation must not be undone by the save", profileA, editing.ui.value.selection.profile)
+        awaitUntil { editing.ui.value.pids.isNotEmpty() }
+        assertEquals(
+            "B's saved rows must never be published beneath A's heading",
+            listOf("From A"),
+            editing.ui.value.pids.map { it.name },
+        )
+        assertEquals(listOf(profileA.docKey), editing.ui.value.pids.map { it.docKey }.distinct())
     }
 
     @Test
@@ -148,6 +155,7 @@ class CatalogEditingTest {
 
         awaitUntil { editing.ui.value.message != null }
         assertEquals("Divisor must not be zero.", editing.ui.value.message)
+        awaitUntil { !editing.ui.value.saving }
         assertFalse("a rejected save must not report success", saved.get())
         assertEquals("the selection must be untouched", profileA, editing.ui.value.selection.profile)
         assertTrue("nothing may reach the store", store.saved.isEmpty())
@@ -200,6 +208,32 @@ class CatalogEditingTest {
         assertEquals(2.0, written.divisor!!, 0.0)
     }
 
+    @Test
+    fun `saving a pid preserves the active filter`() {
+        val store = BlockingStore().apply { putPid(profileA, name = "Engine speed") }
+        val editing = editingOf(store)
+        editing.selectProfile(profileA)
+        awaitUntil { editing.ui.value.pids.isNotEmpty() }
+        editing.filterPids("rpm")
+        awaitUntil { editing.ui.value.pidQuery == "rpm" }
+
+        editing.savePid(null, PidForm(command = "010C", name = "Engine speed"))
+        awaitUntil { store.saved.isNotEmpty() && store.pidFilters.lastOrNull() == "rpm" }
+
+        assertEquals("rpm", editing.ui.value.pidQuery)
+        assertEquals("rpm", store.pidFilters.last())
+    }
+
+    @Test
+    fun `dtc results keep the executed query and expose a genuine empty result`() {
+        val editing = editingOf(BlockingStore())
+        editing.findDtc("p0301")
+        awaitUntil { editing.ui.value.dtcQuery == "P0301" && !editing.ui.value.loading }
+
+        assertEquals("P0301", editing.ui.value.dtcQuery)
+        assertTrue("the completed lookup has no descriptions", editing.ui.value.dtcResults.isEmpty())
+    }
+
     private fun editingOf(store: CatalogStore) = CatalogEditing(store, scope, Dispatchers.Default)
 
     private fun ProfileSummary.key(): Pair<Int, String> = shard to docKey
@@ -220,6 +254,7 @@ class CatalogEditingTest {
         val started: MutableSet<Pair<Int, String>> = ConcurrentHashMap.newKeySet()
         val finished: MutableSet<Pair<Int, String>> = ConcurrentHashMap.newKeySet()
         val saved = java.util.Collections.synchronizedList(mutableListOf<PidRecord>())
+        val pidFilters = java.util.Collections.synchronizedList(mutableListOf<String>())
         val inside = AtomicInteger(0)
         val brands = java.util.Collections.synchronizedList(mutableListOf<String>())
 
@@ -251,6 +286,7 @@ class CatalogEditingTest {
 
         override fun pids(shard: Int, docKey: String, filter: String): List<PidRecord> {
             val key = shard to docKey
+            pidFilters += filter
             inside.incrementAndGet()
             try {
                 started += key

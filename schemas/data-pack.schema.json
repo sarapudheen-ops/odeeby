@@ -42,6 +42,7 @@
   },
   "$defs": {
     "pid": {
+      "$comment": "The importer also rejects duplicate ids and minValue > maxValue.",
       "type": "object",
       "required": ["id", "mode", "pid", "name", "bytes", "formula", "provenance"],
       "additionalProperties": false,
@@ -52,12 +53,22 @@
         "name": { "type": "string", "minLength": 1 },
         "unit": { "type": "string" },
         "bytes": { "type": "integer", "minimum": 1, "maximum": 8 },
-        "formula": { "type": "string", "minLength": 1 },
+        "formula": { "type": "string", "minLength": 1, "pattern": "^[A-H0-9+\\-*/().\\s]+$" },
         "ecu": { "type": "string" },
         "minValue": { "type": "number" },
         "maxValue": { "type": "number" },
         "provenance": { "$ref": "#/$defs/provenance" }
-      }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "mode": { "enum": ["01", "02"] } } },
+          "then": { "properties": { "pid": { "pattern": "^[0-9A-Fa-f]{2}$" } } }
+        },
+        {
+          "if": { "properties": { "mode": { "const": "22" } } },
+          "then": { "properties": { "pid": { "pattern": "^[0-9A-Fa-f]{4}$" } } }
+        }
+      ]
     },
     "dtc": {
       "type": "object",

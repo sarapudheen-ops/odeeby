@@ -2,7 +2,6 @@ package com.odeeby.app.ui.diagnostics
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -18,16 +17,19 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.odeeby.app.diagnostics.DiagnosticsRepository
+import com.odeeby.app.diagnostics.DiagnosticsRepository.ReadSection
 import com.odeeby.app.diagnostics.DiagnosticsRepository.Snapshot
 import com.odeeby.app.ui.components.CardHeading
 import com.odeeby.app.ui.components.EmptyNote
 import com.odeeby.app.ui.components.Gauge
+import com.odeeby.app.ui.components.GhostButton
 import com.odeeby.app.ui.components.HairLine
 import com.odeeby.app.ui.components.LabelValueRow
 import com.odeeby.app.ui.components.MeterBar
@@ -47,6 +49,7 @@ import com.odeeby.app.ui.theme.OdeebyType
 import com.odeeby.app.ui.theme.Space
 import com.odeeby.core.obd.ObdPids
 import com.odeeby.core.obd.PidValue
+import com.odeeby.core.obd.VinDecoder
 
 /**
  * The first real diagnostic screen: what the car is, what it reports, and the
@@ -173,23 +176,12 @@ private fun LinkStrip(
 
 @Composable
 private fun RefreshAction(connected: Boolean, reading: Boolean, onRefresh: () -> Unit) {
-    val enabled = connected && !reading
-    val tint = if (enabled) Odeeby.colors.primary else Odeeby.colors.faint
-    Row(
-        modifier = Modifier
-            .clip(RoundedCornerShape(Corners.pill))
-            .clickable(enabled = enabled, onClick = onRefresh)
-            .padding(horizontal = 2.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        OdeebyIconView(OdeebyIcon.Refresh, tint = tint, size = 15.dp, strokeWidth = 2.dp)
-        Text(
-            text = if (reading) "Reading…" else "Read again",
-            style = OdeebyType.button,
-            color = tint,
-        )
-    }
+    GhostButton(
+        label = if (reading) "Reading…" else "Read again",
+        onClick = onRefresh,
+        enabled = connected && !reading,
+        icon = OdeebyIcon.Refresh,
+    )
 }
 
 @Composable
@@ -244,8 +236,11 @@ private fun CheckEngineCard(snapshot: Snapshot) {
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "${snapshot.storedCodes.size} stored · ${snapshot.pendingCodes.size} pending · " +
-                        "${snapshot.permanentCodes.size} permanent",
+                    listOf(
+                        codeSummary(snapshot, ReadSection.STORED_CODES, "stored", snapshot.storedCodes.size),
+                        codeSummary(snapshot, ReadSection.PENDING_CODES, "pending", snapshot.pendingCodes.size),
+                        codeSummary(snapshot, ReadSection.PERMANENT_CODES, "permanent", snapshot.permanentCodes.size),
+                    ).joinToString(" · "),
                     style = OdeebyType.caption,
                     color = if (mil == true) colors.content else Odeeby.colors.dim,
                 )
@@ -273,6 +268,9 @@ private fun CheckEngineCard(snapshot: Snapshot) {
         }
     }
 }
+
+private fun codeSummary(snapshot: Snapshot, section: ReadSection, label: String, count: Int): String =
+    if (section in snapshot.failedReads) "$label unavailable" else "$count $label"
 
 /**
  * Every monitor the ECU reported, supported or not.
@@ -578,10 +576,18 @@ private fun FreezeFrameCard(snapshot: Snapshot) {
 
 @Composable
 private fun Mode06Card(snapshot: Snapshot) {
-    if (snapshot.mode06.isEmpty()) return
+    if (snapshot.mode06.isEmpty() && snapshot.mode06Problem == null) return
     OdeebyListCard {
         Column(Modifier.padding(Space.body)) {
             CardHeading("On-board monitor tests (mode 06)", trailing = "${snapshot.mode06.size}")
+        }
+        snapshot.mode06Problem?.let { problem ->
+            Text(
+                text = problem,
+                style = OdeebyType.caption,
+                color = Odeeby.colors.warn,
+                modifier = Modifier.padding(horizontal = Space.body, vertical = 9.dp),
+            )
         }
         snapshot.mode06.forEachIndexed { index, test ->
             if (index > 0) HairLine(Modifier.padding(horizontal = Space.body))
@@ -617,21 +623,48 @@ private fun ModuleInfoCard(snapshot: Snapshot) {
 
 @Composable
 private fun VehicleCard(snapshot: Snapshot) {
+    val supported = if (ReadSection.SUPPORTED_PIDS in snapshot.failedReads) {
+        "PIDs unavailable"
+    } else {
+        "${snapshot.supported.size} PIDs supported"
+    }
     OdeebyCard {
         CardHeading("Vehicle")
         Spacer(Modifier.height(Space.card))
         MonoText(
-            text = snapshot.vin?.let { "VIN $it" } ?: "VIN not reported",
+            text = when {
+                ReadSection.VEHICLE_INFO in snapshot.failedReads -> "VIN read failed"
+                snapshot.vin != null -> "VIN ${snapshot.vin}"
+                else -> "VIN not reported"
+            },
             style = OdeebyType.mono.copy(fontWeight = FontWeight.Bold),
             color = Odeeby.colors.text,
         )
         Spacer(Modifier.height(Space.snug))
         Text(
-            "${snapshot.supported.size} PIDs supported" +
-                (snapshot.lastReadAtMs?.let { " · read at ${clockText(it)}" } ?: ""),
+            supported + (snapshot.lastReadAtMs?.let { " · read at ${clockText(it)}" } ?: ""),
             style = OdeebyType.caption,
             color = Odeeby.colors.faint,
         )
+        val vinInfo = remember(snapshot.vin) { snapshot.vin?.let(VinDecoder::decode) }
+        if (vinInfo != null && ReadSection.VEHICLE_INFO !in snapshot.failedReads) {
+            Spacer(Modifier.height(Space.snug))
+            Text(
+                "${vinInfo.manufacturer ?: "Manufacturer unknown"} · ${vinInfo.country ?: "Country unknown"}",
+                style = OdeebyType.caption,
+                color = Odeeby.colors.dim,
+            )
+            Text(
+                "Model year: ${vinInfo.modelYearText.ifEmpty { "unknown" }}",
+                style = OdeebyType.caption,
+                color = Odeeby.colors.dim,
+            )
+            Text(
+                "Check digit: ${if (vinInfo.checkDigitValid) "valid" else "invalid"}",
+                style = OdeebyType.caption,
+                color = if (vinInfo.checkDigitValid) Odeeby.colors.dim else Odeeby.colors.danger,
+            )
+        }
     }
 }
 

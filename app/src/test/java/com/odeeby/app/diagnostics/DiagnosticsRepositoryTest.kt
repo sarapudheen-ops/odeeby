@@ -91,11 +91,101 @@ class DiagnosticsRepositoryTest {
             assertEquals(1, snapshot.mode06.size)
             assertEquals(0x01, snapshot.mode06.single().obdMid)
             assertEquals("7E8", snapshot.mode06.single().ecuId)
-            assertTrue(snapshot.mode06.single().label.startsWith("MID 01 · TID 01 · 100"))
+            assertEquals("MID 01 · TID 01 · 100 km/h (limits 80..200 km/h) · ECU 7E8", snapshot.mode06.single().label)
             // Mode 09: calibration ID, CVN and ECU name.
             assertEquals(listOf("CAL-001"), snapshot.calibrationIds)
             assertEquals(listOf("12345678"), snapshot.calibrationVerificationNumbers)
             assertEquals("ECM", snapshot.ecuName)
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun `failed reads keep valid values and are marked unavailable`() = runTest {
+        lateinit var ecu: ObdEcu
+        val fake = FakeAdapter(
+            ecuFactory = { selection ->
+                ecu = ObdEcu(protocolId = "elm-${selection.atSp.lowercase()}")
+                listOf(ecu)
+            },
+        )
+        val (repository, session) = repositoryFor(fake)
+        try {
+            repository.readIdentityAndCodes()
+            val original = repository.snapshot.value
+            assertTrue(original.supported.isNotEmpty())
+            assertNotNull(original.vin)
+            assertTrue(original.storedCodes.isNotEmpty())
+
+            ecu.supportedPidsAvailable = false
+            ecu.vehicleInfoAvailable = false
+            ecu.storedCodesAvailable = false
+            repository.readIdentityAndCodes()
+
+            val snapshot = repository.snapshot.value
+            assertEquals(original.supported, snapshot.supported)
+            assertEquals(original.vin, snapshot.vin)
+            assertEquals(original.storedCodes, snapshot.storedCodes)
+            assertEquals(
+                setOf(
+                    DiagnosticsRepository.ReadSection.SUPPORTED_PIDS,
+                    DiagnosticsRepository.ReadSection.VEHICLE_INFO,
+                    DiagnosticsRepository.ReadSection.STORED_CODES,
+                ),
+                snapshot.failedReads,
+            )
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun `a pid that stops answering becomes a dash instead of a stale value`() = runTest {
+        lateinit var ecu: ObdEcu
+        val fake = FakeAdapter(
+            ecuFactory = { selection ->
+                ecu = ObdEcu(protocolId = "elm-${selection.atSp.lowercase()}")
+                listOf(ecu)
+            },
+        )
+        val (repository, session) = repositoryFor(fake)
+        val requested = listOf(0x0C, 0x0D)
+        try {
+            repository.readLiveValues(requested)
+            assertEquals(requested.toSet(), repository.snapshot.value.values.keys)
+
+            ecu.unansweredPids = setOf(0x0C)
+            repository.readLiveValues(requested)
+            assertEquals(setOf(0x0D), repository.snapshot.value.values.keys)
+
+            val lastAnswer = repository.snapshot.value.lastReadAtMs
+            ecu.unansweredPids = requested.toSet()
+            repository.readLiveValues(requested)
+            assertTrue(repository.snapshot.value.values.keys.none { it in requested })
+            assertEquals("silence must not advance the answer timestamp", lastAnswer, repository.snapshot.value.lastReadAtMs)
+        } finally {
+            session.close()
+        }
+    }
+
+    @Test
+    fun `missing mode 06 results are reported instead of looking like no tests`() = runTest {
+        val fake = FakeAdapter(
+            ecuFactory = { selection ->
+                listOf(
+                    ObdEcu(protocolId = "elm-${selection.atSp.lowercase()}").apply {
+                        mode06ResultsAvailable = false
+                    },
+                )
+            },
+        )
+        val (repository, session) = repositoryFor(fake)
+        try {
+            repository.readIdentityAndCodes()
+            val snapshot = repository.snapshot.value
+            assertTrue(snapshot.mode06.isEmpty())
+            assertEquals("Mode 06 results could not be read for MID 01.", snapshot.mode06Problem)
         } finally {
             session.close()
         }

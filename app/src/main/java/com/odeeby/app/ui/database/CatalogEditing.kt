@@ -63,15 +63,15 @@ class CatalogEditing(
     }
 
     fun filterBrands(query: String): Job {
-        val ticket = applyTickets()
+        val ticket = applyTickets { it.copy(brandQuery = query) }
         return query(ticket) {
             val brands = catalog.brands(query)
-            _ui.update { it.copy(brands = brands) }
+            commitIfCurrent(ticket) { it.copy(brands = brands) }
         }
     }
 
     fun filterModels(query: String): Job {
-        val ticket = applyTickets()
+        val ticket = applyTickets { it.copy(modelQuery = query) }
         return query(ticket) {
             val brand = _ui.value.selection.brand ?: return@query
             val models = catalog.models(brand.id, query)
@@ -80,7 +80,7 @@ class CatalogEditing(
     }
 
     fun filterPids(query: String): Job {
-        val ticket = applyTickets()
+        val ticket = applyTickets { it.copy(pidQuery = query) }
         return query(ticket) {
             val profile = _ui.value.selection.profile ?: return@query
             val pids = catalog.pids(profile.shard, profile.docKey, query)
@@ -90,7 +90,14 @@ class CatalogEditing(
 
     fun selectBrand(brand: Brand): Job {
         val ticket = applyTickets {
-            it.copy(selection = CatalogSelection(brand = brand), models = emptyList(), profiles = emptyList(), pids = emptyList())
+            it.copy(
+                selection = CatalogSelection(brand = brand),
+                modelQuery = "",
+                pidQuery = "",
+                models = emptyList(),
+                profiles = emptyList(),
+                pids = emptyList(),
+            )
         }
         return query(ticket) {
             val models = catalog.models(brand.id, "")
@@ -103,6 +110,7 @@ class CatalogEditing(
         val ticket = applyTickets {
             it.copy(
                 selection = CatalogSelection(brand = brand, model = model),
+                pidQuery = "",
                 profiles = emptyList(),
                 pids = emptyList(),
             )
@@ -154,12 +162,12 @@ class CatalogEditing(
 
     fun addBrand(name: String, onSuccess: () -> Unit = {}): Job = edit(onSuccess) {
         catalog.addBrand(name)
-        _ui.update { it.copy(stats = catalog.stats(), brands = catalog.brands("")) }
+        _ui.update { it.copy(stats = catalog.stats(), brands = catalog.brands(it.brandQuery)) }
     }
 
     fun renameBrand(brand: Brand, name: String, onSuccess: () -> Unit = {}): Job = edit(onSuccess) {
         catalog.renameBrand(brand.id, name)
-        _ui.update { it.copy(stats = catalog.stats(), brands = catalog.brands("")) }
+        _ui.update { it.copy(stats = catalog.stats(), brands = catalog.brands(it.brandQuery)) }
     }
 
     fun addModel(name: String, onSuccess: () -> Unit = {}): Job {
@@ -167,7 +175,7 @@ class CatalogEditing(
         return edit(onSuccess) {
             requireNotNull(brand) { "Choose a brand first." }
             catalog.addModel(brand.id, name)
-            _ui.update { it.copy(models = catalog.models(brand.id, ""), stats = catalog.stats()) }
+            _ui.update { it.copy(models = catalog.models(brand.id, it.modelQuery), stats = catalog.stats()) }
         }
     }
 
@@ -175,7 +183,7 @@ class CatalogEditing(
         catalog.renameModel(model.id, name)
         _ui.update { state ->
             val brand = state.selection.brand
-            if (brand == null) state else state.copy(models = catalog.models(brand.id, ""))
+            if (brand == null) state else state.copy(models = catalog.models(brand.id, state.modelQuery))
         }
     }
 
@@ -199,36 +207,40 @@ class CatalogEditing(
      */
     fun savePid(existing: PidRecord?, form: PidForm, onSuccess: () -> Unit = {}): Job {
         val profile = _ui.value.selection.profile
+        val ticket = navigation
         return edit(onSuccess) {
             requireNotNull(profile) { "Choose a profile first." }
             val record = form.toRecord(profile, existing?.seq ?: -1, existing?.details)
             catalog.savePid(record)
-            val pids = catalog.pids(profile.shard, profile.docKey)
-            _ui.update { it.copy(pids = pids, stats = catalog.stats()) }
+            val pids = catalog.pids(profile.shard, profile.docKey, _ui.value.pidQuery)
+            _ui.update { it.copy(stats = catalog.stats()) }
+            commitIfCurrent(ticket) { it.copy(pids = pids) }
         }
     }
 
     fun deletePid(record: PidRecord, onSuccess: () -> Unit = {}): Job {
         val profile = _ui.value.selection.profile
+        val ticket = navigation
         return edit(onSuccess) {
             requireNotNull(profile) { "Choose a profile first." }
             catalog.deletePid(record)
-            val pids = catalog.pids(profile.shard, profile.docKey)
-            _ui.update { it.copy(pids = pids, stats = catalog.stats()) }
+            val pids = catalog.pids(profile.shard, profile.docKey, _ui.value.pidQuery)
+            _ui.update { it.copy(stats = catalog.stats()) }
+            commitIfCurrent(ticket) { it.copy(pids = pids) }
         }
     }
 
     fun addDtc(source: String, code: String, description: String, onSuccess: () -> Unit = {}): Job = edit(onSuccess) {
         catalog.addDtc(source, code, description)
         val results = catalog.findDtc(code)
-        _ui.update { it.copy(dtcResults = results, stats = catalog.stats()) }
+        _ui.update { it.copy(dtcResults = results, dtcQuery = code.trim().uppercase(), stats = catalog.stats()) }
     }
 
     fun findDtc(code: String): Job {
-        val ticket = applyTickets()
+        val ticket = applyTickets { it.copy(dtcQuery = code.trim().uppercase(), dtcResults = emptyList()) }
         return query(ticket) {
             val results = catalog.findDtc(code)
-            _ui.update { it.copy(dtcResults = results) }
+            commitIfCurrent(ticket) { it.copy(dtcResults = results) }
         }
     }
 
@@ -276,17 +288,22 @@ class CatalogEditing(
      */
     private fun edit(onSuccess: () -> Unit, block: () -> Unit): Job = scope.launch {
         operationMutex.withLock {
-            val succeeded = withContext(worker) {
-                try {
-                    block()
-                    _ui.update { it.copy(message = null) }
-                    true
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    showError(error)
-                    false
+            _ui.update { it.copy(saving = true) }
+            val succeeded = try {
+                withContext(worker) {
+                    try {
+                        block()
+                        _ui.update { it.copy(message = null) }
+                        true
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        showError(error)
+                        false
+                    }
                 }
+            } finally {
+                _ui.update { it.copy(saving = false) }
             }
             if (succeeded) scope.launch { onSuccess() }
         }

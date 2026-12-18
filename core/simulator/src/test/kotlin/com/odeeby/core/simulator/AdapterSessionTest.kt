@@ -12,6 +12,7 @@ import com.odeeby.core.obd.SelfTestReport
 import com.odeeby.core.obd.WriteRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -336,6 +337,73 @@ class AdapterSessionTest {
         s.selectProtocol(Protocols.all.first { it.id == "elm-3" })
         assertEquals(BusFamily.ISO_9141_2, s.activeBus)
         assertTrue("no bus probe may be sent", fake.busWrites.none { it == "0100" })
+        s.close()
+    }
+
+    @Test
+    fun `terminal protocol changes are tracked and routing is restored`() = runTest {
+        val fake = FakeAdapter(ecuFactory = { selection ->
+            listOf(ObdEcu(protocolId = "elm-${selection.atSp.lowercase()}"))
+        })
+        fake.connect()
+        val s = session(fake)
+        s.initialize()
+        val start = fake.written.size
+
+        val result = s.sendTerminal("ATSP5")
+
+        assertTrue(result.acknowledged)
+        assertEquals("elm-5", s.protocol.value?.id)
+        assertEquals(BusFamily.KWP2000, s.activeBus)
+        assertTrue("terminal settings must remain for the next terminal read", fake.written.drop(start).none { it == "ATSH7DF" })
+
+        val service = ObdService(s)
+        val value = service.withExclusiveAccess { service.readPid(0x0C) }
+
+        assertNotNull("the next vehicle read must use the new legacy bus", value)
+        val commands = fake.written.drop(start)
+        assertTrue("ATSH7DF" in commands)
+        assertTrue("ATH1" in commands)
+        assertTrue("ATCAF1" in commands)
+        s.close()
+    }
+
+    @Test
+    fun `terminal headers survive terminal reads but reset before vehicle reads`() = runTest {
+        val fake = FakeAdapter()
+        fake.connect()
+        val s = session(fake)
+        s.initialize()
+
+        s.sendTerminal("ATSH7E0")
+        s.sendTerminal("0100")
+        assertEquals("7E0", fake.state.header)
+
+        val service = ObdService(s)
+        service.withExclusiveAccess { service.readPid(0x0C) }
+        assertEquals("7DF", fake.state.header)
+        s.close()
+    }
+
+    @Test
+    fun `high level operations never overlap`() = runTest {
+        val fake = FakeAdapter()
+        fake.connect()
+        val s = session(fake)
+        var active = 0
+        var maximum = 0
+        val jobs = List(3) {
+            launch {
+                s.withExclusiveAccess {
+                    active++
+                    maximum = maxOf(maximum, active)
+                    kotlinx.coroutines.delay(20)
+                    active--
+                }
+            }
+        }
+        jobs.joinAll()
+        assertEquals(1, maximum)
         s.close()
     }
 
