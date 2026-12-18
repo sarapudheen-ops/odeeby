@@ -37,7 +37,7 @@ class DataPackViewModel(application: Application) : AndroidViewModel(application
     fun import(uri: Uri) {
         viewModelScope.launch {
             _ui.value = _ui.value.copy(busy = true, message = null)
-            val result = runCatching {
+            val raw = runCatching {
                 app.contentResolver.openInputStream(uri)?.use { input ->
                     String(readPackBytes(input), Charsets.UTF_8)
                 } ?: error("The selected file could not be opened.")
@@ -45,7 +45,7 @@ class DataPackViewModel(application: Application) : AndroidViewModel(application
                 _ui.value = _ui.value.copy(busy = false, message = error.message)
                 return@launch
             }
-            when (result) {
+            when (val result = repository.import(raw)) {
                 is ImportResult.Success -> _ui.value = _ui.value.copy(busy = false, results = emptyMap())
                 is ImportResult.Rejected -> _ui.value = _ui.value.copy(
                     busy = false,

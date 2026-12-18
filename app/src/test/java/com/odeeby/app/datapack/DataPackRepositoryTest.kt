@@ -1,6 +1,8 @@
 package com.odeeby.app.datapack
 
 import android.content.Context
+import android.net.Uri
+import com.odeeby.app.OdeebyApp
 import com.odeeby.core.obd.ImportResult
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -58,6 +60,18 @@ class DataPackRepositoryTest {
         assertTrue(repository.delete("toyota-generic"))
         assertNull(repository.active.value)
         assertTrue(repository.listPacks().isEmpty())
+    }
+
+    @Test
+    fun `view model imports a selected JSON document`() {
+        val app = RuntimeEnvironment.getApplication() as OdeebyApp
+        val document = File(context.cacheDir, "selected-pack.json").apply { writeText(VALID) }
+        val viewModel = DataPackViewModel(app)
+
+        viewModel.import(Uri.fromFile(document))
+
+        assertEquals("toyota-generic", viewModel.active.value?.id)
+        assertNotNull(viewModel.exportActive())
     }
 
     companion object {
