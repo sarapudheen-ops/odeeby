@@ -17,7 +17,7 @@ turbine = "1.2.0"
 robolectric = "4.14.1"
 detekt = "1.23.7"
 ktlint = "12.1.1"
-ksp = "2.0.21-1.0.28"
+ksp = "2.3.14"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
