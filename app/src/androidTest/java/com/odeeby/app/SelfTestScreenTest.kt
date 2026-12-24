@@ -59,6 +59,27 @@ class SelfTestScreenTest {
     }
 
     @Test
+    fun a_run_that_ended_early_says_so_beside_its_results() {
+        val report = SelfTestReport(
+            adapter = "vLinker",
+            firmware = "2.2",
+            batteryVoltage = "12.6",
+            startedAtMs = 0,
+            finishedAtMs = 1,
+            entries = emptyList(),
+            rawLog = emptyList(),
+            captures = emptyList(),
+            problem = "The adapter connection was lost.",
+        )
+        compose.setContent {
+            OdeebyTheme {
+                SelfTestScreen(report = report, running = false, progress = 0 to 0, onRun = {}, connected = true)
+            }
+        }
+        shows("The adapter connection was lost.")
+    }
+
+    @Test
     fun skipped_presets_are_not_counted_as_failures() {
         val skipped = SelfTestEntry(
             protocolId = "vt-291",

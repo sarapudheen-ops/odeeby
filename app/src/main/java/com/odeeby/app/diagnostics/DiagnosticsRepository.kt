@@ -66,6 +66,10 @@ class DiagnosticsRepository(
         val lastReadProblem: String? = null,
         /** Sections that failed during this read; previous valid values are retained. */
         val failedReads: Set<ReadSection> = emptySet(),
+        /** Sections no module of this car offers, which is not a failed read. */
+        val notOffered: Set<ReadSection> = emptySet(),
+        /** Modules asking for the check-engine light. */
+        val milEcuIds: List<String> = emptyList(),
         val report: SelfTestReport? = null,
     )
 
@@ -133,18 +137,26 @@ class DiagnosticsRepository(
         service.withExclusiveAccess {
             publish(run) { it.copy(reading = true, problem = null) }
             try {
+                if (!service.findCar()) {
+                    ensureCurrent(run)
+                    publish(run) {
+                        it.copy(reading = false, problem = CAR_SILENT, failedReads = ReadSection.entries.toSet())
+                    }
+                    return@withExclusiveAccess
+                }
+                ensureCurrent(run)
                 val failures = mutableSetOf<ReadSection>()
-                val supported = guarded { service.supportedPids() }
+                val supported = guarded(LONG_READ_TIMEOUT_MS) { service.supportedPids() }
                 if (supported.isNullOrEmpty()) failures.add(ReadSection.SUPPORTED_PIDS)
                 ensureCurrent(run)
                 val status = guarded { service.status() }
                 if (status == null) failures.add(ReadSection.STATUS)
                 ensureCurrent(run)
-                val info = guarded { service.vehicleInfo().takeUnless { it.readFailed } }
+                val info = guarded(LONG_READ_TIMEOUT_MS) { service.vehicleInfo().takeUnless { it.readFailed } }
                 if (info == null) failures.add(ReadSection.VEHICLE_INFO)
                 ensureCurrent(run)
                 val codes = readCodeSections(service, run, failures)
-                val readProblem = service.lastProblem?.let { "${it.request}: ${it.reason}" }
+                val readProblem = (codes.problems + missingCodes(status, codes)).ifEmpty { null }?.joinToString("\n")
                 val freeze = freezeFrameOf(service)
                 ensureCurrent(run)
                 val mode06 = mode06Of(service)
@@ -153,10 +165,12 @@ class DiagnosticsRepository(
                     it.copy(
                         supported = retain(ReadSection.SUPPORTED_PIDS in failures, it.supported, supported),
                         vin = info?.vin ?: it.vin,
-                        storedCodes = retain(ReadSection.STORED_CODES in failures, it.storedCodes, codes.stored),
-                        pendingCodes = retain(ReadSection.PENDING_CODES in failures, it.pendingCodes, codes.pending),
-                        permanentCodes = retain(ReadSection.PERMANENT_CODES in failures, it.permanentCodes, codes.permanent),
+                        storedCodes = codes.stored.over(it.storedCodes),
+                        pendingCodes = codes.pending.over(it.pendingCodes),
+                        permanentCodes = codes.permanent.over(it.permanentCodes),
                         milOn = status?.milOn ?: it.milOn,
+                        milEcuIds = status?.modules?.filter { module -> module.milOn }?.mapNotNull { module -> module.ecuId }
+                            ?: it.milEcuIds,
                         dtcCount = status?.dtcCount ?: it.dtcCount,
                         monitors = status?.monitors
                             ?.map { MonitorState(it.name, it.supported, it.complete) }
@@ -174,9 +188,12 @@ class DiagnosticsRepository(
                         problem = if (status == null) "The vehicle did not return its status." else null,
                         lastReadProblem = readProblem,
                         failedReads = failures,
+                        notOffered = codes.notOffered,
                     )
                 }
             } catch (e: CancellationException) {
+                // Nobody waits for the result, but the snapshot outlives them.
+                publish(run) { it.copy(reading = false) }
                 throw e
             } catch (e: Exception) {
                 publish(run) {
@@ -195,7 +212,8 @@ class DiagnosticsRepository(
         val service = serviceProvider() ?: return@withLock
         service.withExclusiveAccess {
             val read = mutableMapOf<Int, PidValue>()
-            for (pid in pids) {
+            // Nine requests to a silent car would each start their own search.
+            for (pid in if (service.findCar()) pids else emptyList()) {
                 ensureCurrent(run)
                 guarded { service.readPid(pid) }?.let { read[pid] = it }
             }
@@ -242,20 +260,45 @@ class DiagnosticsRepository(
 
     private fun <T> retain(failed: Boolean, previous: T, next: T?): T = if (failed) previous else next ?: previous
 
-    private suspend fun <T> guarded(block: suspend () -> T?): T? =
-        withTimeoutOrNull(READ_TIMEOUT_MS) { runCatching { block() }.getOrNull() }
+    /**
+     * One failed section must not stop the others, so failures become null.
+     * Cancellation is not a failure: it has to end the whole read.
+     */
+    private suspend fun <T> guarded(timeoutMs: Long = READ_TIMEOUT_MS, block: suspend () -> T?): T? =
+        withTimeoutOrNull(timeoutMs) {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        }
 
     /** Mode 02, but only when the car stored a code to freeze. */
     private suspend fun freezeFrameOf(service: ObdService): FreezeFrameState? =
-        guarded {
+        guarded(LONG_READ_TIMEOUT_MS) {
             val frame = service.freezeFrame()
             if (frame == null) null else FreezeFrameState(frame.dtc?.code, frame.values)
         }
 
+    /** One code list, with what was read even when part of it is missing. */
+    private data class CodeSection(val codes: List<CodeEntry>, val failed: Boolean) {
+        /**
+         * The list to show. After a failed read the codes seen earlier stay,
+         * because the read did not show that they are gone, and codes that did
+         * arrive are added instead of being thrown away with the rest.
+         */
+        fun over(previous: List<CodeEntry>): List<CodeEntry> =
+            if (failed) (codes + previous).distinct() else codes
+    }
+
     private data class CodeReads(
-        val stored: List<CodeEntry>?,
-        val pending: List<CodeEntry>?,
-        val permanent: List<CodeEntry>?,
+        val stored: CodeSection,
+        val pending: CodeSection,
+        val permanent: CodeSection,
+        val problems: List<String>,
+        val notOffered: Set<ReadSection>,
     )
 
     private suspend fun readCodeSections(
@@ -263,23 +306,44 @@ class DiagnosticsRepository(
         run: Long,
         failures: MutableSet<ReadSection>,
     ): CodeReads {
-        val stored = guarded { service.storedDtcs().map { CodeEntry(it.code, it.ecuId) } }
-        if (stored == null || service.lastProblem?.request == "03") failures.add(ReadSection.STORED_CODES)
-        ensureCurrent(run)
-        val pending = guarded { service.pendingDtcs().map { CodeEntry(it.code, it.ecuId) } }
-        if (pending == null || service.lastProblem?.request == "07") failures.add(ReadSection.PENDING_CODES)
-        ensureCurrent(run)
-        val permanent = guarded { service.permanentDtcs().map { CodeEntry(it.code, it.ecuId) } }
-        if (permanent == null || service.lastProblem?.request == "0A") failures.add(ReadSection.PERMANENT_CODES)
-        ensureCurrent(run)
-        return CodeReads(stored, pending, permanent)
+        val problems = mutableListOf<String>()
+        val notOffered = mutableSetOf<ReadSection>()
+        suspend fun read(kind: ObdService.CodeKind, section: ReadSection): CodeSection {
+            val read = guarded { service.readCodes(kind) }
+            ensureCurrent(run)
+            val failed = read == null || read.problem != null
+            if (failed) failures.add(section)
+            if (read?.offered == false) notOffered.add(section)
+            read?.problem?.let { problems.add("${it.request}: ${it.reason}") }
+            return CodeSection(read?.codes.orEmpty().map { CodeEntry(it.code, it.ecuId) }, failed)
+        }
+        return CodeReads(
+            stored = read(ObdService.CodeKind.STORED, ReadSection.STORED_CODES),
+            pending = read(ObdService.CodeKind.PENDING, ReadSection.PENDING_CODES),
+            permanent = read(ObdService.CodeKind.PERMANENT, ReadSection.PERMANENT_CODES),
+            problems = problems,
+            notOffered = notOffered,
+        )
+    }
+
+    /**
+     * Compares each module's own count of stored codes with the codes read from
+     * it. A module that counts more than were read has a code nobody has seen.
+     */
+    private fun missingCodes(status: ObdService.StatusReport?, codes: CodeReads): List<String> {
+        if (codes.stored.failed) return emptyList()
+        return status?.modules.orEmpty().mapNotNull { module ->
+            val read = codes.stored.codes.count { it.ecuId == module.ecuId }
+            if (module.dtcCount <= read) return@mapNotNull null
+            "01: ECU ${module.ecuId ?: "?"} counts ${module.dtcCount} stored codes but sent $read"
+        }
     }
 
     private data class Mode06Read(val results: List<Mode06State>, val problem: String?)
 
     /** Mode 06 for every MID the car advertises, with failures kept visible. */
     private suspend fun mode06Of(service: ObdService): Mode06Read {
-        val mids = guarded { service.supportedMode06Mids() } ?: return Mode06Read(
+        val mids = guarded(LONG_READ_TIMEOUT_MS) { service.supportedMode06Mids() } ?: return Mode06Read(
             emptyList(),
             "The supported mode 06 tests could not be read.",
         )
@@ -299,7 +363,18 @@ class DiagnosticsRepository(
     }
 
     companion object {
+        /** Bounds a section made of one request. */
         private const val READ_TIMEOUT_MS = 5_000L
+
+        /**
+         * Bounds a section made of many requests. Each has its own limit
+         * already; a K-line car needs about 350 ms for one and up to a dozen of
+         * them, so five seconds for all of them cut healthy cars off.
+         */
+        private const val LONG_READ_TIMEOUT_MS = 30_000L
+
+        internal const val CAR_SILENT =
+            "The car did not answer on any protocol. Turn the ignition on, then read again."
 
         /**
          * The dashboard read set, in the order the screen shows it: rpm,

@@ -95,7 +95,7 @@ class ObdEcu(
         protocolId.removePrefix("elm-").firstOrNull() in setOf('1', '2', '3', '4', '5')
 
     override fun accepts(header: String?): Boolean =
-        header == null || header == "7DF" || header == "7E0" || header == "686AF101" || header == "686AF118"
+        header == null || header == "7E0" || header in FUNCTIONAL_HEADERS || header == "686AF101" || header == "686AF118"
 
     override fun responseHeader(requestHeader: String?): String = canResponseId
 
@@ -260,6 +260,9 @@ class ObdEcu(
     }
 
     companion object {
+        /** The functional OBD request address of each bus, as ATSH takes it. */
+        private val FUNCTIONAL_HEADERS = setOf("7DF", "DB33F1", "18DB33F1", "686AF1", "616AF1", "C233F1")
+
         /** 0xFF cannot occur in a mode 09 message, so the fake uses it as a break. */
         internal const val MESSAGE_SEPARATOR = 0xFF.toByte()
 

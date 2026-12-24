@@ -380,11 +380,42 @@ class ResponseAssemblerTest {
         assertEquals(BusFamily.CAN_11BIT, busFamilyOfDpn("A8"))
         assertEquals(BusFamily.CAN_29BIT, busFamilyOfDpn("A9"))
         assertEquals(BusFamily.J1939, busFamilyOfDpn("AA"))
-        assertEquals(BusFamily.UNKNOWN, busFamilyOfDpn("A"))
+        assertEquals("a lone A is protocol A picked by hand, not a prefix", BusFamily.J1939, busFamilyOfDpn("A"))
         assertEquals(BusFamily.CAN_11BIT, busFamilyOfDpn("6"))
         assertEquals(BusFamily.UNKNOWN, busFamilyOfDpn("A0"))
         assertEquals(BusFamily.UNKNOWN, busFamilyOfDpn("AUTO"))
         assertTrue(isNoProtocol("A0"))
         assertTrue(isNoProtocol("AUTO"))
+    }
+
+    @Test
+    fun `the protocol number drops only the automatic prefix`() {
+        assertEquals("6", protocolNumberOfDpn("A6"))
+        assertEquals("A", protocolNumberOfDpn("AA"))
+        assertEquals("A", protocolNumberOfDpn(" a "))
+        assertEquals("0", protocolNumberOfDpn("A0"))
+        assertEquals("", protocolNumberOfDpn(""))
+    }
+
+    @Test
+    fun `each bus has its own functional header`() {
+        assertEquals("7DF", BusFamily.CAN_11BIT.functionalHeader)
+        assertEquals("DB33F1", BusFamily.CAN_29BIT.functionalHeader)
+        assertEquals("686AF1", BusFamily.ISO_9141_2.functionalHeader)
+        assertEquals("686AF1", BusFamily.J1850_VPW.functionalHeader)
+        assertEquals("616AF1", BusFamily.J1850_PWM.functionalHeader)
+        assertEquals("C233F1", BusFamily.KWP2000.functionalHeader)
+        assertEquals("none is known, so none may be sent", null, BusFamily.UNKNOWN.functionalHeader)
+    }
+
+    @Test
+    fun `adapter complaints are told apart from silence and progress`() {
+        fun fault(vararg lines: String) = ResponseAssembler.assemble(lines.toList(), BusFamily.CAN_11BIT).adapterFault
+        assertEquals(null, fault("SEARCHING...", "7E8 02 43 00"))
+        assertEquals(null, fault("NO DATA"))
+        assertEquals(null, fault("BUS INIT: ...OK", "NO DATA"))
+        assertEquals("CAN ERROR", fault("CAN ERROR"))
+        assertEquals("BUFFER FULL", fault("7E8 02 43 00", "BUFFER FULL"))
+        assertEquals("BUS INIT: ...ERROR", fault("BUS INIT: ...ERROR"))
     }
 }

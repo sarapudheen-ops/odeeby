@@ -196,7 +196,10 @@ object DataPackValidator {
                 ')' -> if (--depth < 0) return "has an unmatched closing parenthesis"
             }
         }
-        val valid = value.isNotEmpty() && formulaPattern.matches(value) && value.any { it in 'A'..'H' } && depth == 0
+        // The same parser that reads the car decides, so a pack that imports can
+        // also be calculated: "A B" or "A + 1 2" used to import and never read.
+        val valid = value.isNotEmpty() && formulaPattern.matches(value) && value.any { it in 'A'..'H' } &&
+            depth == 0 && DataPidFormula.isWellFormed(value)
         return expect(valid, "must be a balanced arithmetic expression using A-H, numbers and + - * / parentheses")
     }
 

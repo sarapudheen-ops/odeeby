@@ -355,16 +355,20 @@ class AdapterSessionTest {
         assertTrue(result.acknowledged)
         assertEquals("elm-5", s.protocol.value?.id)
         assertEquals(BusFamily.KWP2000, s.activeBus)
-        assertTrue("terminal settings must remain for the next terminal read", fake.written.drop(start).none { it == "ATSH7DF" })
+        assertTrue("terminal settings must remain for the next terminal read", fake.written.drop(start).none { it == "ATD" })
 
         val service = ObdService(s)
         val value = service.withExclusiveAccess { service.readPid(0x0C) }
 
         assertNotNull("the next vehicle read must use the new legacy bus", value)
         val commands = fake.written.drop(start)
-        assertTrue("ATSH7DF" in commands)
+        // 7DF means nothing on K-line, so the adapter's own default is restored
+        // and the protocol the mechanic picked is selected again.
+        assertTrue("ATSH7DF" !in commands)
+        assertTrue("ATD" in commands)
         assertTrue("ATH1" in commands)
-        assertTrue("ATCAF1" in commands)
+        assertTrue(commands.lastIndexOf("ATSP5") > commands.indexOf("ATD"))
+        assertEquals("elm-5", s.protocol.value?.id)
         s.close()
     }
 
@@ -381,7 +385,7 @@ class AdapterSessionTest {
 
         val service = ObdService(s)
         service.withExclusiveAccess { service.readPid(0x0C) }
-        assertEquals("7DF", fake.state.header)
+        assertEquals("the adapter's own default header is back", null, fake.state.header)
         s.close()
     }
 

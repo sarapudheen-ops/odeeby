@@ -283,7 +283,7 @@ private fun TabContent(
                     onRefresh = { viewModel.readVehicle() },
                     onBack = { onNavigate(AppTab.Adapter) },
                 ),
-                busLabel = ui.adapter.protocol?.displayName,
+                busLabel = ui.adapter.protocolLabel,
             )
         }
         AppTab.Terminal -> {

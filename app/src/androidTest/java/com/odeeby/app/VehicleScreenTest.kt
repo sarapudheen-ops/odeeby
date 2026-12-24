@@ -202,6 +202,25 @@ class VehicleScreenTest {
     }
 
     @Test
+    fun names_the_module_behind_the_light_and_a_list_the_car_does_not_have() {
+        compose.setContent {
+            OdeebyTheme {
+                VehicleScreen(
+                    snapshot = DiagnosticsRepository.Snapshot(
+                        milOn = true,
+                        milEcuIds = listOf("7E9"),
+                        notOffered = setOf(DiagnosticsRepository.ReadSection.PERMANENT_CODES),
+                    ),
+                    connected = true,
+                    actions = noActions,
+                )
+            }
+        }
+        shows("Requested by ECU 7E9")
+        shows("permanent not offered by this car", substring = true)
+    }
+
+    @Test
     fun decodes_vin_details_offline() {
         compose.setContent {
             OdeebyTheme {

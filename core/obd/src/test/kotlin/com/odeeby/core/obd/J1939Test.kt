@@ -228,4 +228,21 @@ class J1939Test {
         assertFalse(reassembler.accept(3, ByteArray(3)))
         assertEquals(0, reassembler.receivedPackets)
     }
+
+    @Test
+    fun `the data page is bit 24`() {
+        // Priority 6, data page 1, PF FE, PS CA, source 0.
+        val id = J1939Id.parse(0x19FECA00)
+        assertEquals(0x1FECA, id.pgn)
+        assertEquals(0x19FECA00, id.raw)
+        assertEquals(0x0FECA, J1939Id.parse(0x18FECA00).pgn)
+    }
+
+    @Test
+    fun `diagnostic message numbers follow J1939-73`() {
+        assertEquals(0xFECC, J1939Pgn.DM3_CLEAR_DTC)
+        assertEquals(0xFECD, J1939Pgn.DM4_FREEZE_FRAME)
+        assertEquals(0xFED3, J1939Pgn.DM11_CLEAR_DTC)
+        assertEquals(0xFED4, J1939Pgn.DM12_EMISSIONS_DTC)
+    }
 }

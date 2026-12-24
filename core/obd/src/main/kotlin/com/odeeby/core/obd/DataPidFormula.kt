@@ -17,6 +17,21 @@ object DataPidFormula {
         }
     }
 
+    /**
+     * True when [formula] can be calculated for some reading. Dividing by zero
+     * depends on the data, so it is not a mistake in the formula itself.
+     */
+    fun isWellFormed(formula: String): Boolean = try {
+        Parser(formula, DoubleArray(8) { 1.0 }, 8).parse()
+        true
+    } catch (_: ArithmeticException) {
+        true
+    } catch (_: IllegalArgumentException) {
+        false
+    } catch (_: IllegalStateException) {
+        false
+    }
+
     private class Parser(
         private val text: String,
         private val values: DoubleArray,
@@ -26,6 +41,7 @@ object DataPidFormula {
 
         fun parse(): Double {
             val value = expression()
+            skipSpaces()
             if (index != text.length) error("Unexpected character at $index")
             return value
         }
@@ -75,11 +91,14 @@ object DataPidFormula {
         }
 
         private fun number(): Double {
+            skipSpaces()
             val start = index
-            while (peek()?.isDigit() == true) index++
-            if (peek() == '.') {
+            // Read the raw text here, not peek(): a space ends a number, so
+            // "1 2" stays an error instead of becoming twelve.
+            while (isDigitAt(index)) index++
+            if (text.getOrNull(index) == '.') {
                 index++
-                while (peek()?.isDigit() == true) index++
+                while (isDigitAt(index)) index++
             }
             if (start == index) error("Expected a number at $index")
             return text.substring(start, index).toDouble()
@@ -91,6 +110,16 @@ object DataPidFormula {
             return true
         }
 
-        private fun peek(): Char? = text.getOrNull(index)
+        /** The next character that is not a space. The validator allows spaces anywhere. */
+        private fun peek(): Char? {
+            skipSpaces()
+            return text.getOrNull(index)
+        }
+
+        private fun skipSpaces() {
+            while (text.getOrNull(index)?.isWhitespace() == true) index++
+        }
+
+        private fun isDigitAt(position: Int): Boolean = text.getOrNull(position)?.let { it in '0'..'9' } == true
     }
 }

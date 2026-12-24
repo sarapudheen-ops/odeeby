@@ -153,9 +153,14 @@ class FakeAdapter(
 
     private fun handleSystemCommand(upper: String): Boolean {
         when (upper) {
-            "ATZ", "ATD", "ATWS" -> {
+            "ATZ", "ATWS" -> {
                 resetToDefaults()
                 emit("ELM327 v1.5")
+            }
+            // Defaults without a restart: no banner, just OK.
+            "ATD" -> {
+                resetToDefaults()
+                emit("OK")
             }
             "ATE0" -> {
                 echo = false

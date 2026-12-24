@@ -58,7 +58,13 @@ data class Protocol(
     val description: String,
     val verifiedOnVehicle: Boolean = false,
     val sourceDocumented: Boolean = true,
-)
+) {
+    /**
+     * True when the adapter puts the given bytes on the bus as they are. The
+     * first byte is then the ISO-TP length, and the service only comes second.
+     */
+    val rawFrames: Boolean get() = Protocols.selectsRawFrames(Protocols.selectCommand(this)) == true
+}
 
 object Protocols {
 
@@ -80,18 +86,21 @@ object Protocols {
     )
 
     /**
-     * STN presets on HS-CAN: 31-34 and 41-42. OBDLink FRPM reference.
+     * STN presets on HS-CAN: 31-36 and 41-42. OBDLink FRPM reference, 8.6.
      * 31 = ISO 11898 raw 11/500, 32 = ISO 11898 raw 29/500,
      * 33 = ISO 15765 11/500, 34 = ISO 15765 29/500,
-     * 41 = ISO 15765 11/250, 42 = ISO 15765 29/250.
+     * 35 = ISO 15765 11/250, 36 = ISO 15765 29/250,
+     * 41 = J1939 with 11-bit transmit, 42 = J1939 with 29-bit transmit.
      */
     val stnHsCanPresets: List<Protocol> = listOf(
         Protocol("stn-31", "STN ISO 11898 raw 11/500", BusFamily.CAN_11BIT, ProtocolSource.STN, "31", "raw CAN, 11-bit, 500 kbit/s"),
         Protocol("stn-32", "STN ISO 11898 raw 29/500", BusFamily.CAN_29BIT, ProtocolSource.STN, "32", "raw CAN, 29-bit, 500 kbit/s"),
         Protocol("stn-33", "STN ISO 15765 11/500", BusFamily.CAN_11BIT, ProtocolSource.STN, "33", "ISO-TP, 11-bit, 500 kbit/s"),
         Protocol("stn-34", "STN ISO 15765 29/500", BusFamily.CAN_29BIT, ProtocolSource.STN, "34", "ISO-TP, 29-bit, 500 kbit/s"),
-        Protocol("stn-41", "STN ISO 15765 11/250", BusFamily.CAN_11BIT, ProtocolSource.STN, "41", "ISO-TP, 11-bit, 250 kbit/s"),
-        Protocol("stn-42", "STN ISO 15765 29/250", BusFamily.CAN_29BIT, ProtocolSource.STN, "42", "ISO-TP, 29-bit, 250 kbit/s"),
+        Protocol("stn-35", "STN ISO 15765 11/250", BusFamily.CAN_11BIT, ProtocolSource.STN, "35", "ISO-TP, 11-bit, 250 kbit/s"),
+        Protocol("stn-36", "STN ISO 15765 29/250", BusFamily.CAN_29BIT, ProtocolSource.STN, "36", "ISO-TP, 29-bit, 250 kbit/s"),
+        Protocol("stn-41", "STN J1939 (11-bit transmit)", BusFamily.J1939, ProtocolSource.STN, "41", "J1939, 250 kbit/s, 11-bit transmit"),
+        Protocol("stn-42", "STN J1939 (29-bit transmit)", BusFamily.J1939, ProtocolSource.STN, "42", "J1939, 250 kbit/s, 29-bit transmit"),
     )
 
     /**
@@ -207,5 +216,26 @@ object Protocols {
         ProtocolSource.ELM -> "ATSP${protocol.preset}"
         ProtocolSource.STN -> "STP${protocol.preset}"
         ProtocolSource.VT -> "VTP${protocol.preset}"
+    }
+
+    /** STN presets where the adapter adds the ISO-TP or J1939 framing itself. */
+    private val framedStnPresets =
+        setOf("11", "12", "21", "22", "23", "24", "25", "33", "34", "35", "36", "41", "42", "53", "54", "63", "64")
+
+    /**
+     * Whether an adapter command switches to raw CAN frames, or null when it
+     * selects no protocol. A preset nobody documented counts as raw, because
+     * then nothing is known about what its first byte means. ELM protocols B
+     * and C carry raw frames unless a programmable parameter says otherwise.
+     */
+    fun selectsRawFrames(command: String): Boolean? {
+        val text = command.trim().uppercase().replace(" ", "")
+        val stn = text.removePrefix("STP")
+        val elm = text.removePrefix("ATSP")
+        return when {
+            stn != text && stn.isNotEmpty() && stn.all { it.isDigit() } -> stn !in framedStnPresets
+            elm != text && elm.isNotEmpty() -> 'B' in elm || 'C' in elm
+            else -> null
+        }
     }
 }

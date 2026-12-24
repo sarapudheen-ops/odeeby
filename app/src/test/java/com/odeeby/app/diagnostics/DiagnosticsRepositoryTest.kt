@@ -5,6 +5,7 @@ import com.odeeby.core.obd.ObdService
 import com.odeeby.core.simulator.Codes
 import com.odeeby.core.simulator.FakeAdapter
 import com.odeeby.core.simulator.ObdEcu
+import com.odeeby.core.simulator.ScriptedAdapter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
@@ -291,5 +292,80 @@ class DiagnosticsRepositoryTest {
         } finally {
             session.close()
         }
+    }
+
+    /** A CAN car that answers with exactly these lines, and a repository on it. */
+    private suspend fun scriptedCar(replies: MutableMap<String, List<String>>): DiagnosticsRepository {
+        val session = AdapterSession(ScriptedAdapter { replies[it] }, CoroutineScope(Dispatchers.Unconfined))
+        session.initialize()
+        return DiagnosticsRepository { ObdService(session) }
+    }
+
+    private val answering = mapOf(
+        "0100" to listOf("7E8 06 41 00 98 18 00 00"),
+        "ATDPN" to listOf("A6"),
+        "0101" to listOf("7E8 06 41 01 81 07 E5 00"),
+        "0900" to listOf("7E8 06 49 00 00 00 00 01"),
+        "03" to listOf("7E8 04 43 01 03 01"),
+        "07" to listOf("7E8 02 47 00"),
+        "0A" to listOf("7E8 02 4A 00"),
+    )
+
+    @Test
+    fun `a silent car is said to be silent and found once it answers`() = runTest {
+        val replies = mutableMapOf<String, List<String>>()
+        val repository = scriptedCar(replies)
+        repository.readIdentityAndCodes()
+        val silent = repository.snapshot.value
+        assertEquals(DiagnosticsRepository.CAR_SILENT, silent.problem)
+        assertEquals(DiagnosticsRepository.ReadSection.entries.toSet(), silent.failedReads)
+        assertNull("no light state may be claimed", silent.milOn)
+        assertTrue(!silent.reading)
+
+        replies.putAll(answering)
+        repository.readIdentityAndCodes()
+        val found = repository.snapshot.value
+        assertNull(found.problem)
+        assertEquals(listOf("P0301"), found.storedCodes.map { it.code })
+        assertEquals(true, found.milOn)
+        assertTrue(found.failedReads.isEmpty())
+    }
+
+    @Test
+    fun `a module that counts more codes than it sent is reported`() = runTest {
+        val replies = answering.toMutableMap()
+        replies["0101"] = listOf("7E8 06 41 01 81 07 E5 00", "7E9 06 41 01 82 00 00 00")
+        val repository = scriptedCar(replies)
+        repository.readIdentityAndCodes()
+        val snapshot = repository.snapshot.value
+        assertEquals("01: ECU 7E9 counts 2 stored codes but sent 0", snapshot.lastReadProblem)
+        assertEquals(listOf("7E8", "7E9"), snapshot.milEcuIds)
+    }
+
+    @Test
+    fun `codes that did arrive survive a partly failed read`() = runTest {
+        val replies = answering.toMutableMap()
+        val repository = scriptedCar(replies)
+        repository.readIdentityAndCodes()
+
+        // The engine now has a second code and the gearbox refuses.
+        replies["03"] = listOf("7E8 06 43 02 03 01 01 71", "7E9 03 7F 03 22")
+        repository.readIdentityAndCodes()
+
+        val snapshot = repository.snapshot.value
+        assertEquals(listOf("P0301", "P0171"), snapshot.storedCodes.map { it.code })
+        assertEquals(setOf(DiagnosticsRepository.ReadSection.STORED_CODES), snapshot.failedReads)
+        assertTrue(snapshot.lastReadProblem!!.contains("ECU 7E9 refused"))
+    }
+
+    @Test
+    fun `a car without permanent codes is not a failed read`() = runTest {
+        val replies = (answering - "0A").toMutableMap()
+        val repository = scriptedCar(replies)
+        repository.readIdentityAndCodes()
+        val snapshot = repository.snapshot.value
+        assertTrue(snapshot.failedReads.isEmpty())
+        assertEquals(setOf(DiagnosticsRepository.ReadSection.PERMANENT_CODES), snapshot.notOffered)
+        assertNull(snapshot.lastReadProblem)
     }
 }

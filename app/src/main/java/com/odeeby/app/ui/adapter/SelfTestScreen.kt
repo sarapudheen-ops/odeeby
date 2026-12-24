@@ -166,10 +166,12 @@ private fun SummaryCard(
             icon = OdeebyIcon.Checklist,
             modifier = Modifier.fillMaxWidth(),
         )
-        if (!connected || problem != null) {
+        // A run that ended early still has results; say why the rest is missing.
+        val note = problem ?: report?.problem
+        if (!connected || note != null) {
             Spacer(Modifier.height(Space.snug))
             Text(
-                text = problem ?: "Connect an adapter before starting the self-test.",
+                text = note ?: "Connect an adapter before starting the self-test.",
                 style = OdeebyType.caption,
                 color = Odeeby.colors.danger,
             )

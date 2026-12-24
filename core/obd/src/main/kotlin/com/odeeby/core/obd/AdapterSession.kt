@@ -66,6 +66,9 @@ class AdapterSession(
     private val queue = CommandQueue(link, scope, rawLog)
     private val operationMutex = Mutex()
 
+    /** True once the adapter can no longer be talked to on this connection. */
+    val closedState: StateFlow<Boolean> get() = queue.closedState
+
     @Volatile
     private var terminalStateDirty = false
 
@@ -74,6 +77,29 @@ class AdapterSession(
 
     private val _protocol = MutableStateFlow<Protocol?>(null)
     val protocol: StateFlow<Protocol?> = _protocol.asStateFlow()
+
+    private val _detectedProtocol = MutableStateFlow<Protocol?>(null)
+
+    /**
+     * What automatic search found, for example ISO 15765-4 CAN 11/500. Null
+     * while nothing was found and when a protocol was selected by hand;
+     * [protocol] stays the selection itself.
+     */
+    val detectedProtocol: StateFlow<Protocol?> = _detectedProtocol.asStateFlow()
+
+    /**
+     * True when the adapter may be sending raw CAN frames, where the first byte
+     * typed is a length and not a service. Stays true until a protocol with
+     * known framing was confirmed, so an unclear answer never counts as safe.
+     */
+    @Volatile
+    var rawFramesPossible: Boolean = false
+        private set
+
+    /** True when the car, not only the adapter, answered the last bus probe. */
+    @Volatile
+    var carAnswered: Boolean = false
+        private set
 
     private var header: String? = null
     private var receiveFilter: String? = null
@@ -116,8 +142,14 @@ class AdapterSession(
      * Sends one reviewed terminal command. Terminal settings remain in place
      * for subsequent terminal reads; the next vehicle read or self-test restores
      * a neutral routing/formatting state before it starts.
+     *
+     * The line is judged again here. The screen reviewed it before an earlier
+     * command had finished, and that one may have switched to raw frames.
      */
     suspend fun sendTerminal(text: String): CommandResult = withExclusiveAccess {
+        if (CommandBlocklist.isBlocked(text, rawFramesPossible)) {
+            throw TerminalRefusedException(CommandBlocklist.reasonFor(text, rawFramesPossible))
+        }
         try {
             sendRaw(text).also { result -> trackTerminalProtocol(text, result) }
         } finally {
@@ -129,18 +161,31 @@ class AdapterSession(
     suspend fun restoreTerminalStateIfNeeded() {
         if (!terminalStateDirty) return
         withContext(NonCancellable) {
-            restoreNeutralState()
+            // A raw-frame preset is only useful in the terminal: vehicle reads
+            // need the adapter to do the ISO-TP framing.
+            val selected = _protocol.value
+            val usable = if (selected?.rawFrames == true) Protocols.byId("elm-0") else selected
+            restoreNeutralState(usable)
             detectBus()
             terminalStateDirty = false
         }
     }
 
+    /** Keeps [rawFramesPossible] right after any protocol selection. */
+    private fun noteFraming(command: String, result: CommandResult) {
+        val raw = Protocols.selectsRawFrames(command) ?: return
+        if (raw && !result.unsupported) rawFramesPossible = true
+        if (!raw && result.acknowledged) rawFramesPossible = false
+    }
+
     private fun trackTerminalProtocol(text: String, result: CommandResult) {
+        noteFraming(text, result)
         if (!result.acknowledged) return
         val command = text.trim().uppercase().replace(" ", "")
         val selected = Protocols.all.firstOrNull { Protocols.selectCommand(it).uppercase() == command } ?: return
         _protocol.value = selected
         _activeBus.value = selected.bus
+        _detectedProtocol.value = null
         busDetectionSource = "terminal selected ${selected.id}"
     }
 
@@ -169,9 +214,11 @@ class AdapterSession(
             ok = false
         }
         _protocol.value = null
+        _detectedProtocol.value = null
         _activeBus.value = BusFamily.UNKNOWN
         busDetectionSource = null
         val atsp0 = queue.sendTolerant("ATSP0")
+        noteFraming("ATSP0", atsp0)
         if (!atsp0.acknowledged) {
             notes.add("ATSP0 was not acknowledged; protocol auto-search unavailable")
             ok = false
@@ -291,15 +338,19 @@ class AdapterSession(
             return notes
         }
         _activeBus.value = BusFamily.UNKNOWN
+        _detectedProtocol.value = null
+        carAnswered = false
         busDetectionSource = "detecting"
-        val probe = queue.sendTolerant("0100", AdapterCommand.LONG_TIMEOUT_MS)
-        if (probe.timedOut) {
+        // Automatic search tries every protocol in turn, and the K-line ones
+        // need seconds each, so this is the slowest request of a connection.
+        val probe = queue.sendTolerant("0100", SEARCH_TIMEOUT_MS)
+        if (probe.timedOut || probe.cancelled) {
             notes.add("Bus detection: no answer to 0100; treating the bus as unknown")
             busDetectionSource = "unanswered"
             return notes
         }
-        val dpn = queue.sendTolerant("ATDPN")
-        val answer = dpn.firstLine.trim()
+        carAnswered = probe.hasResponse
+        val answer = readProtocolNumber()
         val family = busFamilyOfDpn(answer)
         _activeBus.value = family
         busDetectionSource = if (isNoProtocol(answer)) "no protocol reported" else "ATDPN=$answer"
@@ -309,9 +360,33 @@ class AdapterSession(
         return notes
     }
 
+    /** ATDPN, remembering which protocol an automatic search settled on. */
+    private suspend fun readProtocolNumber(): String {
+        val answer = queue.sendTolerant("ATDPN").firstLine.trim()
+        val number = protocolNumberOfDpn(answer)
+        _detectedProtocol.value = Protocols.elmPresets.firstOrNull {
+            it.bus != BusFamily.UNKNOWN && it.preset == number && _protocol.value?.bus == BusFamily.UNKNOWN
+        }
+        return answer
+    }
+
+    /**
+     * Makes sure the bus is known before the car is read.
+     *
+     * A car whose ignition was off while the adapter connected leaves the bus
+     * unknown, and the answers of the two bus types cannot be told apart
+     * reliably without it. Returns false when the car still does not answer, so
+     * the caller can say that instead of sending requests nobody will hear.
+     */
+    suspend fun ensureBus(): Boolean {
+        if (activeBus != BusFamily.UNKNOWN) return true
+        detectBus()
+        return activeBus != BusFamily.UNKNOWN || carAnswered
+    }
+
     /** Re-reads ATDPN, for callers that changed the protocol outside [detectBus]. */
     suspend fun refreshBus(): BusFamily {
-        val answer = queue.sendTolerant("ATDPN").firstLine.trim()
+        val answer = readProtocolNumber()
         val family = busFamilyOfDpn(answer)
         if (family != BusFamily.UNKNOWN) {
             _activeBus.value = family
@@ -335,13 +410,16 @@ class AdapterSession(
 
     /** Selects a protocol and records the choice. Read-only. */
     suspend fun selectProtocol(protocol: Protocol): CommandResult {
-        val result = queue.send(Protocols.selectCommand(protocol))
+        val command = Protocols.selectCommand(protocol)
+        val result = queue.send(command, SELECT_TIMEOUT_MS)
+        noteFraming(command, result)
         if (result.acknowledged) {
             _protocol.value = protocol
             if (protocol.bus == BusFamily.UNKNOWN) {
                 detectBus()
             } else {
                 _activeBus.value = protocol.bus
+                _detectedProtocol.value = null
                 busDetectionSource = "selected protocol ${protocol.id}"
             }
         }
@@ -375,27 +453,74 @@ class AdapterSession(
         return results.last()
     }
 
-    /** Restores the adapter to a neutral state after discovery sweeps. */
-    suspend fun restoreNeutralState() {
-        queue.send("ATAR")
-        queue.send("ATSH7DF")
-        queue.send("ATCAF1")
-        queue.send("ATCFC1")
-        queue.send("ATE0")
-        queue.send("ATL0")
-        queue.send("ATS0")
-        queue.send("ATH1")
-        queue.send("ATAL")
-        queue.send("ATST32")
-        queue.send("ATAT1")
-        header = "7DF"
+    /**
+     * Puts every adapter setting back the way [initialize] left it.
+     *
+     * ATD restores the adapter's own defaults, which is the only way to undo a
+     * custom header that is right for every bus: the default differs between
+     * 11-bit CAN, 29-bit CAN, K-line and J1850. It also returns to the stored
+     * protocol, so [protocol] is selected again. The adapter then has to find
+     * the bus again; callers follow up with [detectBus].
+     */
+    suspend fun restoreNeutralState(protocol: Protocol? = _protocol.value) {
+        val reset = queue.send("ATD")
+        SESSION_FORMAT.forEach { queue.send(it) }
+        if (!reset.acknowledged) {
+            // Firmware without ATD: undo the settings one by one.
+            listOf("ATAR", "ATCAF1", "ATCFC1", "ATST32", "ATAT1").forEach { queue.send(it) }
+            sendFunctionalHeader()
+        }
+        if (protocol != null) {
+            val command = Protocols.selectCommand(protocol)
+            val result = queue.send(command, SELECT_TIMEOUT_MS)
+            noteFraming(command, result)
+            if (result.acknowledged) _protocol.value = protocol
+        }
+        header = null
         receiveFilter = null
         flowControl = null
+    }
+
+    /**
+     * Undoes a read that addressed one module, going back to [previous].
+     *
+     * When only the header changed, the bus's own functional header is enough
+     * and the adapter keeps its connection to the car. After a different
+     * protocol, or on a bus with no standard header, everything is restored.
+     */
+    suspend fun restoreAfterModuleRead(previous: Protocol?) {
+        val sameProtocol = previous == null || previous.id == _protocol.value?.id
+        if (sameProtocol && sendFunctionalHeader()) {
+            header = null
+            return
+        }
+        restoreNeutralState(previous ?: _protocol.value)
+        detectBus()
+    }
+
+    /** False when this bus has no standard functional header to send. */
+    private suspend fun sendFunctionalHeader(): Boolean {
+        val functional = activeBus.functionalHeader ?: return false
+        if (activeBus == BusFamily.CAN_29BIT) queue.send("ATCP18")
+        return queue.send("ATSH$functional").acknowledged
     }
 
     fun commandQueue(): CommandQueue = queue
 
     companion object {
+        /**
+         * How long an automatic protocol search may take. The adapter returns
+         * by itself as soon as it finds the bus or gives up, so this only
+         * bounds a car that never answers.
+         */
+        const val SEARCH_TIMEOUT_MS = 15_000L
+
+        /** Leaving a K-line protocol can take the adapter longer than a normal command. */
+        private const val SELECT_TIMEOUT_MS = 5_000L
+
+        /** The output format every read relies on. */
+        private val SESSION_FORMAT = listOf("ATE0", "ATL0", "ATS0", "ATH1", "ATAL")
+
         private val TERMINAL_READ_ONLY_QUERIES = setOf(
             "ATRV", "ATDP", "ATDPN", "ATI", "AT@1", "STVR", "STDI", "STI", "STIX", "STSN", "VTVERS",
         )
@@ -406,3 +531,6 @@ class AdapterSession(
         )
     }
 }
+
+/** A terminal line was refused at the last moment and never reached the adapter. */
+class TerminalRefusedException(message: String) : IllegalStateException(message)

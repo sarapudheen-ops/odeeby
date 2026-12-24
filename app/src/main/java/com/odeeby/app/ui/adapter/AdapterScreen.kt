@@ -181,8 +181,8 @@ private fun ConnectionHero(
             Spacer(Modifier.height(Space.card))
             HairLine()
             Spacer(Modifier.height(Space.card))
-            state.protocol?.let { protocol ->
-                Text("Protocol: ${protocol.displayName}", style = OdeebyType.caption, color = Odeeby.colors.dim)
+            state.protocolLabel?.let { label ->
+                Text("Protocol: $label", style = OdeebyType.caption, color = Odeeby.colors.dim)
                 Spacer(Modifier.height(2.dp))
             }
         }

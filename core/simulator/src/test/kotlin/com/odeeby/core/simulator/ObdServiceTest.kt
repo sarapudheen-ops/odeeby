@@ -519,7 +519,9 @@ class ObdServiceTest {
             val result = obd.readDataPid(pack, definition)
             assertNotNull(result)
             assertEquals(87.0, result!!.value!!, 0.001)
-            assertEquals("7DF", uds.state.header)
+            assertEquals("the module's header must not stay behind", null, uds.state.header)
+            assertEquals("0", uds.state.atSp)
+            assertNull("the automatic search is selected again", uds.state.stPreset)
         }
     }
 

@@ -50,6 +50,7 @@ import com.odeeby.app.ui.theme.Space
 import com.odeeby.core.obd.ObdPids
 import com.odeeby.core.obd.PidValue
 import com.odeeby.core.obd.VinDecoder
+import com.odeeby.core.obd.VinInfo
 
 /**
  * The first real diagnostic screen: what the car is, what it reports, and the
@@ -102,7 +103,7 @@ fun VehicleScreen(
         }
         snapshot.lastReadProblem?.let { problem ->
             // Pinned by VehicleScreenTest: the exact sentence the mechanic looks for.
-            item { ProblemNote(text = "Last read problem: $problem", title = "A decode was refused") }
+            item { ProblemNote(text = "Last read problem: $problem", title = "Something could not be read") }
         }
 
         if (connected) {
@@ -244,6 +245,10 @@ private fun CheckEngineCard(snapshot: Snapshot) {
                     style = OdeebyType.caption,
                     color = if (mil == true) colors.content else Odeeby.colors.dim,
                 )
+                lightSource(snapshot)?.let { source ->
+                    Spacer(Modifier.height(4.dp))
+                    Text(source, style = OdeebyType.caption, color = Odeeby.colors.dim)
+                }
             }
             OdeebyIconView(
                 icon = when (mil) {
@@ -269,8 +274,23 @@ private fun CheckEngineCard(snapshot: Snapshot) {
     }
 }
 
-private fun codeSummary(snapshot: Snapshot, section: ReadSection, label: String, count: Int): String =
-    if (section in snapshot.failedReads) "$label unavailable" else "$count $label"
+internal fun codeSummary(snapshot: Snapshot, section: ReadSection, label: String, count: Int): String = when (section) {
+    in snapshot.failedReads -> "$label unavailable"
+    in snapshot.notOffered -> "$label not offered by this car"
+    else -> "$count $label"
+}
+
+/**
+ * Where the light's state comes from, when that is not obvious: a module other
+ * than the one the readiness table shows, or an earlier read.
+ */
+internal fun lightSource(snapshot: Snapshot): String? = when {
+    snapshot.milOn == null -> null
+    ReadSection.STATUS in snapshot.failedReads -> "From an earlier read; the last one failed."
+    snapshot.milOn && snapshot.milEcuIds.isNotEmpty() ->
+        "Requested by ECU ${snapshot.milEcuIds.joinToString(", ")}"
+    else -> null
+}
 
 /**
  * Every monitor the ECU reported, supported or not.
@@ -660,12 +680,26 @@ private fun VehicleCard(snapshot: Snapshot) {
                 color = Odeeby.colors.dim,
             )
             Text(
-                "Check digit: ${if (vinInfo.checkDigitValid) "valid" else "invalid"}",
+                "Check digit: ${checkDigitText(vinInfo)}",
                 style = OdeebyType.caption,
-                color = if (vinInfo.checkDigitValid) Odeeby.colors.dim else Odeeby.colors.danger,
+                color = if (vinInfo.checkDigitValid || !vinInfo.checkDigitRequired) {
+                    Odeeby.colors.dim
+                } else {
+                    Odeeby.colors.danger
+                },
             )
         }
     }
+}
+
+/**
+ * Outside North America and China position 9 of the VIN is usually a filler,
+ * so a mismatch there says nothing about the VIN and must not look like a fault.
+ */
+internal fun checkDigitText(info: VinInfo): String = when {
+    info.checkDigitValid -> "valid"
+    info.checkDigitRequired -> "invalid"
+    else -> "not used by this maker"
 }
 
 /** Kept for the header; UTC clock so a report can be matched to a log line. */

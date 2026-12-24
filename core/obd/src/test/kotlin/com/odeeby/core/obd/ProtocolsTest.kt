@@ -46,4 +46,24 @@ class ProtocolsTest {
         assertEquals("291", p.preset)
         assertFalse(p.sourceDocumented)
     }
+
+    @Test
+    fun `presets that send raw frames are known`() {
+        val raw = (Protocols.all).filter { it.rawFrames }.map { it.id }.toSet()
+        assertEquals(setOf("elm-b", "elm-c", "stn-31", "stn-32", "stn-51", "stn-52", "stn-61", "stn-62"), raw)
+        assertEquals(true, Protocols.selectsRawFrames("stp 31"))
+        assertEquals(false, Protocols.selectsRawFrames("STP33"))
+        assertEquals(false, Protocols.selectsRawFrames("ATSPA6"))
+        assertEquals("nobody documented it, so it counts as raw", true, Protocols.selectsRawFrames("STP99"))
+        assertEquals(null, Protocols.selectsRawFrames("STPRS"))
+        assertEquals(null, Protocols.selectsRawFrames("0100"))
+    }
+
+    @Test
+    fun `the 250k ISO-TP and J1939 presets follow the vendor table`() {
+        assertEquals(BusFamily.CAN_11BIT, Protocols.byId("stn-35")?.bus)
+        assertEquals(BusFamily.CAN_29BIT, Protocols.byId("stn-36")?.bus)
+        assertEquals(BusFamily.J1939, Protocols.byId("stn-41")?.bus)
+        assertEquals(BusFamily.J1939, Protocols.byId("stn-42")?.bus)
+    }
 }

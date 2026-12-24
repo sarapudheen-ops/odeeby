@@ -20,7 +20,8 @@ import java.math.BigDecimal
  * consistently ([preferredEcu], 7E8 by default, otherwise the first to answer),
  * while codes and mode 06 results are merged across every answering ECU with
  * the ECU id attached. Readiness is a per-ECU table and is not merged: the
- * screen names the ECU it came from.
+ * screen names the ECU it came from. The check-engine light is merged, because
+ * any module can switch it on.
  */
 class ObdService(
     private val session: AdapterSession,
@@ -40,12 +41,19 @@ class ObdService(
 
     data class ReadinessMonitor(val name: String, val supported: Boolean, val complete: Boolean)
 
+    /** What one module says about the light and its own stored codes. */
+    data class ModuleStatus(val ecuId: String?, val milOn: Boolean, val dtcCount: Int)
+
     data class StatusReport(
+        /** True when any module asks for the check-engine light. */
         val milOn: Boolean,
+        /** Stored codes counted over every module. */
         val dtcCount: Int,
         val monitors: List<ReadinessMonitor>,
+        /** The module [monitors] and [raw] belong to. */
         val ecuId: String?,
         val raw: ByteArray,
+        val modules: List<ModuleStatus> = emptyList(),
     ) {
         override fun equals(other: Any?): Boolean = this === other
         override fun hashCode(): Int = System.identityHashCode(this)
@@ -81,6 +89,20 @@ class ObdService(
     /** A decode that could not be trusted, surfaced instead of guessed at. */
     data class Problem(val request: String, val reason: String)
 
+    /** The three code lists a car keeps. */
+    enum class CodeKind(val mode: Int) { STORED(0x03), PENDING(0x07), PERMANENT(0x0A) }
+
+    /**
+     * One code list as read. [codes] can be trusted even when [problem] is set,
+     * but then a module or a message is missing from it.
+     */
+    data class CodeRead(
+        val codes: List<Dtc>,
+        val problem: Problem? = null,
+        /** False when no module offers this list, which is not a failed read. */
+        val offered: Boolean = true,
+    )
+
     /**
      * The most recent decode problem, or null.
      *
@@ -94,7 +116,24 @@ class ObdService(
 
     private val bus: BusFamily get() = session.activeBus
 
-    private val canBus: Boolean get() = bus.framing == BusFraming.CAN
+    /**
+     * The frame shape the car itself answered with, used only while the adapter
+     * has not named the bus.
+     */
+    @Volatile
+    private var observedFraming: BusFraming = BusFraming.UNSPECIFIED
+
+    private val canBus: Boolean
+        get() = when (bus.framing) {
+            BusFraming.UNSPECIFIED -> observedFraming == BusFraming.CAN
+            else -> bus.framing == BusFraming.CAN
+        }
+
+    /**
+     * Looks for the car again when it was silent while the adapter connected,
+     * for example because the ignition was off. False means it still is.
+     */
+    suspend fun findCar(): Boolean = session.ensureBus()
 
     /** Prevents self-tests and terminal commands from interleaving with this read operation. */
     suspend fun <T> withExclusiveAccess(block: suspend () -> T): T = session.withExclusiveAccess {
@@ -167,11 +206,9 @@ class ObdService(
                 formatted = BigDecimal.valueOf(value).stripTrailingZeros().toPlainString(),
             )
         } finally {
-            withContext(NonCancellable) {
-                session.restoreNeutralState()
-                if (previousProtocol != null && previousProtocol.id != session.protocol.value?.id) {
-                    session.selectProtocol(previousProtocol)
-                }
+            // Without a module nothing was changed, so there is nothing to undo.
+            if (module != null) {
+                withContext(NonCancellable) { session.restoreAfterModuleRead(previousProtocol) }
             }
         }
     }
@@ -183,52 +220,87 @@ class ObdService(
      * to answer, so the dashboard does not flicker between modules. Readiness
      * is a per-module table, so this is deliberately not merged; the returned
      * [StatusReport.ecuId] says which module answered.
+     *
+     * The light and the code count do cover every module: a gearbox fault can
+     * switch the light on while the engine module reports nothing at all.
      */
     suspend fun status(): StatusReport? {
         val answers = request("0101").answersWithService(0x41).filter {
             it.payload.size >= 2 && (it.payload[1].toInt() and 0xFF) == 0x01
         }
-        val chosen = answers.firstOrNull { it.ecuId == preferredEcu } ?: answers.firstOrNull() ?: return null
-        val statusBytes = ObdDecode.stripEcho(chosen.payload, 2) ?: return null
-        val decoded = ObdDecode.readiness(statusBytes) ?: return null
+        val readable = answers.mapNotNull { answer -> readinessOf(answer)?.let { answer.ecuId to it } }
+        val (ecuId, decoded) = readable.firstOrNull { it.first == preferredEcu } ?: readable.firstOrNull() ?: return null
+        val modules = readable.map { (id, status) -> ModuleStatus(id, status.milOn, status.dtcCount) }
         return StatusReport(
-            milOn = decoded.milOn,
-            dtcCount = decoded.dtcCount,
+            milOn = modules.any { it.milOn },
+            dtcCount = modules.sumOf { it.dtcCount },
             monitors = decoded.monitors.map { ReadinessMonitor(it.name, it.supported, it.complete) },
-            ecuId = chosen.ecuId,
+            ecuId = ecuId,
             raw = decoded.raw,
+            modules = modules,
         )
     }
 
+    private fun readinessOf(answer: EcuAnswer): ObdDecode.Readiness? =
+        ObdDecode.stripEcho(answer.payload, 2)?.let(ObdDecode::readiness)
+
     /** Mode 03: stored emission codes, merged across every answering ECU. */
-    suspend fun storedDtcs(): List<Dtc> = readDtcMode(0x03)
+    suspend fun storedDtcs(): List<Dtc> = readCodes(CodeKind.STORED).codes
 
     /** Mode 07: pending codes for the current drive cycle. */
-    suspend fun pendingDtcs(): List<Dtc> = readDtcMode(0x07)
+    suspend fun pendingDtcs(): List<Dtc> = readCodes(CodeKind.PENDING).codes
 
     /** Mode 0A: permanent codes. They clear themselves when the ECU is ready. */
-    suspend fun permanentDtcs(): List<Dtc> = readDtcMode(0x0A)
+    suspend fun permanentDtcs(): List<Dtc> = readCodes(CodeKind.PERMANENT).codes
 
-    private suspend fun readDtcMode(mode: Int): List<Dtc> {
+    /**
+     * Reads one code list from every module.
+     *
+     * A module whose answer is damaged, refused or cut off must never look like
+     * a module without codes, so each of those becomes the [CodeRead.problem]
+     * even when the other modules answered cleanly.
+     */
+    suspend fun readCodes(kind: CodeKind): CodeRead {
         // 0x03 answers 0x43, 0x07 answers 0x47 and 0x0A answers 0x4A.
-        val request = "%02X".format(mode)
-        val service = mode + 0x40
+        val request = "%02X".format(kind.mode)
+        val service = kind.mode + 0x40
         val response = request(request)
         val answers = response.answersWithService(service)
         val codes = mutableListOf<Dtc>()
-        var problem: Problem? = if (answers.isEmpty()) Problem(request, "no ECU answered") else null
+        val faults = mutableListOf<String>()
         for (answer in answers) {
             val decoded = ObdDecode.dtcs(answer.payload, answer.ecuId, canBus, service)
-            decoded.malformed?.let {
-                problem = Problem(request, "$it (ECU ${answer.ecuId ?: "?"})")
-            }
+            decoded.malformed?.let { faults.add("$it (ECU ${answer.ecuId ?: "?"})") }
             codes.addAll(decoded.codes.map { Dtc(it.code, it.ecuId) })
         }
+        val refusals = response.refusalsOf(kind.mode).filter { refusal -> answers.none { it.ecuId == refusal.ecuId } }
+        refusals.filterNot { it.unsupported }.forEach {
+            faults.add("ECU ${it.ecuId ?: "?"} refused the request (code %02X)".format(it.code))
+        }
+        response.rejected.mapTo(faults) { "an answer was damaged: ${it.reason ?: "unreadable"} (${it.text.take(MAX_QUOTED)})" }
+        response.adapterFault?.let { faults.add("the adapter reported $it") }
+        if (response.interrupted) faults.add("the adapter did not finish in time")
+        // Permanent codes came with later cars, about 2010; older ones leave
+        // that request unanswered. Every car has the other two lists.
+        val silent = answers.isEmpty() && faults.isEmpty()
+        val offered = !silent || (kind != CodeKind.PERMANENT && refusals.isEmpty())
+        if (silent && offered) faults.add("no ECU answered")
+        val problem = faults.distinct().takeIf { it.isNotEmpty() }?.let { Problem(request, it.joinToString("; ")) }
         // A clean answer to this same request clears its old complaint. A
         // problem found by one mode is not wiped by reading a different mode.
         lastProblem = problem ?: lastProblem?.takeUnless { it.request == request }
-        return codes.distinctBy { it.code to it.ecuId }
+        return CodeRead(codes.distinctBy { it.code to it.ecuId }, problem, offered)
     }
+
+    private data class Refusal(val ecuId: String?, val code: Int) {
+        /** serviceNotSupported and subFunctionNotSupported: the module has no such list. */
+        val unsupported: Boolean get() = code == 0x11 || code == 0x12
+    }
+
+    /** The `7F <mode> <code>` answers to [mode]. */
+    private fun AssembledResponse.refusalsOf(mode: Int): List<Refusal> = answers
+        .filter { it.payload.size >= 3 && it.payload[0] == 0x7F.toByte() && it.payload[1] == mode.toByte() }
+        .map { Refusal(it.ecuId, it.payload.last().toInt() and 0xFF) }
 
     /**
      * Mode 02: the freeze frame behind a code. [frame] 0 gives the frame that
@@ -369,19 +441,19 @@ class ObdService(
             vin = vin?.vin,
             vinEcuId = vin?.ecuId,
             calibrationIds = if (0x04 in supported) {
-                mode09Chunks(0x04, timeout).flatMap { ObdDecode.calibrationIds(listOf(it.chunk)) }
+                mode09Chunks(0x04, timeout).wholeItems().flatMap { ObdDecode.calibrationIds(it.data) }
             } else {
                 emptyList()
             },
             calibrationVerificationNumbers = if (0x06 in supported) {
-                mode09Chunks(0x06, timeout).flatMap { ObdDecode.calibrationVerificationNumbers(listOf(it.chunk)) }
+                mode09Chunks(0x06, timeout).wholeItems().flatMap { ObdDecode.calibrationVerificationNumbers(it.data) }
             } else {
                 emptyList()
             },
             ecuName = if (0x0A in supported) {
-                val chunks = mode09Chunks(0x0A, timeout)
-                val preferred = chunks.filter { it.ecuId == preferredEcu }
-                (preferred.ifEmpty { chunks }).firstNotNullOfOrNull { ObdDecode.ecuName(listOf(it.chunk)) }
+                val names = mode09Chunks(0x0A, timeout).wholeItems()
+                val preferred = names.filter { it.ecuId == preferredEcu }
+                (preferred.ifEmpty { names }).firstNotNullOfOrNull { ObdDecode.ecuName(it.data) }
             } else {
                 null
             },
@@ -393,6 +465,26 @@ class ObdService(
 
     private data class Chunk(val ecuId: String?, val sequence: Int, val chunk: ByteArray)
     private data class VinAnswer(val vin: String, val ecuId: String?)
+
+    /** Everything one module sent for one information type, in order. */
+    private data class ModuleItems(val ecuId: String?, val data: List<ByteArray>)
+
+    /**
+     * Joins the messages that belong together before they are decoded.
+     *
+     * On CAN one answer is already complete. On a legacy bus a 16-byte
+     * calibration ID arrives as four messages of four bytes, so decoding them
+     * one by one shows four fragments as if they were four IDs. When a message
+     * is missing the rest would be misaligned, so that module is left out.
+     */
+    private fun List<Chunk>.wholeItems(): List<ModuleItems> {
+        if (canBus) return map { ModuleItems(it.ecuId, listOf(it.chunk)) }
+        return groupBy { it.ecuId }.mapNotNull { (ecuId, chunks) ->
+            val ordered = chunks.sortedBy { it.sequence }
+            val complete = ordered.withIndex().all { (index, chunk) -> chunk.sequence == index + 1 }
+            if (complete) ModuleItems(ecuId, ordered.map { it.chunk }) else null
+        }
+    }
 
     /** Chooses one coherent VIN answer instead of concatenating different ECUs. */
     private fun vinFromChunks(chunks: List<Chunk>): VinAnswer? {
@@ -412,8 +504,10 @@ class ObdService(
     /**
      * The information types the car advertises, from the `0900` bitmap.
      *
-     * PID 00 carries no item-count byte: `49 00` is followed by the four
-     * bitmap bytes directly, so the bitmap is payload[2..5]. The preferred ECU
+     * On CAN, PID 00 carries no item-count byte: `49 00` is followed by the
+     * four bitmap bytes directly, so the bitmap is payload[2..5]. A legacy
+     * message may number itself first, `49 00 01` and then the bitmap. Legacy
+     * frames have no padding, so the length tells the two apart. The preferred ECU
      * is chosen the same way as the live values, because the VIN and the
      * identity items are read from that module and its bitmap is the one that
      * describes them.
@@ -423,7 +517,8 @@ class ObdService(
             .filter { it.payload.size >= 6 && (it.payload[1].toInt() and 0xFF) == 0x00 }
         val answer = answers.firstOrNull { it.ecuId == preferredEcu } ?: answers.firstOrNull()
             ?: return null
-        val bitmap = answer.payload.copyOfRange(2, 6)
+        val start = if (!canBus && answer.payload.size == 7) 3 else 2
+        val bitmap = answer.payload.copyOfRange(start, start + 4)
         val types = sortedSetOf<Int>()
         for (bit in 0 until 32) {
             if (readInt(bitmap, 0) shr (31 - bit) and 1 == 1) types.add(bit + 1)
@@ -440,27 +535,20 @@ class ObdService(
      */
     private suspend fun mode09Chunks(pid: Int, timeoutMs: Long): List<Chunk> {
         if (!canBus) {
-            val expected = mode09MessageCount(pid, timeoutMs)
-            if (expected > 0) {
-                return readLegacyMode09(pid, expected, timeoutMs)
-            }
+            // Some legacy modules only send the data after its message count
+            // was asked for. The count of one module says nothing about the
+            // others, so it never cuts an answer short.
+            requestMode09Count(pid, timeoutMs)
         }
         val answers = request("09%02X".format(pid), timeoutMs).answersWithService(0x49)
         val chunks = answers.mapNotNull { chunkOf(it, pid) }
         return if (canBus) chunks else orderLegacyChunks(chunks)
     }
 
-    private suspend fun readLegacyMode09(pid: Int, expected: Int, timeoutMs: Long): List<Chunk> {
-        val answers = request("09%02X".format(pid), timeoutMs).answersWithService(0x49)
-        return orderLegacyChunks(answers.mapNotNull { chunkOf(it, pid) }, expected)
-    }
-
-    private fun orderLegacyChunks(chunks: List<Chunk>, expectedPerEcu: Int = Int.MAX_VALUE): List<Chunk> =
+    private fun orderLegacyChunks(chunks: List<Chunk>): List<Chunk> =
         // Message numbers belong to one ECU's answer. Keep each ECU separate
         // and order its chunks by that number instead of relying on arrival order.
-        chunks.groupBy { it.ecuId }
-            .values
-            .flatMap { group -> group.sortedBy { it.sequence }.take(expectedPerEcu) }
+        chunks.groupBy { it.ecuId }.values.flatMap { group -> group.sortedBy { it.sequence } }
 
     private fun chunkOf(answer: EcuAnswer, pid: Int): Chunk? {
         val data = ObdDecode.mode09Items(answer.payload, pid) ?: return null
@@ -468,12 +556,9 @@ class ObdService(
         return Chunk(answer.ecuId, sequence, data)
     }
 
-    private suspend fun mode09MessageCount(pid: Int, timeoutMs: Long): Int {
-        val countPid = ObdDecode.InfoType.values().firstOrNull { it.pid == pid }?.countPid ?: return 0
-        val answers = request("09%02X".format(countPid), timeoutMs).answersWithService(0x49)
-        val answer = answers.firstOrNull { it.ecuId == preferredEcu } ?: answers.firstOrNull() ?: return 0
-        val item = ObdDecode.mode09Items(answer.payload, countPid) ?: return 0
-        return item.firstOrNull()?.toInt()?.and(0xFF) ?: 0
+    private suspend fun requestMode09Count(pid: Int, timeoutMs: Long) {
+        val countPid = ObdDecode.InfoType.values().firstOrNull { it.pid == pid }?.countPid ?: return
+        request("09%02X".format(countPid), timeoutMs)
     }
 
     // --------------------------------------------------------- plumbing ----
@@ -484,11 +569,7 @@ class ObdService(
         if (result.timedOut) error("Mode 06 request $text timed out")
         if (result.unsupported) error("The adapter does not support mode 06 request $text")
         val response = ResponseAssembler.assemble(result.lines, bus)
-        val failure = response.status.firstOrNull { line ->
-            val status = line.text.uppercase()
-            status != "NO DATA" && status != "OK" && !status.startsWith("SEARCHING")
-        }
-        if (failure != null) error("Mode 06 request $text failed: ${failure.text}")
+        response.adapterFault?.let { error("Mode 06 request $text failed: $it") }
         if (!response.hasAnswer && response.rejected.isNotEmpty()) {
             error("Mode 06 request $text was rejected: ${response.rejected.first().reason ?: "invalid response"}")
         }
@@ -502,7 +583,14 @@ class ObdService(
         try {
             val result = session.sendRaw(text, timeoutMs)
             if (result.unsupported) return AssembledResponse.EMPTY
-            return ResponseAssembler.assemble(result.lines, bus)
+            val response = ResponseAssembler.assemble(result.lines, bus)
+            if (bus.framing == BusFraming.UNSPECIFIED) {
+                // CAN ids have three or eight digits, legacy addresses two.
+                response.answers.firstNotNullOfOrNull { it.ecuId }?.let {
+                    observedFraming = if (it.length > 2) BusFraming.CAN else BusFraming.LEGACY
+                }
+            }
+            return response.copy(interrupted = result.timedOut || result.cancelled)
         } finally {
             if (slow) withContext(NonCancellable) { session.restoreDefaultTimeout() }
         }
@@ -566,6 +654,9 @@ class ObdService(
 
         /** Legacy multi-message reads (mode 09) need longer than the default. */
         const val LEGACY_TIMEOUT_MS = 5_000L
+
+        /** Longest piece of a damaged line quoted in a problem. */
+        private const val MAX_QUOTED = 24
 
         /** Pair-PID numbers worth probing in a freeze frame. */
         private val FREEZE_FRAME_PIDS =
