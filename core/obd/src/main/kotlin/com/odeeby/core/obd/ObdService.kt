@@ -584,16 +584,18 @@ class ObdService(
             val result = session.sendRaw(text, timeoutMs)
             if (result.unsupported) return AssembledResponse.EMPTY
             val response = ResponseAssembler.assemble(result.lines, bus)
-            if (bus.framing == BusFraming.UNSPECIFIED) {
-                // CAN ids have three or eight digits, legacy addresses two.
-                response.answers.firstNotNullOfOrNull { it.ecuId }?.let {
-                    observedFraming = if (it.length > 2) BusFraming.CAN else BusFraming.LEGACY
-                }
-            }
+            noteFraming(response)
             return response.copy(interrupted = result.timedOut || result.cancelled)
         } finally {
             if (slow) withContext(NonCancellable) { session.restoreDefaultTimeout() }
         }
+    }
+
+    /** On a bus of unknown type, the length of an ECU id gives it away: CAN ids have three or eight digits, legacy addresses two. */
+    private fun noteFraming(response: AssembledResponse) {
+        if (bus.framing != BusFraming.UNSPECIFIED) return
+        val ecuId = response.answers.firstNotNullOfOrNull { it.ecuId } ?: return
+        observedFraming = if (ecuId.length > 2) BusFraming.CAN else BusFraming.LEGACY
     }
 
     /** Sends one PID request and returns the data bytes after service and PID. */
