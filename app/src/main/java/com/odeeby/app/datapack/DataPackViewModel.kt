@@ -5,10 +5,15 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.odeeby.app.OdeebyApp
+import com.odeeby.core.obd.AdapterSession
+import com.odeeby.core.obd.DataPack
 import com.odeeby.core.obd.ImportResult
 import com.odeeby.core.obd.ObdService
 import com.odeeby.core.obd.PidDefinition
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -75,11 +80,7 @@ class DataPackViewModel(application: Application) : AndroidViewModel(application
         }
         viewModelScope.launch {
             _ui.value = _ui.value.copy(busy = true, message = null)
-            val service = ObdService(session)
-            val result = runCatching {
-                service.withExclusiveAccess { service.readDataPid(pack, definition) }
-            }.getOrNull()
-            val text = result?.let { "${it.formatted} ${it.unit}".trim() } ?: "No answer or invalid response"
+            val text = readText(session, pack, definition)
             _ui.value = _ui.value.copy(
                 busy = false,
                 results = _ui.value.results + (definition.id to text),
@@ -94,27 +95,43 @@ class DataPackViewModel(application: Application) : AndroidViewModel(application
             _ui.value = _ui.value.copy(message = "Connect an adapter before running a guided test.")
             return
         }
-        guidedJob = viewModelScope.launch {
+        // Lazy, so guidedJob is set before the first line of the test runs.
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             val total = pack.pids.size
             _ui.value = _ui.value.copy(busy = true, running = true, progress = 0 to total, message = null, results = emptyMap())
             try {
                 pack.pids.forEachIndexed { index, definition ->
                     ensureActive()
-                    val service = ObdService(session)
-                    val result = runCatching {
-                        service.withExclusiveAccess { service.readDataPid(pack, definition) }
-                    }.getOrNull()
-                    val text = result?.let { "${it.formatted} ${it.unit}".trim() } ?: "No answer or invalid response"
+                    val text = readText(session, pack, definition)
                     _ui.value = _ui.value.copy(
                         progress = index + 1 to total,
                         results = _ui.value.results + (definition.id to text),
                     )
                 }
             } finally {
-                _ui.value = _ui.value.copy(busy = false, running = false)
-                guidedJob = null
+                // A stopped test finishes late and must not switch off the one
+                // that was started after it.
+                if (guidedJob === currentCoroutineContext()[Job]) {
+                    _ui.value = _ui.value.copy(busy = false, running = false)
+                    guidedJob = null
+                }
             }
         }
+        guidedJob = job
+        job.start()
+    }
+
+    /** One read as text. A stopped read is not a car that did not answer. */
+    private suspend fun readText(session: AdapterSession, pack: DataPack, definition: PidDefinition): String {
+        val service = ObdService(session)
+        val result = try {
+            service.withExclusiveAccess { service.readDataPid(pack, definition) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        return result?.let { "${it.formatted} ${it.unit}".trim() } ?: "No answer or invalid response"
     }
 
     fun stopGuidedTest() {
