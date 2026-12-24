@@ -32,6 +32,26 @@ internal object CatalogAssetInstaller {
     )
 
     /**
+     * Drops bundled rows whose parent the user deleted. An update can add a
+     * model to a deleted brand or a PID to a deleted profile; without this the
+     * merged file fails its foreign-key check and the catalog no longer opens.
+     *
+     * A parent the user still has is left alone, so a row the user added is
+     * never dropped here. Parents come first, so one pass is enough.
+     */
+    private val ORPHANS = listOf(
+        orphans("models", "brands", "p.id = c.brand_id"),
+        orphans("catalog", "models", "p.id = c.model_id"),
+        orphans("pids", "profiles", "p.shard = c.shard AND p.doc_key = c.doc_key"),
+        orphans("profile_aliases", "profiles", "p.shard = c.shard AND p.doc_key = c.doc_key"),
+    )
+
+    private fun orphans(child: String, parent: String, link: String): String =
+        "DELETE FROM main.$child WHERE rowid IN (SELECT c.rowid FROM main.$child AS c " +
+            "WHERE NOT EXISTS (SELECT 1 FROM main.$parent AS p WHERE $link) " +
+            "AND NOT EXISTS (SELECT 1 FROM olduser.$parent AS p WHERE $link))"
+
+    /**
      * Opens the writable copy, installing or upgrading it first if needed.
      *
      * A compressed copy of the last bundled database is kept beside the user
@@ -159,6 +179,7 @@ internal object CatalogAssetInstaller {
                 // resulting database also passes PRAGMA foreign_key_check.
                 TABLES.asReversed().forEach { table -> deleteUserRemovedRows(database, table) }
                 TABLES.forEach { table -> insertUserChangedRows(database, table) }
+                ORPHANS.forEach(database::execSQL)
                 database.setTransactionSuccessful()
             } finally {
                 database.endTransaction()

@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
@@ -21,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -32,6 +32,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.odeeby.app.ui.components.GhostButton
 import com.odeeby.app.ui.components.MonoText
@@ -57,7 +59,7 @@ fun CatalogBrowser(state: DatabaseUiState, viewModel: DatabaseViewModel) {
     var editingBrand by remember { mutableStateOf<Brand?>(null) }
     var editingModel by remember { mutableStateOf<VehicleModel?>(null) }
     var editingPid by remember { mutableStateOf<PidRecord?>(null) }
-    var deletingPid by remember { mutableStateOf<PidRecord?>(null) }
+    var deleting by remember { mutableStateOf<PendingDelete?>(null) }
     val selection = state.selection
 
     when {
@@ -67,13 +69,16 @@ fun CatalogBrowser(state: DatabaseUiState, viewModel: DatabaseViewModel) {
             viewModel = viewModel,
             onAdd = { adding = "pid" },
             onEdit = { editingPid = it },
-            onDelete = { deletingPid = it },
+            onDelete = { pid -> deleting = PendingDelete(pid.displayName) { viewModel.deletePid(pid, it) } },
         )
         selection.model != null -> ProfileList(
             state = state,
             model = selection.model,
             viewModel = viewModel,
             onAdd = { adding = "profile" },
+            onDelete = { profile ->
+                deleting = PendingDelete("${profile.title} from ${selection.model.name}") { viewModel.removeProfile(profile, it) }
+            },
         )
         selection.brand != null -> ModelList(
             state = state,
@@ -81,12 +86,16 @@ fun CatalogBrowser(state: DatabaseUiState, viewModel: DatabaseViewModel) {
             viewModel = viewModel,
             onAdd = { adding = "model" },
             onEdit = { editingModel = it },
+            onDelete = { model -> deleting = PendingDelete(model.name) { viewModel.deleteModel(model, it) } },
         )
         else -> BrandList(
             state = state,
             viewModel = viewModel,
             onAdd = { adding = "brand" },
             onEdit = { editingBrand = it },
+            onDelete = { brand ->
+                deleting = PendingDelete("${brand.name} and all its models") { viewModel.deleteBrand(brand, it) }
+            },
         )
     }
 
@@ -96,7 +105,7 @@ fun CatalogBrowser(state: DatabaseUiState, viewModel: DatabaseViewModel) {
             editingBrand = editingBrand,
             editingModel = editingModel,
             editingPid = editingPid,
-            deletingPid = deletingPid,
+            deleting = deleting,
         ),
         state = state,
         viewModel = viewModel,
@@ -105,7 +114,8 @@ fun CatalogBrowser(state: DatabaseUiState, viewModel: DatabaseViewModel) {
             editingBrand = null
             editingModel = null
             editingPid = null
-            deletingPid = null
+            deleting = null
+            viewModel.clearMessage()
         },
     )
 }
@@ -116,6 +126,7 @@ private fun BrandList(
     viewModel: DatabaseViewModel,
     onAdd: () -> Unit,
     onEdit: (Brand) -> Unit,
+    onDelete: (Brand) -> Unit,
 ) {
     LaunchedEffect(state.brandQuery) { viewModel.filterBrands(state.brandQuery) }
     CatalogListFrame(
@@ -125,9 +136,13 @@ private fun BrandList(
         actions = CatalogFrameActions(onAdd = onAdd, onQueryChange = viewModel::filterBrands),
     ) {
         items(state.brands, key = { it.id }) { brand ->
-            CatalogRow(brand.name, "Brand ${brand.id}", { viewModel.selectBrand(brand) }) {
-                onEdit(brand)
-            }
+            CatalogRow(
+                title = brand.name,
+                subtitle = "Brand ${brand.id}",
+                onClick = { viewModel.selectBrand(brand) },
+                onDelete = { onDelete(brand) },
+                onEdit = { onEdit(brand) },
+            )
         }
     }
 }
@@ -139,6 +154,7 @@ private fun ModelList(
     viewModel: DatabaseViewModel,
     onAdd: () -> Unit,
     onEdit: (VehicleModel) -> Unit,
+    onDelete: (VehicleModel) -> Unit,
 ) {
     LaunchedEffect(state.modelQuery) { viewModel.filterModels(state.modelQuery) }
     CatalogListFrame(
@@ -148,9 +164,13 @@ private fun ModelList(
         actions = CatalogFrameActions(onAdd = onAdd, onQueryChange = viewModel::filterModels),
     ) {
         items(state.models, key = { it.id }) { model ->
-            CatalogRow(model.name, "Model ${model.id}", { viewModel.selectModel(model) }) {
-                onEdit(model)
-            }
+            CatalogRow(
+                title = model.name,
+                subtitle = "Model ${model.id}",
+                onClick = { viewModel.selectModel(model) },
+                onDelete = { onDelete(model) },
+                onEdit = { onEdit(model) },
+            )
         }
     }
 }
@@ -161,6 +181,7 @@ private fun ProfileList(
     model: VehicleModel,
     viewModel: DatabaseViewModel,
     onAdd: () -> Unit,
+    onDelete: (ProfileSummary) -> Unit,
 ) {
     CatalogListFrame(
         spec = CatalogFrameSpec(model.id, model.name, viewModel::backToModels, "Add profile"),
@@ -170,9 +191,10 @@ private fun ProfileList(
     ) {
         items(state.profiles, key = { "${it.shard}/${it.docKey}" }) { profile ->
             CatalogRow(
-                profile.title,
-                "${profile.pidCount} PIDs · ${profile.aliases.firstOrNull().orEmpty()}",
-                { viewModel.selectProfile(profile) },
+                title = profile.title,
+                subtitle = "${profile.pidCount} PIDs · ${profile.aliases.firstOrNull().orEmpty()}",
+                onClick = { viewModel.selectProfile(profile) },
+                onDelete = { onDelete(profile) },
             )
         }
         if (state.profiles.isEmpty()) {
@@ -314,6 +336,7 @@ private fun CatalogRow(
     title: String,
     subtitle: String,
     onClick: () -> Unit,
+    onDelete: () -> Unit,
     onEdit: (() -> Unit)? = null,
 ) {
     Row(
@@ -336,8 +359,33 @@ private fun CatalogRow(
         onEdit?.let {
             GhostButton(label = "Rename", onClick = it, compact = true, tone = Tone.Neutral)
         }
-        Spacer(Modifier.width(Space.snug))
+        DeleteButton(title, onDelete)
         OdeebyIconView(OdeebyIcon.Chevron, Odeeby.colors.faint, size = 16.dp, strokeWidth = 2.dp)
+    }
+}
+
+/** Trash button for a list row; [name] tells a screen reader which row it belongs to. */
+@Composable
+internal fun DeleteButton(name: String, onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.semantics { contentDescription = "Delete $name" }) {
+        OdeebyIconView(OdeebyIcon.Trash, Odeeby.colors.danger, size = 18.dp)
+    }
+}
+
+/** A deletion waiting for its typed confirmation. [run] calls its argument once the row is gone. */
+internal class PendingDelete(val what: String, val run: (onSuccess: () -> Unit) -> Unit)
+
+/** Asks for the word DELETE before running [pending]. */
+@Composable
+internal fun ConfirmDeleteDialog(pending: PendingDelete, state: DatabaseUiState, dismiss: () -> Unit) {
+    CatalogFormDialog(
+        "Type DELETE to remove ${pending.what}",
+        listOf(FormField("Confirmation")),
+        dismiss,
+        saving = state.saving,
+        errorMessage = state.message,
+    ) { values ->
+        if (values[0].trim() == "DELETE") pending.run(dismiss) else dismiss()
     }
 }
 
@@ -346,7 +394,7 @@ private data class EditorSelection(
     val editingBrand: Brand?,
     val editingModel: VehicleModel?,
     val editingPid: PidRecord?,
-    val deletingPid: PidRecord?,
+    val deleting: PendingDelete?,
 )
 
 @Composable
@@ -360,7 +408,6 @@ private fun EditorDialogs(
     val editingBrand = selection.editingBrand
     val editingModel = selection.editingModel
     val editingPid = selection.editingPid
-    val deletingPid = selection.deletingPid
     when (adding) {
         "brand" -> CatalogFormDialog(
             "Add brand",
@@ -420,17 +467,7 @@ private fun EditorDialogs(
             viewModel.savePid(pid, it) { dismiss() }
         }
     }
-    deletingPid?.let { pid ->
-        CatalogFormDialog(
-            "Type DELETE to remove ${pid.displayName}",
-            listOf(FormField("Confirmation")),
-            dismiss,
-            saving = state.saving,
-            errorMessage = state.message,
-        ) { values ->
-            if (values[0] == "DELETE") viewModel.deletePid(pid) { dismiss() } else dismiss()
-        }
-    }
+    selection.deleting?.let { ConfirmDeleteDialog(it, state, dismiss) }
 }
 
 @Composable

@@ -77,7 +77,10 @@ data class PidForm(
         val minimumValue = optionalNumber(minimum, "Minimum", PidNumericField.MINIMUM, existing?.minimum)
         val maximumValue = optionalNumber(maximum, "Maximum", PidNumericField.MAXIMUM, existing?.maximum)
         require(divisorValue == null || divisorValue != 0.0) { "Divisor must not be zero." }
-        require(minimumValue == null || maximumValue == null || minimumValue <= maximumValue) {
+        // Hundreds of bundled PIDs have a reversed range. Checking a range that
+        // was not touched would make their names and formulas uneditable.
+        val rangeUntouched = existing != null && minimumValue == existing.minimum && maximumValue == existing.maximum
+        require(rangeUntouched || minimumValue == null || maximumValue == null || minimumValue <= maximumValue) {
             "Minimum must not be greater than maximum."
         }
         return PidRecord(

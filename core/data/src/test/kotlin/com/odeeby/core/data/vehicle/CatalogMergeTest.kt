@@ -86,6 +86,31 @@ class CatalogMergeTest {
         assertTrue("the new bundled model must be present", exists("SELECT 1 FROM models WHERE id = 40"))
     }
 
+    @Test
+    fun an_update_that_extends_deleted_records_leaves_no_orphans() {
+        edit(user) {
+            execSQL("DELETE FROM catalog WHERE alias = 'base'")
+            execSQL("DELETE FROM pids WHERE doc_key = 'base'")
+            execSQL("DELETE FROM profile_aliases WHERE doc_key = 'base'")
+            execSQL("DELETE FROM profiles WHERE doc_key = 'base'")
+        }
+        edit(bundled) {
+            // The user deleted brand 2 and the base profile; this update extends both.
+            execSQL("INSERT INTO models VALUES (50, 2, 'New model of a deleted brand')")
+            execSQL("INSERT INTO profile_aliases VALUES ('base-2', 1, 'base')")
+            execSQL("INSERT INTO catalog VALUES (50, 'base-2')")
+        }
+
+        CatalogAssetInstaller.mergeUserEdits(user, baseline, bundled)
+
+        assertFalse(exists("SELECT 1 FROM models WHERE brand_id = 2"))
+        assertFalse(exists("SELECT 1 FROM catalog WHERE model_id = 50"))
+        assertFalse(exists("SELECT 1 FROM pids WHERE doc_key = 'base'"))
+        assertFalse(exists("PRAGMA foreign_key_check"))
+        assertTrue("the user's own model must stay", exists("SELECT 1 FROM models WHERE id = 30"))
+        assertTrue("the user's own PID must stay", exists("SELECT 1 FROM pids WHERE doc_key = 'custom'"))
+    }
+
     private fun createDatabase(file: File) {
         file.parentFile?.mkdirs()
         edit(file) {

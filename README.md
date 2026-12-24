@@ -75,6 +75,8 @@ Open the **Database** tab to:
 - Look up 51,294 DTC descriptions, with multiple sources shown separately.
 - Add or rename brands and models.
 - Create custom profiles and add, edit or delete their PIDs.
+- Delete brands, models, profiles and trouble-code descriptions. A profile that other models
+  share is only taken off the chosen model.
 - Add DTC descriptions when a code is missing.
 
 The **Data packs** tab imports and exports validated JSON manufacturer packs with atomic local

@@ -154,6 +154,7 @@ private fun SegmentedTabs(current: DatabaseTab, onSelect: (DatabaseTab) -> Unit)
 private fun DtcLookupPanel(state: DatabaseUiState, viewModel: DatabaseViewModel) {
     var code by remember { mutableStateOf("") }
     var adding by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<PendingDelete?>(null) }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = Space.gutter, end = Space.gutter, bottom = Space.section),
@@ -230,28 +231,43 @@ private fun DtcLookupPanel(state: DatabaseUiState, viewModel: DatabaseViewModel)
                 }
             }
             items(state.dtcResults, key = { "${it.source}:${it.seq}" }) { result ->
-                DtcResultCard(result)
+                DtcResultCard(result) {
+                    deleting = PendingDelete("the ${result.source} description of ${result.code}") { viewModel.deleteDtc(result, it) }
+                }
             }
         }
     }
     if (adding) {
-        CatalogFormDialog(
-            "Add DTC description",
-            listOf(FormField("Source", "CUSTOM"), FormField("Code", code), FormField("Description")),
-            onDismiss = { adding = false },
-            saving = state.saving,
-            errorMessage = state.message,
-        ) { values ->
-            viewModel.addDtc(values[0], values[1], values[2]) {
-                code = values[1]
-                adding = false
-            }
+        AddDtcDialog(code = code, state = state, viewModel = viewModel) { added ->
+            if (added != null) code = added
+            adding = false
+            viewModel.clearMessage()
+        }
+    }
+    deleting?.let { pending ->
+        ConfirmDeleteDialog(pending, state) {
+            deleting = null
+            viewModel.clearMessage()
         }
     }
 }
 
+/** [onClose] receives the code that was saved, or null when the user cancelled. */
 @Composable
-private fun DtcResultCard(result: DtcRecord) {
+private fun AddDtcDialog(code: String, state: DatabaseUiState, viewModel: DatabaseViewModel, onClose: (String?) -> Unit) {
+    CatalogFormDialog(
+        "Add DTC description",
+        listOf(FormField("Source", "CUSTOM"), FormField("Code", code), FormField("Description")),
+        onDismiss = { onClose(null) },
+        saving = state.saving,
+        errorMessage = state.message,
+    ) { values ->
+        viewModel.addDtc(values[0], values[1], values[2]) { onClose(values[1]) }
+    }
+}
+
+@Composable
+private fun DtcResultCard(result: DtcRecord, onDelete: () -> Unit) {
     OdeebyListCard {
         Column(Modifier.padding(Space.body)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -267,6 +283,7 @@ private fun DtcResultCard(result: DtcRecord) {
                     color = Odeeby.colors.faint,
                     modifier = Modifier.weight(1f),
                 )
+                DeleteButton("${result.source} ${result.code}", onDelete)
             }
             Spacer(Modifier.height(4.dp))
             Text(result.description, style = OdeebyType.body, color = Odeeby.colors.text)

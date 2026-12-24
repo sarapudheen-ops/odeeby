@@ -1,6 +1,7 @@
 package com.odeeby.app.ui.database
 
 import com.odeeby.core.data.vehicle.Brand
+import com.odeeby.core.data.vehicle.DtcRecord
 import com.odeeby.core.data.vehicle.PidRecord
 import com.odeeby.core.data.vehicle.ProfileSummary
 import com.odeeby.core.data.vehicle.VehicleModel
@@ -227,6 +228,49 @@ class CatalogEditing(
             val pids = catalog.pids(profile.shard, profile.docKey, _ui.value.pidQuery)
             _ui.update { it.copy(stats = catalog.stats()) }
             commitIfCurrent(ticket) { it.copy(pids = pids) }
+        }
+    }
+
+    fun deleteBrand(brand: Brand, onSuccess: () -> Unit = {}): Job = edit(onSuccess) {
+        catalog.deleteBrand(brand.id)
+        val brands = catalog.brands(_ui.value.brandQuery)
+        val stats = catalog.stats()
+        _ui.update { it.copy(brands = brands, stats = stats) }
+    }
+
+    fun deleteModel(model: VehicleModel, onSuccess: () -> Unit = {}): Job {
+        val ticket = navigation
+        return edit(onSuccess) {
+            catalog.deleteModel(model.id)
+            val models = catalog.models(model.brandId, _ui.value.modelQuery)
+            val stats = catalog.stats()
+            _ui.update { it.copy(stats = stats) }
+            commitIfCurrent(ticket) { it.copy(models = models) }
+        }
+    }
+
+    /** Takes [profile] off the selected model; other models that use it keep it. */
+    fun removeProfile(profile: ProfileSummary, onSuccess: () -> Unit = {}): Job {
+        val model = _ui.value.selection.model
+        val ticket = navigation
+        return edit(onSuccess) {
+            requireNotNull(model) { "Choose a model first." }
+            catalog.removeProfile(model.id, profile)
+            val profiles = catalog.profilesForModel(model.id)
+            val stats = catalog.stats()
+            _ui.update { it.copy(stats = stats) }
+            commitIfCurrent(ticket) { it.copy(profiles = profiles) }
+        }
+    }
+
+    fun deleteDtc(record: DtcRecord, onSuccess: () -> Unit = {}): Job {
+        val ticket = navigation
+        return edit(onSuccess) {
+            catalog.deleteDtc(record)
+            val results = catalog.findDtc(record.code)
+            val stats = catalog.stats()
+            _ui.update { it.copy(stats = stats) }
+            commitIfCurrent(ticket) { it.copy(dtcResults = results) }
         }
     }
 

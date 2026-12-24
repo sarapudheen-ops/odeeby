@@ -135,4 +135,19 @@ class PidFormTest {
         val existing = PidDetails(maximum = 1.0)
         PidForm(command = "010C", name = "Engine speed", minimum = "10").toRecord(profile, seq = 0, existing = existing)
     }
+
+    @Test
+    fun `a reversed range that was already stored does not block other edits`() {
+        // 852 bundled PIDs look like this.
+        val existing = PidDetails(minimum = 100.0, maximum = 0.0)
+        val untouched = PidForm(command = "010C", name = "New name", minimum = "100.0", maximum = "0.0")
+        val record = untouched.toRecord(profile, seq = 0, existing = existing)
+        assertEquals("New name", record.name)
+        assertEquals(100.0, record.details.minimum!!, 0.0)
+
+        val corrected = untouched.copy(minimum = "0", maximum = "100").toRecord(profile, seq = 0, existing = existing)
+        assertEquals(100.0, corrected.details.maximum!!, 0.0)
+        val stillWrong = runCatching { untouched.copy(maximum = "50").toRecord(profile, seq = 0, existing = existing) }
+        assertEquals("Minimum must not be greater than maximum.", stillWrong.exceptionOrNull()?.message)
+    }
 }
