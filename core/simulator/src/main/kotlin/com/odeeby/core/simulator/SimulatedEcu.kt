@@ -63,6 +63,14 @@ class ObdEcu(
     /** Allows a test to vary fixed-field ECU-name responses without widening the constructor. */
     var reportedEcuName: String = "ECM"
 
+    /** Keeps the MID bitmap available while withholding its test records. */
+    var mode06ResultsAvailable: Boolean = true
+
+    var unansweredPids: Set<Int> = emptySet()
+    var supportedPidsAvailable: Boolean = true
+    var storedCodesAvailable: Boolean = true
+    var vehicleInfoAvailable: Boolean = true
+
     /**
      * Shorthand for the common case of naming only the stored codes, which most
      * tests care about. Use the primary constructor to set pending or permanent
@@ -87,7 +95,7 @@ class ObdEcu(
         protocolId.removePrefix("elm-").firstOrNull() in setOf('1', '2', '3', '4', '5')
 
     override fun accepts(header: String?): Boolean =
-        header == null || header == "7DF" || header == "7E0" || header == "686AF101" || header == "686AF118"
+        header == null || header == "7E0" || header in FUNCTIONAL_HEADERS || header == "686AF101" || header == "686AF118"
 
     override fun responseHeader(requestHeader: String?): String = canResponseId
 
@@ -97,10 +105,14 @@ class ObdEcu(
         return when (mode) {
             0x01 -> handleMode01(request)
             0x02 -> handleMode02(request)
-            0x03 -> codes.storedAnswer?.let(com.odeeby.core.obd.Hex::decode) ?: encodeDtcs(0x43, codes.stored)
+            0x03 -> if (storedCodesAvailable) {
+                codes.storedAnswer?.let(com.odeeby.core.obd.Hex::decode) ?: encodeDtcs(0x43, codes.stored)
+            } else {
+                null
+            }
             0x07 -> encodeDtcs(0x47, codes.pending)
             0x0A -> encodeDtcs(0x4A, codes.permanent)
-            0x09 -> handleMode09(request)
+            0x09 -> if (vehicleInfoAvailable) handleMode09(request) else null
             0x04 -> byteArrayOf(0x44)
             // 0600 advertises MID 0x01; the optional next page advertises
             // MID 0x21 so tests can prove per-ECU bitmap walking.
@@ -111,7 +123,11 @@ class ObdEcu(
                 } else {
                     null
                 }
-                else -> byteArrayOf(0x46, 0x01, 0x01, 0x09, 0x00, 0x64, 0x00, 0x50, 0x00, 0xC8.toByte())
+                else -> if (mode06ResultsAvailable) {
+                    byteArrayOf(0x46, 0x01, 0x01, 0x09, 0x00, 0x64, 0x00, 0x50, 0x00, 0xC8.toByte())
+                } else {
+                    null
+                }
             }
             else -> null
         }
@@ -119,6 +135,7 @@ class ObdEcu(
 
     private fun handleMode01(request: ByteArray): ByteArray? {
         val pid = request.getOrNull(1)?.toInt()?.and(0xFF) ?: return null
+        if (pid in unansweredPids || (!supportedPidsAvailable && pid and 0x1F == 0)) return null
         val data = when (pid) {
             // Advertises 01, 04, 05, 0C, 0D and 0F, then says "no more pages".
             0x00 -> byteArrayOf(0x98.toByte(), 0x18, 0x00, 0x00)
@@ -163,9 +180,9 @@ class ObdEcu(
 
     private fun handleMode09(request: ByteArray): ByteArray? {
         val pid = request.getOrNull(1)?.toInt()?.and(0xFF) ?: return null
+        if (pid == 0x00) return byteArrayOf(0x49, 0x00, 0x55, 0x55, 0x55, 0x55)
         if (legacy) return legacyMode09(pid)
         return when (pid) {
-            0x00 -> byteArrayOf(0x49, 0x00, 0x55, 0x55, 0x55, 0x55)
             0x02 -> {
                 val vinBytes = vin.toByteArray(Charsets.US_ASCII)
                 byteArrayOf(0x49, 0x02, 0x01) + vinBytes
@@ -243,6 +260,9 @@ class ObdEcu(
     }
 
     companion object {
+        /** The functional OBD request address of each bus, as ATSH takes it. */
+        private val FUNCTIONAL_HEADERS = setOf("7DF", "DB33F1", "18DB33F1", "686AF1", "616AF1", "C233F1")
+
         /** 0xFF cannot occur in a mode 09 message, so the fake uses it as a break. */
         internal const val MESSAGE_SEPARATOR = 0xFF.toByte()
 

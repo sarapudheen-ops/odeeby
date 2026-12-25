@@ -57,6 +57,7 @@ data class AdapterActions(
     val onTerminal: () -> Unit,
     val onVehicle: () -> Unit,
     val onDatabase: () -> Unit,
+    val onPermissions: () -> Unit = {},
 )
 
 /** One immutable snapshot of everything the adapter screen draws. */
@@ -180,8 +181,8 @@ private fun ConnectionHero(
             Spacer(Modifier.height(Space.card))
             HairLine()
             Spacer(Modifier.height(Space.card))
-            state.protocol?.let { protocol ->
-                Text("Protocol: ${protocol.displayName}", style = OdeebyType.caption, color = Odeeby.colors.dim)
+            state.protocolLabel?.let { label ->
+                Text("Protocol: $label", style = OdeebyType.caption, color = Odeeby.colors.dim)
                 Spacer(Modifier.height(2.dp))
             }
         }
@@ -198,14 +199,26 @@ private fun ConnectionHero(
 
         if (connected) {
             Spacer(Modifier.height(Space.card))
-            Row(horizontalArrangement = Arrangement.spacedBy(Space.snug)) {
-                GhostButton(label = "Vehicle", onClick = actions.onVehicle, icon = OdeebyIcon.Vehicle)
-                GhostButton(label = "Terminal", onClick = actions.onTerminal, icon = OdeebyIcon.Terminal)
-                Spacer(Modifier.weight(1f))
+            Column(verticalArrangement = Arrangement.spacedBy(Space.snug)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(Space.snug)) {
+                    GhostButton(
+                        label = "Vehicle",
+                        onClick = actions.onVehicle,
+                        icon = OdeebyIcon.Vehicle,
+                        modifier = Modifier.weight(1f),
+                    )
+                    GhostButton(
+                        label = "Terminal",
+                        onClick = actions.onTerminal,
+                        icon = OdeebyIcon.Terminal,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
                 GhostButton(
                     label = "Disconnect",
                     onClick = actions.onDisconnect,
                     tone = Tone.Danger,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }
@@ -292,16 +305,16 @@ private fun ConnectionActions(
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         // "Refresh list" is pinned by AdapterScreenTest.
         PrimaryButton(
-            label = "Refresh list",
-            onClick = actions.onRefresh,
-            enabled = list.bluetoothReady && !busy,
+            label = if (list.bluetoothReady) "Refresh list" else "Bluetooth settings",
+            onClick = if (list.bluetoothReady) actions.onRefresh else actions.onPermissions,
+            enabled = !busy,
             icon = OdeebyIcon.Refresh,
             modifier = Modifier.weight(1f),
         )
         GhostButton(
-            label = if (list.scanning) "Scanning…" else "Scan for BLE",
+            label = if (list.scanning) "Stop scan" else "Scan for BLE",
             onClick = actions.onScan,
-            enabled = list.bluetoothReady && !busy && !list.scanning,
+            enabled = list.bluetoothReady && !busy,
             icon = OdeebyIcon.Signal,
             modifier = Modifier.weight(1f),
         )

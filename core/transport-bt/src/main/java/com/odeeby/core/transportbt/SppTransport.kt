@@ -8,6 +8,7 @@ import com.odeeby.core.obd.LinkState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -37,10 +38,12 @@ class SppTransport(
     private val linkStateFlow = MutableStateFlow(LinkState.DISCONNECTED)
     override val connectionState: Flow<LinkState> = linkStateFlow.asStateFlow()
 
-    private val incomingFlow = MutableSharedFlow<ByteArray>(
-        extraBufferCapacity = 256,
-        onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST,
-    )
+    /**
+     * Without a limit, because a dropped chunk cuts bytes out of the middle of an
+     * answer and nothing downstream can tell. The buffer only grows while the
+     * reader is behind, and an adapter sends a few kilobytes per answer.
+     */
+    private val incomingFlow = MutableSharedFlow<ByteArray>(extraBufferCapacity = Int.MAX_VALUE)
 
     private val writeMutex = Mutex()
     private var socket: BluetoothSocket? = null
@@ -112,7 +115,8 @@ class SppTransport(
     override suspend fun close() {
         readerJob?.cancel()
         readerJob = null
-        withContext(Dispatchers.IO) {
+        // A cancelled connect still has to release the socket.
+        withContext(NonCancellable + Dispatchers.IO) {
             try {
                 socket?.close()
             } catch (_: IOException) {

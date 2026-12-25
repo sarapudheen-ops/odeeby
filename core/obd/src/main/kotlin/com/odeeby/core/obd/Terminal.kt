@@ -26,15 +26,18 @@ class Terminal {
     /**
      * Decides whether [input] may be sent. A refusal is returned as plain text
      * so the UI can show exactly why the terminal said no.
+     *
+     * [rawFrames] comes from [AdapterSession.rawFramesPossible]: on a raw CAN
+     * preset the same bytes mean something else.
      */
-    fun review(input: String): Submission {
+    fun review(input: String, rawFrames: Boolean = false): Submission {
         val command = input.trim().uppercase()
         if (command.isEmpty()) return Submission(command, "Type a command first.")
         val refusal = when {
             // The blocklist decides almost everything: it knows the adapter
             // commands, the state-changing services and the protected DIDs.
             isHexPayload(command) -> {
-                if (CommandBlocklist.isBlocked(command)) CommandBlocklist.reasonFor(command) else null
+                if (CommandBlocklist.isBlocked(command, rawFrames)) CommandBlocklist.reasonFor(command, rawFrames) else null
             }
             isAdapterCommand(command) -> {
                 if (CommandBlocklist.isBlocked(command)) CommandBlocklist.reasonFor(command) else null
@@ -65,11 +68,12 @@ class Terminal {
     }
 
     /** Tells the UI which of the four kinds of line the user typed. */
-    fun describe(input: String): String = when {
+    fun describe(input: String, rawFrames: Boolean = false): String = when {
         input.isBlank() -> "Nothing typed."
         isHexPayload(input) -> {
             val compact = input.replace(" ", "")
-            val service = compact.take(2)
+            // Behind the length byte of a raw frame.
+            val service = if (rawFrames) compact.drop(2).take(2) else compact.take(2)
             when {
                 !CommandBlocklist.isReadOnlyService(service) ->
                     "Diagnostic request, but service $service changes the car. Refused."

@@ -5,6 +5,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -60,6 +63,12 @@ data class CommandResult(
  *
  * Cancellation: [cancelAll] fails all queued and in-flight commands without
  * closing the link. [close] stops the pump.
+ *
+ * A command that times out leaves the adapter busy: a protocol search with the
+ * ignition off can run far longer than the caller waits. Before the next
+ * command the queue interrupts the adapter and waits for its prompt, see
+ * [resynchronise]. Only an adapter that stays silent even then closes the
+ * queue, and [closedState] tells the owner so the link is not shown as live.
  */
 class CommandQueue(
     private val link: AdapterLink,
@@ -75,8 +84,12 @@ class CommandQueue(
     private var pumpJob: Job? = null
     private var collectorJob: Job? = null
 
-    @Volatile
-    private var closed = false
+    private val _closedState = MutableStateFlow(false)
+
+    /** True once this queue can never send again, whoever closed it. */
+    val closedState: StateFlow<Boolean> = _closedState.asStateFlow()
+
+    private val closed: Boolean get() = _closedState.value
 
     /** A late answer from the previous command must be drained before reuse. */
     @Volatile
@@ -125,7 +138,7 @@ class CommandQueue(
     }
 
     fun close(): Unit = synchronized(lifecycleLock) {
-        closed = true
+        _closedState.value = true
         queue.close()
         pending.toList().forEach(::cancelCommand)
         while (queue.tryReceive().isSuccess) {
@@ -152,8 +165,7 @@ class CommandQueue(
             if (drainRequired) {
                 // Without a prompt there is no safe boundary on this untagged stream.
                 // Fail closed rather than let an arbitrarily late answer satisfy a new command.
-                val drained = withTimeoutOrNull(STALE_RESPONSE_DRAIN_MS) { parser.awaitPrompt() }
-                if (drained == null) {
+                if (!resynchronise()) {
                     close()
                     return
                 }
@@ -191,8 +203,40 @@ class CommandQueue(
         }
     }
 
+    /**
+     * Gets back to a prompt after a command that never finished in time.
+     *
+     * First the late answer gets a short chance to arrive on its own. If the
+     * adapter is still busy, one space interrupts it: an ELM327 stops at any
+     * character, prints STOPPED and its prompt, and drops that character. If it
+     * had just finished instead, the space is ignored as part of the next
+     * command. A carriage return must not be used here, because on its own it
+     * repeats the last command.
+     *
+     * Exactly one prompt answers the outstanding command in either case, so the
+     * stream is in step again. False means the adapter is not responding.
+     */
+    private suspend fun resynchronise(): Boolean {
+        if (withTimeoutOrNull(STALE_RESPONSE_DRAIN_MS) { parser.awaitPrompt() } != null) return true
+        return try {
+            withTimeoutOrNull(INTERRUPT_TIMEOUT_MS) {
+                writeMutex.withLock { link.write(INTERRUPT) }
+                parser.awaitPrompt()
+            } != null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     companion object {
         private const val STALE_RESPONSE_DRAIN_MS = 250L
+
+        /** Long enough for a K-line start-up the adapter cannot stop half way. */
+        private const val INTERRUPT_TIMEOUT_MS = 3_000L
+
+        private val INTERRUPT = " ".toByteArray(Charsets.US_ASCII)
     }
 }
 
@@ -236,6 +280,8 @@ class LineAssembler {
                     if (line.isNotEmpty()) lines.add(line)
                     buffer.clear()
                 }
+                // The adapter can slip a zero byte into its output. It is never data.
+                c == '\u0000' -> Unit
                 else -> buffer.append(c)
             }
         }

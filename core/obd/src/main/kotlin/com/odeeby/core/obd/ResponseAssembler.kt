@@ -38,8 +38,23 @@ data class AssembledResponse(
     val answers: List<EcuAnswer>,
     val status: List<StatusLine>,
     val rejected: List<StatusLine>,
+    /** The adapter had not finished when the wait ended, so more may have been coming. */
+    val interrupted: Boolean = false,
 ) {
     val hasAnswer: Boolean get() = answers.isNotEmpty()
+
+    /**
+     * What the adapter itself complained about, such as `CAN ERROR` or
+     * `BUFFER FULL`, or null. Silence (`NO DATA`) and progress lines are not
+     * complaints. An answer printed next to one of these may be incomplete.
+     */
+    val adapterFault: String?
+        get() = status.firstOrNull { line ->
+            val text = line.text.uppercase()
+            val harmless = text == "NO DATA" || text == "OK" || text.startsWith("SEARCHING") ||
+                (text.startsWith("BUS INIT") && text.endsWith("OK"))
+            !harmless
+        }?.text
 
     /** The first answer whose payload starts with [service], if any. */
     fun firstWithService(service: Int): EcuAnswer? =

@@ -19,13 +19,16 @@ data class J1939Id(
             val dp = (pgn ushr 16) and 0x01
             val pf = (pgn ushr 8) and 0xFF
             val ps = if (pf < 240) (destination ?: 0) else (pgn and 0xFF)
-            return ((priority and 0x07) shl 26) or (dp shl 25) or (pf shl 16) or (ps shl 8) or source
+            return ((priority and 0x07) shl 26) or (dp shl DATA_PAGE_BIT) or (pf shl 16) or (ps shl 8) or source
         }
 
     companion object {
+        /** Bit 25 above it is the extended data page, which J1939 keeps at zero. */
+        private const val DATA_PAGE_BIT = 24
+
         fun parse(raw: Int): J1939Id {
             val priority = (raw ushr 26) and 0x07
-            val dp = (raw ushr 25) and 0x01
+            val dp = (raw ushr DATA_PAGE_BIT) and 0x01
             val pf = (raw ushr 16) and 0xFF
             val ps = (raw ushr 8) and 0xFF
             val source = raw and 0xFF
@@ -48,10 +51,14 @@ object J1939Pgn {
     const val TP_DT = 0x00EB00
     const val DM1_ACTIVE_DTC = 0x00FECA
     const val DM2_PREVIOUSLY_ACTIVE_DTC = 0x00FECB
-    const val DM3_CLEAR_DTC = 0x00FEC1
-    const val DM4_FREEZE_FRAME = 0x00FECC
-    const val DM11_CLEAR_DTC = 0x00FEDA
-    const val DM12_EMISSIONS_DTC = 0x00FEDB
+
+    /** Clears previously active codes when requested. Never request it as a read. */
+    const val DM3_CLEAR_DTC = 0x00FECC
+    const val DM4_FREEZE_FRAME = 0x00FECD
+
+    /** Clears active codes when requested. Never request it as a read. */
+    const val DM11_CLEAR_DTC = 0x00FED3
+    const val DM12_EMISSIONS_DTC = 0x00FED4
     const val VEHICLE_SPEED = 0x00FEF1
     const val ENGINE_SPEED = 0x00F004
     const val ENGINE_TEMPERATURE = 0x00FEEE

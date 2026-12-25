@@ -13,6 +13,7 @@ import com.odeeby.core.obd.AdapterState
 import com.odeeby.core.obd.LinkState
 import com.odeeby.core.obd.SelfTestReport
 import com.odeeby.core.obd.Terminal
+import com.odeeby.core.obd.TerminalRefusedException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -68,6 +69,11 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
                 _ui.value = _ui.value.copy(busy = working)
             }
         }
+        viewModelScope.launch {
+            discovery.problem.collect { message ->
+                _ui.value = _ui.value.copy(problem = message)
+            }
+        }
         refresh()
     }
 
@@ -85,7 +91,11 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun scan() {
-        discovery.startBleScan()
+        if (_ui.value.scanning) {
+            discovery.stopBleScan()
+        } else {
+            discovery.startBleScan()
+        }
         _ui.value = _ui.value.copy(scanning = discovery.scanning.value, problem = discovery.problem.value)
     }
 
@@ -127,7 +137,8 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
      */
     fun sendTerminalLine(raw: String) {
         val session = connections.adapter.currentSession
-        val submission = terminalGate.review(raw)
+        val rawFrames = session?.rawFramesPossible == true
+        val submission = terminalGate.review(raw, rawFrames)
         val refusal = submission.refusal
         if (refusal != null) {
             appendTerminal(TerminalLine("refused: $refusal", TerminalLine.Kind.REFUSED))
@@ -139,16 +150,24 @@ class AdapterViewModel(application: Application) : AndroidViewModel(application)
         }
         viewModelScope.launch {
             appendTerminal(TerminalLine("> ${submission.command}", TerminalLine.Kind.SENT))
-            appendTerminal(TerminalLine(terminalGate.describe(submission.command), TerminalLine.Kind.NOTE))
-            val result = runCatching { session.sendRaw(submission.command) }.getOrNull()
-            if (result == null) {
-                appendTerminal(TerminalLine("no answer", TerminalLine.Kind.NOTE))
+            appendTerminal(TerminalLine(terminalGate.describe(submission.command, rawFrames), TerminalLine.Kind.NOTE))
+            val result = try {
+                session.sendTerminal(submission.command)
+            } catch (e: TerminalRefusedException) {
+                appendTerminal(TerminalLine("refused: ${e.message}", TerminalLine.Kind.REFUSED))
                 return@launch
             }
             val answers = result.lines.filter { it.isNotBlank() }
             if (answers.isEmpty()) {
                 appendTerminal(
-                    TerminalLine(if (result.timedOut) "timed out" else "no answer", TerminalLine.Kind.NOTE),
+                    TerminalLine(
+                        when {
+                            result.timedOut -> "timed out"
+                            result.cancelled -> "not sent: the adapter connection was lost"
+                            else -> "no answer"
+                        },
+                        TerminalLine.Kind.NOTE,
+                    ),
                 )
             } else {
                 answers.forEach { appendTerminal(TerminalLine("< $it", TerminalLine.Kind.RECEIVED)) }

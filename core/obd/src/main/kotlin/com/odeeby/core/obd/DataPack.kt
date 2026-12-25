@@ -98,6 +98,7 @@ object DataPackValidator {
     private val versionPattern = Regex("^[0-9]+\\.[0-9]+\\.[0-9]+$")
     private val pidPattern = Regex("^[0-9A-Fa-f]{2,4}$")
     private val dtcPattern = Regex("^[PCBU][0-9A-Fa-f]{4,6}$")
+    private val formulaPattern = Regex("^[A-H0-9+\\-*/().\\s]+$")
     private val addressPattern = Regex("^[0-9A-Fa-f]{3,8}$")
     private val datePattern = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
     private val verifications = setOf("verified-on-vehicle", "source-documented", "unverified", "community-sourced")
@@ -134,6 +135,9 @@ object DataPackValidator {
         validateArray(root, "pids", "$", errors) { element, path -> validatePid(element, path, errors) }
         validateArray(root, "dtcs", "$", errors) { element, path -> validateDtc(element, path, errors) }
         validateArray(root, "modules", "$", errors) { element, path -> validateModule(element, path, errors) }
+        rejectDuplicates(root, "pids", "id", errors)
+        rejectDuplicates(root, "dtcs", "code", errors, normalize = true)
+        rejectDuplicates(root, "modules", "id", errors)
 
         if (errors.isNotEmpty()) return ImportResult.Rejected(errors)
         return try {
@@ -154,13 +158,68 @@ object DataPackValidator {
         requireString(element, "mode", path, errors) { value -> expect(value in modes, "must be one of $modes") }
         requireString(element, "pid", path, errors) { value -> expect(pidPattern.matches(value), "must be 2-4 hex digits") }
         requireString(element, "name", path, errors) { value -> expect(value.isNotEmpty(), "must not be empty") }
-        requireString(element, "formula", path, errors) { value -> expect(value.isNotEmpty(), "must not be empty") }
+        requireString(element, "formula", path, errors) { value -> formulaProblem(value) }
         optionalString(element, "unit", path, errors)
         optionalString(element, "ecu", path, errors)
         requireInt(element, "bytes", path, errors, 1..8)
         optionalNumber(element, "minValue", path, errors)
         optionalNumber(element, "maxValue", path, errors)
+        validatePidShape(element, path, errors)
         validateProvenance(element["provenance"], "$path.provenance", errors)
+    }
+
+    private fun validatePidShape(element: JsonObject, path: String, errors: MutableList<ImportError>) {
+        val mode = (element["mode"] as? JsonPrimitive)?.contentOrNull
+        val pid = (element["pid"] as? JsonPrimitive)?.contentOrNull
+        val digits = when (mode) {
+            "01", "02" -> 2
+            "22" -> 4
+            else -> null
+        }
+        if (digits != null && pid != null && pidPattern.matches(pid)) {
+            if (pid.length != digits) {
+                errors.add(ImportError("$path.pid", "Mode $mode requires exactly $digits hex digits"))
+            }
+        }
+        val minimum = (element["minValue"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+        val maximum = (element["maxValue"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
+        if (minimum != null && maximum != null && minimum > maximum) {
+            errors.add(ImportError("$path.minValue", "Must not exceed maxValue"))
+        }
+    }
+
+    private fun formulaProblem(value: String): String? {
+        var depth = 0
+        for (character in value) {
+            when (character) {
+                '(' -> depth++
+                ')' -> if (--depth < 0) return "has an unmatched closing parenthesis"
+            }
+        }
+        // The same parser that reads the car decides, so a pack that imports can
+        // also be calculated: "A B" or "A + 1 2" used to import and never read.
+        val valid = value.isNotEmpty() && formulaPattern.matches(value) && value.any { it in 'A'..'H' } &&
+            depth == 0 && DataPidFormula.isWellFormed(value)
+        return expect(valid, "must be a balanced arithmetic expression using A-H, numbers and + - * / parentheses")
+    }
+
+    private fun rejectDuplicates(
+        root: JsonObject,
+        key: String,
+        identifier: String,
+        errors: MutableList<ImportError>,
+        normalize: Boolean = false,
+    ) {
+        val values = root[key] as? JsonArray ?: return
+        val seen = mutableMapOf<String, Int>()
+        values.forEachIndexed { index, element ->
+            val raw = ((element as? JsonObject)?.get(identifier) as? JsonPrimitive)?.contentOrNull ?: return@forEachIndexed
+            val value = if (normalize) raw.uppercase() else raw
+            val first = seen.putIfAbsent(value, index)
+            if (first != null) {
+                errors.add(ImportError("$.$key[$index].$identifier", "Duplicates $.$key[$first].$identifier"))
+            }
+        }
     }
 
     private fun validateDtc(element: JsonElement, path: String, errors: MutableList<ImportError>) {

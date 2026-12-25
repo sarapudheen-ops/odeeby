@@ -68,6 +68,8 @@ fun SelfTestScreen(
     progress: Pair<Int, Int>,
     onRun: () -> Unit,
     modifier: Modifier = Modifier,
+    connected: Boolean = true,
+    problem: String? = null,
 ) {
     val clipboard = LocalClipboardManager.current
     LazyColumn(
@@ -89,6 +91,8 @@ fun SelfTestScreen(
                     onRun = onRun,
                     onCopyText = { report?.let { clipboard.setText(AnnotatedString(it.toText())) } },
                     onCopyJson = { report?.let { clipboard.setText(AnnotatedString(it.toJson())) } },
+                    connected = connected,
+                    problem = problem,
                 )
             }
         }
@@ -124,6 +128,8 @@ private fun SummaryCard(
     onRun: () -> Unit,
     onCopyText: () -> Unit,
     onCopyJson: () -> Unit,
+    connected: Boolean,
+    problem: String?,
 ) {
     val verdict = SelfTestVerdict.of(report)
     OdeebyCard(tone = verdict.tone) {
@@ -156,9 +162,20 @@ private fun SummaryCard(
         PrimaryButton(
             label = if (report == null) "Start self-test" else "Run again",
             onClick = onRun,
+            enabled = connected,
             icon = OdeebyIcon.Checklist,
             modifier = Modifier.fillMaxWidth(),
         )
+        // A run that ended early still has results; say why the rest is missing.
+        val note = problem ?: report?.problem
+        if (!connected || note != null) {
+            Spacer(Modifier.height(Space.snug))
+            Text(
+                text = note ?: "Connect an adapter before starting the self-test.",
+                style = OdeebyType.caption,
+                color = Odeeby.colors.danger,
+            )
+        }
         if (report != null) {
             Spacer(Modifier.height(Space.snug))
             CopyRow(onCopyText = onCopyText, onCopyJson = onCopyJson)
@@ -220,10 +237,10 @@ private data class SelfTestVerdict(
 
     companion object {
         fun of(report: SelfTestReport?): SelfTestVerdict {
-            val entries = report?.entries.orEmpty()
-            val total = entries.size
-            val answered = entries.count { it.probe.answered && it.probe.response.isNotEmpty() }
-            val accepted = entries.count { it.selected }
+            val executable = report?.entries.orEmpty().filter { it.probe.request.isNotBlank() }
+            val total = executable.size
+            val answered = executable.count { it.probe.answered && it.probe.response.isNotEmpty() }
+            val accepted = executable.count { it.selected }
             val tone = when {
                 total == 0 -> Tone.Neutral
                 answered == total -> Tone.Ok
@@ -291,7 +308,7 @@ private fun ExplainerCard() {
         HairLine()
         Spacer(Modifier.height(Space.card))
         Text(
-            "Every protocol is asked one read-only question. The app never sends a write.",
+            "Every executable protocol is asked one read-only question. Deliberately skipped presets are not failures.",
             style = OdeebyType.micro,
             color = Odeeby.colors.faint,
         )
@@ -324,14 +341,45 @@ private fun Step(number: Int, text: String) {
  * The left rail is the verdict: green answered, red no answer. The row answers
  * "did the adapter take the preset, did the car speak, and what was said".
  */
-@Composable
-private fun EntryCard(entry: SelfTestEntry) {
-    val answered = entry.probe.answered && entry.probe.response.isNotEmpty()
+private data class EntryStatus(
+    val skipped: Boolean,
+    val answered: Boolean,
+    val tone: Tone,
+    val label: String,
+    val description: String,
+)
+
+private fun statusOf(entry: SelfTestEntry): EntryStatus {
+    val skipped = entry.probe.request.isBlank()
+    val answered = !skipped && entry.probe.answered && entry.probe.response.isNotEmpty()
     val tone = when {
+        skipped -> Tone.Neutral
         answered -> Tone.Ok
         entry.probe.timedOut -> Tone.Danger
         else -> Tone.Warn
     }
+    val label = when {
+        skipped -> "skipped"
+        answered -> "answered"
+        entry.probe.timedOut -> "no answer"
+        else -> "silent"
+    }
+    val description = if (skipped) {
+        "deliberately skipped"
+    } else {
+        (if (entry.selected) "preset accepted" else "preset refused") + " · " +
+            (if (answered) "answered" else if (entry.probe.timedOut) "no answer" else "silent") +
+            " · ${entry.elapsedMs} ms"
+    }
+    return EntryStatus(skipped, answered, tone, label, description)
+}
+
+@Composable
+private fun EntryCard(entry: SelfTestEntry) {
+    val status = statusOf(entry)
+    val skipped = status.skipped
+    val answered = status.answered
+    val tone = status.tone
     val colors = toneColors(tone)
     val shape = RoundedCornerShape(Corners.card)
     Column(
@@ -366,23 +414,14 @@ private fun EntryCard(entry: SelfTestEntry) {
                         modifier = Modifier.weight(1f),
                     )
                     StatusChip(
-                        label = when {
-                            answered -> "answered"
-                            entry.probe.timedOut -> "no answer"
-                            else -> "silent"
-                        },
+                        label = status.label,
                         tone = tone,
-                        icon = if (answered) OdeebyIcon.Check else OdeebyIcon.Cross,
+                        icon = if (answered) OdeebyIcon.Check else if (skipped) null else OdeebyIcon.Cross,
                     )
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = buildString {
-                        append(if (entry.selected) "preset accepted" else "preset refused")
-                        append(" · ")
-                        append(if (answered) "answered" else if (entry.probe.timedOut) "no answer" else "silent")
-                        append(" · ${entry.elapsedMs} ms")
-                    },
+                    text = status.description,
                     style = OdeebyType.caption,
                     color = Odeeby.colors.dim,
                 )

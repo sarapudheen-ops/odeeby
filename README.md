@@ -75,12 +75,21 @@ Open the **Database** tab to:
 - Look up 51,294 DTC descriptions, with multiple sources shown separately.
 - Add or rename brands and models.
 - Create custom profiles and add, edit or delete their PIDs.
+- Delete brands, models, profiles and trouble-code descriptions. A profile that other models
+  share is only taken off the chosen model.
 - Add DTC descriptions when a code is missing.
 
+The **Data packs** tab imports and exports validated JSON manufacturer packs with atomic local
+writes. Each pack retains its provenance. Generic and UDS PID formulas are evaluated on-device,
+and an on-demand Read uses the current adapter with protocol/header state restored afterwards.
+
 Custom profiles use shard 90 so they cannot collide with bundled profiles. Changes are committed
-to the writable copy and survive restarts and app updates. `VehicleCatalogTest` exercises editing
-and persistence against a real SQLite database. The raw extraction artifacts under
-`carscanner_raw_db/` are reference data only and are not loaded by the app.
+to the writable copy and survive restarts and app updates. A compressed baseline of the last
+bundled database sits beside it; updates use a three-way merge so bundled corrections arrive while
+user additions, renames, edits and deletions are preserved. Keep `vehicle_catalog.db` and
+`vehicle_catalog.base.gz` together in backup/restore. `VehicleCatalogTest` exercises editing and
+persistence against a real SQLite database, and `CatalogMergeTest` covers the update merge. The raw
+extraction artifacts under `carscanner_raw_db/` are reference data only and are not loaded by the app.
 
 ## What works today
 
@@ -102,7 +111,8 @@ and persistence against a real SQLite database. The raw extraction artifacts und
   codes, readiness, the freeze frame, the mode 06 monitoring tests and the module identity
   once, then polls a nine-value dashboard every two seconds. A PID the car does not answer
   shows a dash, never a zero. Calibration IDs, CVNs and the ECU name appear under
-  "Module identity".
+  "Module identity". VIN WMI, manufacturer, model-year candidates and check digit are decoded
+  offline; no VIN is sent to a server.
   All of this is proven against the simulated car only; nothing has run on a real vehicle.
 
 ## Milestones
@@ -112,7 +122,9 @@ and persistence against a real SQLite database. The raw extraction artifacts und
 | M0 | Build, CI, protocol core, safety gate | Done, green in CI |
 | M1 | Real adapter connection, self-test, raw terminal | Done, green in CI |
 | M3 | Generic read path and vehicle screen | Core and first screen done, green in CI |
-| M2/M4 | Manufacturer data packs, VIN decode, guided tests | Not started |
+| M2 | Manufacturer data-pack import/export and formula reads | Done, green in CI |
+| M4 | Offline VIN decode | Done, green in CI |
+| M4 | Guided tests | Done, sequential data-pack runs with progress and Stop |
 
 ## Verification status
 

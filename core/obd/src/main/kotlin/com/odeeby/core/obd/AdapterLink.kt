@@ -32,6 +32,9 @@ enum class LinkState {
     FAILED,
 }
 
+/** True when no adapter is connected and none is being connected. */
+val LinkState.isDown: Boolean get() = this == LinkState.DISCONNECTED || this == LinkState.FAILED
+
 /** Describes a physical adapter so the app can remember per-adapter settings. */
 data class AdapterIdentity(
     val transport: Transport,

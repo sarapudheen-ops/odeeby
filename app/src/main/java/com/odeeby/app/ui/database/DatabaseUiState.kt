@@ -9,7 +9,7 @@ import com.odeeby.core.data.vehicle.ProfileSummary
 import com.odeeby.core.data.vehicle.VehicleModel
 
 /** One labelled value in a catalog edit form. */
-data class FormField(val label: String, val initial: String = "")
+data class FormField(val label: String, val initial: String = "", val clearable: Boolean = false)
 
 /** The current brand → model → profile drill-down. */
 data class CatalogSelection(
@@ -21,15 +21,23 @@ data class CatalogSelection(
 /** All mutable state needed by the database screen. */
 data class DatabaseUiState(
     val loading: Boolean = false,
+    val saving: Boolean = false,
     val stats: CatalogStats? = null,
     val brands: List<Brand> = emptyList(),
     val models: List<VehicleModel> = emptyList(),
     val profiles: List<ProfileSummary> = emptyList(),
     val pids: List<PidRecord> = emptyList(),
     val dtcResults: List<DtcRecord> = emptyList(),
+    val dtcQuery: String? = null,
+    val brandQuery: String = "",
+    val modelQuery: String = "",
+    val pidQuery: String = "",
     val selection: CatalogSelection = CatalogSelection(),
     val message: String? = null,
 )
+
+/** Optional numeric metadata that can be removed explicitly in the editor. */
+enum class PidNumericField { UNIT, MULTIPLIER, DIVISOR, OFFSET, MINIMUM, MAXIMUM }
 
 /** Text entered by the PID editor before numeric fields are parsed. */
 data class PidForm(
@@ -43,6 +51,7 @@ data class PidForm(
     val offset: String = "",
     val minimum: String = "",
     val maximum: String = "",
+    val clearFields: Set<PidNumericField> = emptySet(),
 ) {
     /**
      * Turns the entered text into a record, or throws [IllegalArgumentException]
@@ -55,14 +64,23 @@ data class PidForm(
      * not quietly turn a scaled PID into a raw one.
      */
     fun toRecord(profile: ProfileSummary, seq: Int, existing: PidDetails? = null): PidRecord {
-        val unit = if (unitCode.isBlank()) existing?.unit else wholeNumber(unitCode, "Unit code")
-        val multiplierValue = optionalNumber(multiplier, "Multiplier") ?: existing?.multiplier
-        val divisorValue = optionalNumber(divisor, "Divisor") ?: existing?.divisor
-        val offsetValue = optionalNumber(offset, "Offset") ?: existing?.offset
-        val minimumValue = optionalNumber(minimum, "Minimum") ?: existing?.minimum
-        val maximumValue = optionalNumber(maximum, "Maximum") ?: existing?.maximum
+        val unit = if (PidNumericField.UNIT in clearFields) {
+            null
+        } else if (unitCode.isBlank()) {
+            existing?.unit
+        } else {
+            wholeNumber(unitCode, "Unit code")
+        }
+        val multiplierValue = optionalNumber(multiplier, "Multiplier", PidNumericField.MULTIPLIER, existing?.multiplier)
+        val divisorValue = optionalNumber(divisor, "Divisor", PidNumericField.DIVISOR, existing?.divisor)
+        val offsetValue = optionalNumber(offset, "Offset", PidNumericField.OFFSET, existing?.offset)
+        val minimumValue = optionalNumber(minimum, "Minimum", PidNumericField.MINIMUM, existing?.minimum)
+        val maximumValue = optionalNumber(maximum, "Maximum", PidNumericField.MAXIMUM, existing?.maximum)
         require(divisorValue == null || divisorValue != 0.0) { "Divisor must not be zero." }
-        require(minimumValue == null || maximumValue == null || minimumValue <= maximumValue) {
+        // Hundreds of bundled PIDs have a reversed range. Checking a range that
+        // was not touched would make their names and formulas uneditable.
+        val rangeUntouched = existing != null && minimumValue == existing.minimum && maximumValue == existing.maximum
+        require(rangeUntouched || minimumValue == null || maximumValue == null || minimumValue <= maximumValue) {
             "Minimum must not be greater than maximum."
         }
         return PidRecord(
@@ -92,9 +110,10 @@ data class PidForm(
         return value
     }
 
-    /** Reads one numeric box: blank means "unchanged", anything else must parse. */
-    private fun optionalNumber(text: String, label: String): Double? {
-        if (text.isBlank()) return null
+    /** Reads one numeric box: blank means "unchanged" unless its clear action was used. */
+    private fun optionalNumber(text: String, label: String, field: PidNumericField, existing: Double?): Double? {
+        if (field in clearFields) return null
+        if (text.isBlank()) return existing
         val value = text.trim().toDoubleOrNull()
         require(value != null && value.isFinite()) { "$label must be a valid number." }
         return value

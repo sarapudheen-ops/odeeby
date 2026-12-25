@@ -34,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.odeeby.app.datapack.DataPackScreen
 import com.odeeby.app.ui.components.GhostButton
 import com.odeeby.app.ui.components.MonoText
 import com.odeeby.app.ui.components.OdeebyCard
@@ -48,20 +49,20 @@ import com.odeeby.app.ui.theme.OdeebyType
 import com.odeeby.app.ui.theme.Space
 import com.odeeby.core.data.vehicle.DtcRecord
 
-private enum class DatabaseTab(val label: String) { CATALOG("Catalog"), DTC("DTC lookup") }
+private enum class DatabaseTab(val label: String) { CATALOG("Catalog"), DTC("DTC lookup"), PACKS("Data packs") }
 
 /**
  * Offline catalog browser/editor and trouble-code lookup.
  *
- * Both halves answer questions the app can answer with no car and no network:
+ * These tabs answer questions the app can answer with no car and no network:
  * "what does P0301 mean here" and "what PIDs does this model use". The catalog
  * is editable in place, so the browser is also the editor.
  */
 @Composable
 fun DatabaseScreen(
-    onBack: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: DatabaseViewModel = viewModel(),
+    connected: Boolean = false,
 ) {
     val state by viewModel.ui.collectAsStateWithLifecycle()
     var tab by remember { mutableStateOf(DatabaseTab.CATALOG) }
@@ -101,13 +102,14 @@ fun DatabaseScreen(
         Box(modifier = Modifier.weight(1f)) {
             when (tab) {
                 DatabaseTab.CATALOG -> CatalogBrowser(state = state, viewModel = viewModel)
-                DatabaseTab.DTC -> DtcLookupPanel(state = state, viewModel = viewModel, onBack = onBack)
+                DatabaseTab.DTC -> DtcLookupPanel(state = state, viewModel = viewModel)
+                DatabaseTab.PACKS -> DataPackScreen(connected = connected)
             }
         }
     }
 }
 
-/** Two-option segmented control with a single selected pill. */
+/** Segmented control with a single selected pill. */
 @Composable
 private fun SegmentedTabs(current: DatabaseTab, onSelect: (DatabaseTab) -> Unit) {
     Row(
@@ -149,9 +151,10 @@ private fun SegmentedTabs(current: DatabaseTab, onSelect: (DatabaseTab) -> Unit)
 }
 
 @Composable
-private fun DtcLookupPanel(state: DatabaseUiState, viewModel: DatabaseViewModel, onBack: () -> Unit) {
+private fun DtcLookupPanel(state: DatabaseUiState, viewModel: DatabaseViewModel) {
     var code by remember { mutableStateOf("") }
     var adding by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<PendingDelete?>(null) }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = Space.gutter, end = Space.gutter, bottom = Space.section),
@@ -162,17 +165,10 @@ private fun DtcLookupPanel(state: DatabaseUiState, viewModel: DatabaseViewModel,
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SectionLabel("Look up a code", modifier = Modifier.weight(1f))
                     if (state.selection.brand != null) {
-                        Text(
-                            "Back to brands",
-                            style = OdeebyType.micro,
-                            color = Odeeby.colors.primary,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(Corners.pill))
-                                .clickable {
-                                    viewModel.backToBrands()
-                                    onBack()
-                                }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                        GhostButton(
+                            label = "Back to brands",
+                            onClick = { viewModel.backToBrands() },
+                            compact = true,
                         )
                     }
                 }
@@ -187,7 +183,12 @@ private fun DtcLookupPanel(state: DatabaseUiState, viewModel: DatabaseViewModel,
                         placeholder = "P0301",
                         modifier = Modifier.weight(1f),
                     )
-                    PrimaryButton(label = "Look up", onClick = { viewModel.findDtc(code) }, compact = true)
+                    PrimaryButton(
+                        label = "Look up",
+                        onClick = { viewModel.findDtc(code) },
+                        enabled = code.isNotBlank(),
+                        compact = true,
+                    )
                 }
                 Spacer(Modifier.height(Space.snug))
                 Row(horizontalArrangement = Arrangement.spacedBy(Space.snug)) {
@@ -207,8 +208,11 @@ private fun DtcLookupPanel(state: DatabaseUiState, viewModel: DatabaseViewModel,
                     Row(horizontalArrangement = Arrangement.spacedBy(Space.card)) {
                         OdeebyIconView(OdeebyIcon.Database, Odeeby.colors.faint, size = 17.dp)
                         Text(
-                            "Enter a code to see every bundled description. Add a source and description " +
-                                "when one is missing.",
+                            if (state.dtcQuery == null) {
+                                "Enter a code to see every bundled description. Add a source and description when one is missing."
+                            } else {
+                                "No descriptions found for ${state.dtcQuery}. Add one if it is missing."
+                            },
                             style = OdeebyType.caption,
                             color = Odeeby.colors.faint,
                         )
@@ -220,33 +224,50 @@ private fun DtcLookupPanel(state: DatabaseUiState, viewModel: DatabaseViewModel,
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SectionLabel("${state.dtcResults.size} descriptions", modifier = Modifier.weight(1f))
                     MonoText(
-                        text = code,
+                        text = state.dtcQuery.orEmpty(),
                         style = OdeebyType.monoSmall,
                         color = Odeeby.colors.primary,
                     )
                 }
             }
             items(state.dtcResults, key = { "${it.source}:${it.seq}" }) { result ->
-                DtcResultCard(result)
+                DtcResultCard(result) {
+                    deleting = PendingDelete("the ${result.source} description of ${result.code}") { viewModel.deleteDtc(result, it) }
+                }
             }
         }
     }
     if (adding) {
-        CatalogFormDialog(
-            "Add DTC description",
-            listOf(FormField("Source", "CUSTOM"), FormField("Code", code), FormField("Description")),
-            onDismiss = { adding = false },
-        ) { values ->
-            viewModel.addDtc(values[0], values[1], values[2]) {
-                code = values[1]
-                adding = false
-            }
+        AddDtcDialog(code = code, state = state, viewModel = viewModel) { added ->
+            if (added != null) code = added
+            adding = false
+            viewModel.clearMessage()
+        }
+    }
+    deleting?.let { pending ->
+        ConfirmDeleteDialog(pending, state) {
+            deleting = null
+            viewModel.clearMessage()
         }
     }
 }
 
+/** [onClose] receives the code that was saved, or null when the user cancelled. */
 @Composable
-private fun DtcResultCard(result: DtcRecord) {
+private fun AddDtcDialog(code: String, state: DatabaseUiState, viewModel: DatabaseViewModel, onClose: (String?) -> Unit) {
+    CatalogFormDialog(
+        "Add DTC description",
+        listOf(FormField("Source", "CUSTOM"), FormField("Code", code), FormField("Description")),
+        onDismiss = { onClose(null) },
+        saving = state.saving,
+        errorMessage = state.message,
+    ) { values ->
+        viewModel.addDtc(values[0], values[1], values[2]) { onClose(values[1]) }
+    }
+}
+
+@Composable
+private fun DtcResultCard(result: DtcRecord, onDelete: () -> Unit) {
     OdeebyListCard {
         Column(Modifier.padding(Space.body)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -262,6 +283,7 @@ private fun DtcResultCard(result: DtcRecord) {
                     color = Odeeby.colors.faint,
                     modifier = Modifier.weight(1f),
                 )
+                DeleteButton("${result.source} ${result.code}", onDelete)
             }
             Spacer(Modifier.height(4.dp))
             Text(result.description, style = OdeebyType.body, color = Odeeby.colors.text)

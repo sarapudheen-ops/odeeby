@@ -1,11 +1,18 @@
 package com.odeeby.core.simulator
 
 import com.odeeby.core.obd.AdapterSession
+import com.odeeby.core.obd.DataPack
 import com.odeeby.core.obd.ObdService
+import com.odeeby.core.obd.PidDefinition
 import com.odeeby.core.obd.Protocols
+import com.odeeby.core.obd.Provenance
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -273,6 +280,43 @@ class ObdServiceTest {
         session.close()
     }
 
+    @Test
+    fun `a cancelled slow read still restores the adapter timeout`() = runTest {
+        val fake = FakeAdapter(
+            ecuFactory = { selection ->
+                listOf(ObdEcu(protocolId = "elm-${selection.atSp.lowercase()}"))
+            },
+            beforeResponse = { command ->
+                // Let the initial 0900 bitmap finish, then cancel the first
+                // slow legacy count read after ATST64 has been sent.
+                if (command == "0901") kotlinx.coroutines.delay(1_000)
+            },
+        )
+        fake.connect()
+        val session = AdapterSession(fake, this)
+        session.initialize()
+        session.selectProtocol(Protocols.all.first { it.id == "elm-3" })
+        val start = fake.written.size
+
+        val job = launch { ObdService(session).vehicleInfo() }
+        yield()
+        var waited = 0
+        while (fake.written.none { it == "ATST64" } && waited < 100) {
+            advanceTimeBy(1)
+            waited++
+        }
+        job.cancel()
+        job.join()
+        advanceUntilIdle()
+
+        val commands = fake.written.drop(start)
+        val raised = commands.indexOf("ATST64")
+        val restored = commands.indexOf("ATST32")
+        assertTrue("the slow read must raise the timeout: $commands", raised >= 0)
+        assertTrue("cancellation must restore the timeout: $commands", restored > raised)
+        session.close()
+    }
+
     // Phase 1 defect 1: pending (07) and permanent (0A) answers used to be
     // rejected because every codes payload was required to start with 0x43.
     @Test
@@ -419,4 +463,72 @@ class ObdServiceTest {
             session.close()
         }
     }
+
+    @Test
+    fun `data pack formulas decode generic and UDS PIDs while restoring adapter state`() = runTest {
+        val generic = car()
+        service(generic) { obd, _ ->
+            val definition = PidDefinition(
+                id = "engine-rpm",
+                mode = "01",
+                pid = "0C",
+                name = "Engine RPM",
+                unit = "rpm",
+                bytes = 2,
+                formula = "((A*256)+B)/4",
+                provenance = provenance(),
+            )
+            val result = obd.readDataPid(DataPack("1.0", "test", "1.0.0", provenance = provenance()), definition)
+            assertNotNull(result)
+            assertEquals(750.0, result!!.value!!, 0.001)
+            assertEquals("750", result.formatted)
+            assertEquals("rpm", result.unit)
+        }
+
+        val uds = FakeAdapter(
+            ecuFactory = { selection ->
+                listOf(UdsEcu(protocolId = "stn-${selection.stPreset ?: selection.atSp}"))
+            },
+        )
+        service(uds) { obd, _ ->
+            val pack = DataPack(
+                schemaVersion = "1.0",
+                id = "test-uds",
+                version = "1.0.0",
+                provenance = provenance(),
+                modules = listOf(
+                    com.odeeby.core.obd.ModuleDefinition(
+                        id = "ecm",
+                        name = "Engine",
+                        address = "7E1",
+                        protocol = "stn-33",
+                        provenance = provenance(),
+                    ),
+                ),
+            )
+            val definition = PidDefinition(
+                id = "vin-first-byte",
+                mode = "22",
+                pid = "F190",
+                name = "VIN first byte",
+                bytes = 17,
+                formula = "A",
+                ecu = "ecm",
+                provenance = provenance(),
+            )
+            val result = obd.readDataPid(pack, definition)
+            assertNotNull(result)
+            assertEquals(87.0, result!!.value!!, 0.001)
+            assertEquals("the module's header must not stay behind", null, uds.state.header)
+            assertEquals("0", uds.state.atSp)
+            assertNull("the automatic search is selected again", uds.state.stPreset)
+        }
+    }
+
+    private fun provenance() = Provenance(
+        source = "test",
+        license = "private",
+        date = "2026-01-01",
+        verification = "source-documented",
+    )
 }
