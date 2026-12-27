@@ -18,6 +18,7 @@ class CatalogAssetInstallTest {
     fun bundled_catalog_installs_and_reads_brands() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         context.deleteDatabase("vehicle_catalog.db")
+        context.getDatabasePath("vehicle_catalog.base.gz").delete()
         val catalog = VehicleCatalog(context)
         try {
             assertTrue("bundled catalog must install with brands", catalog.brands().isNotEmpty())

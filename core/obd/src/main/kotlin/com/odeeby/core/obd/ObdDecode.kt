@@ -179,29 +179,32 @@ object ObdDecode {
     )
 
     /**
-     * Decodes one `46 <OBDMID> <TID> <UAS> <value:2> <min:2> <max:2>` record,
-     * repeated for further TIDs in the same answer.
+     * Decodes the CAN response `46` followed by 9-byte records.
+     *
+     * Each record repeats the OBDMID:
+     * `<OBDMID> <TID> <UAS> <value:2> <min:2> <max:2>`. The service byte is
+     * sent once, so a second TID starts at byte 10, not byte 9. A trailing
+     * partial record is ignored rather than shifting the next one.
      */
     fun mode06(payload: ByteArray, ecuId: String?): List<TestResult> {
         if (payload.size < 10 || (payload[0].toInt() and 0xFF) != 0x46) return emptyList()
-        val obdMid = payload[1].toInt() and 0xFF
         val results = mutableListOf<TestResult>()
-        var offset = 2
-        while (offset + 8 <= payload.size) {
-            val record = payload.copyOfRange(offset, minOf(offset + 8, payload.size))
+        var offset = 1
+        while (offset + 9 <= payload.size) {
+            val record = payload.copyOfRange(offset, offset + 9)
             results.add(
                 TestResult(
-                    obdMid = obdMid,
-                    tid = record[0].toInt() and 0xFF,
-                    unitAndScaleId = record[1].toInt() and 0xFF,
-                    testValue = u16(record, 2),
-                    minLimit = u16(record, 4),
-                    maxLimit = u16(record, 6),
+                    obdMid = record[0].toInt() and 0xFF,
+                    tid = record[1].toInt() and 0xFF,
+                    unitAndScaleId = record[2].toInt() and 0xFF,
+                    testValue = u16(record, 3),
+                    minLimit = u16(record, 5),
+                    maxLimit = u16(record, 7),
                     ecuId = ecuId,
                     raw = record,
                 ),
             )
-            offset += 8
+            offset += 9
         }
         return results
     }

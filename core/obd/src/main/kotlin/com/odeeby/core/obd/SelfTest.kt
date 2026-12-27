@@ -49,6 +49,8 @@ data class SelfTestReport(
     val rawLog: List<LogEntry>,
     /** Raw adapter lines for the standard reads, see [SelfTestReport.CAPTURE_REQUESTS]. */
     val captures: List<CaptureEntry> = emptyList(),
+    /** Why the sweep is incomplete, or null when everything ran. */
+    val problem: String? = null,
 ) {
     /** JSON, hand-written so this module needs no serializer plugin. */
     fun toJson(): String = buildString {
@@ -59,6 +61,7 @@ data class SelfTestReport(
         appendLine("  \"batteryVoltage\": " + jsonString(batteryVoltage) + ",")
         appendLine("  \"startedAtMs\": $startedAtMs,")
         appendLine("  \"finishedAtMs\": $finishedAtMs,")
+        if (problem != null) appendLine("  \"problem\": " + jsonString(problem) + ",")
         appendLine("  \"entries\": [")
         entries.forEachIndexed { index, entry ->
             appendLine(entryJson(entry) + if (index == entries.lastIndex) "" else ",")
@@ -131,6 +134,7 @@ data class SelfTestReport(
         appendLine("Firmware: ${firmware ?: "unknown"}")
         appendLine("Battery: ${batteryVoltage ?: "unknown"}")
         appendLine("Started: $startedAtMs  Finished: $finishedAtMs")
+        problem?.let { appendLine("Incomplete: $it") }
         appendLine()
         for (e in entries) {
             appendLine(
@@ -197,16 +201,18 @@ class AdapterSelfTest(
         var restored = false
         try {
             for ((index, protocol) in protocols.withIndex()) {
-                val entry = testOne(protocol)
+                // What was measured so far is the point of the report, so a lost
+                // adapter ends the sweep but never throws the results away.
+                val entry = if (session.closedState.value) untested(protocol, ADAPTER_LOST) else testOne(protocol)
                 entries.add(entry)
                 onProgress(index + 1, protocols.size, entry)
                 currentCoroutineContext().ensureActive()
             }
             // Captures must use the original protocol/bitrate, not the first
             // preset with a vaguely matching bus family.
-            restoreProtocol(previousProtocol)
+            val back = restoreProtocol(previousProtocol)
             restored = true
-            val captures = captureStandardReads()
+            val captures = if (back) captureStandardReads() else emptyList()
             val finished = clock()
             return SelfTestReport(
                 adapter = session.capabilities.value?.adapterName,
@@ -217,16 +223,20 @@ class AdapterSelfTest(
                 entries = entries,
                 rawLog = session.rawLog.snapshot(),
                 captures = captures,
+                problem = when {
+                    session.closedState.value -> "The adapter stopped answering during the self-test."
+                    !back -> "The adapter did not go back to ${previousProtocol.displayName}. Disconnect and connect again."
+                    else -> null
+                },
             )
         } finally {
             if (!restored) withContext(NonCancellable) { restoreProtocol(previousProtocol) }
         }
     }
 
-    private suspend fun restoreProtocol(target: Protocol) {
-        val result = session.selectProtocol(target)
-        check(result.acknowledged) { "Could not restore protocol ${target.id}." }
-    }
+    /** False when the adapter refused the earlier protocol twice or is gone. */
+    private suspend fun restoreProtocol(target: Protocol): Boolean =
+        session.selectProtocol(target).acknowledged || session.selectProtocol(target).acknowledged
 
     /**
      * Section 6: the adapter state plus the raw lines of each standard read, in
@@ -244,36 +254,18 @@ class AdapterSelfTest(
     private suspend fun testOne(protocol: Protocol): SelfTestEntry {
         val started = clock()
         if (protocol.source == ProtocolSource.VT) {
-            return SelfTestEntry(
-                protocolId = protocol.id,
-                displayName = protocol.displayName,
-                preset = protocol.preset,
-                source = protocol.source.name,
-                selected = false,
-                stprs = null,
-                atdp = null,
-                atdpn = null,
-                probe = ProbeResult("none", "", emptyList(), answered = false, timedOut = false, elapsedMs = 0),
-                elapsedMs = clock() - started,
-                note = "undocumented vendor preset deliberately skipped for safety",
-            )
+            return untested(protocol, "undocumented vendor preset deliberately skipped for safety")
         }
         val select = session.selectProtocol(protocol)
-        val selected = select.acknowledged
-        if (!selected) {
-            return SelfTestEntry(
-                protocolId = protocol.id,
-                displayName = protocol.displayName,
-                preset = protocol.preset,
-                source = protocol.source.name,
-                selected = false,
-                stprs = null,
-                atdp = null,
-                atdpn = null,
-                probe = ProbeResult("none", "", emptyList(), answered = false, timedOut = select.timedOut, elapsedMs = 0),
-                elapsedMs = clock() - started,
-                note = "preset not supported by this adapter/firmware",
-            )
+        if (!select.acknowledged) {
+            // Only "?" is the adapter saying it does not know the preset.
+            val note = when {
+                select.unsupported -> "preset not supported by this adapter/firmware"
+                select.cancelled -> ADAPTER_LOST
+                select.timedOut -> "the adapter did not confirm this preset in time"
+                else -> "the adapter answered '${select.firstLine}' instead of OK"
+            }
+            return untested(protocol, note, select.timedOut, clock() - started)
         }
 
         val stprs = if (protocol.source == ProtocolSource.STN) session.sendRaw("STPRS").firstLine else null
@@ -294,10 +286,25 @@ class AdapterSelfTest(
         )
     }
 
+    /** An entry for a preset that was never probed, with the reason. */
+    private fun untested(protocol: Protocol, note: String, timedOut: Boolean = false, elapsedMs: Long = 0) = SelfTestEntry(
+        protocolId = protocol.id,
+        displayName = protocol.displayName,
+        preset = protocol.preset,
+        source = protocol.source.name,
+        selected = false,
+        stprs = null,
+        atdp = null,
+        atdpn = null,
+        probe = ProbeResult("none", "", emptyList(), answered = false, timedOut = timedOut, elapsedMs = 0),
+        elapsedMs = elapsedMs,
+        note = note,
+    )
+
     private suspend fun runProbe(protocol: Protocol): ProbeResult {
         val started = clock()
         val (kind, request) = when {
-            isRawCanPreset(protocol) -> "uds-read-raw" to "0322F190"
+            protocol.rawFrames -> "uds-read-raw" to "0322F190"
             protocol.bus == BusFamily.J1939 ->
                 "j1939-pgn" to Hex.encode(J1939TpCodec.requestPgn(J1939Pgn.DM1_ACTIVE_DTC))
             protocol.bus == BusFamily.ISO_9141_2 ||
@@ -307,7 +314,14 @@ class AdapterSelfTest(
                 protocol.bus == BusFamily.UNKNOWN -> "obd-mode01" to "0100"
             else -> "uds-read" to "22F190"
         }
-        val r = session.sendRaw(request)
+        // A K-line start-up alone takes longer than the normal two seconds, and
+        // the automatic search tries every protocol before it gives up.
+        val timeout = if (protocol.bus == BusFamily.UNKNOWN) {
+            AdapterSession.SEARCH_TIMEOUT_MS
+        } else {
+            AdapterCommand.LONG_TIMEOUT_MS
+        }
+        val r = session.sendRaw(request, timeout)
         return ProbeResult(
             kind = kind,
             request = request,
@@ -332,15 +346,31 @@ class AdapterSelfTest(
         }
     }
 
-    // A J1939 DM1 response is a 29-bit PGN FECA frame, not ISO-TP.
+    /**
+     * True for a DM1 message, which is a PGN FECA frame and not ISO-TP.
+     *
+     * The adapter's default header format is priority, PGN and source address,
+     * `6 0FECA 00`; with ATJHF0 it is the plain 29-bit identifier, `18FECA00`.
+     * Both are eight digits. More than one code does not fit a single frame and
+     * is announced by a broadcast message that names the PGN in its last bytes.
+     */
     private fun isDm1Frame(line: String): Boolean {
         val compact = line.filterNot { it == ' ' || it == ':' }.uppercase()
         if (compact.length < 12 || compact.length % 2 != 0) return false
         if (!compact.all { it in '0'..'9' || it in 'A'..'F' }) return false
-        val id = compact.take(8).toLongOrNull(16) ?: return false
-        return id <= 0x1FFFFFFF && J1939Id.parse(id.toInt()).pgn == J1939Pgn.DM1_ACTIVE_DTC
+        val pgns = listOfNotNull(
+            compact.substring(1, 6).toInt(16).takeIf { compact[0] in '0'..'7' && it <= MAX_PGN },
+            compact.take(8).toLong(16).takeIf { it <= MAX_CAN_ID }?.let { J1939Id.parse(it.toInt()).pgn },
+        )
+        val announcesDm1 = compact.length == 24 && compact.startsWith("20", 8) && compact.endsWith("CAFE00")
+        return pgns.any { pgn ->
+            pgn == J1939Pgn.DM1_ACTIVE_DTC || (announcesDm1 && pgn and 0x3FF00 == J1939Pgn.TP_CM)
+        }
     }
 
-    private fun isRawCanPreset(protocol: Protocol): Boolean =
-        protocol.source == ProtocolSource.STN && protocol.preset in setOf("31", "32", "51", "52", "61", "62")
+    private companion object {
+        const val ADAPTER_LOST = "not tested: the adapter stopped answering"
+        const val MAX_PGN = 0x3FFFF
+        const val MAX_CAN_ID = 0x1FFFFFFFL
+    }
 }

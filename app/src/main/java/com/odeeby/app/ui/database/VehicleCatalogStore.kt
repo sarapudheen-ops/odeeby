@@ -36,5 +36,14 @@ class VehicleCatalogStore(private val catalog: VehicleCatalog) : CatalogStore {
 
     override fun deletePid(record: PidRecord) = catalog.deletePid(record)
 
+    override fun deleteBrand(id: Long) = catalog.deleteBrand(id)
+
+    override fun deleteModel(id: Long) = catalog.deleteModel(id)
+
+    override fun removeProfile(modelId: Long, profile: ProfileSummary) =
+        catalog.removeProfile(modelId, profile.shard, profile.docKey)
+
+    override fun deleteDtc(record: DtcRecord) = catalog.deleteDtc(record.source, record.seq)
+
     override fun addDtc(source: String, code: String, description: String): DtcRecord = catalog.addDtc(source, code, description)
 }

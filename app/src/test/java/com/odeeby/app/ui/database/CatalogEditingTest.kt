@@ -134,6 +134,13 @@ class CatalogEditingTest {
         assertEquals("the write must keep its own profile", profileB.docKey, store.saved.toList().single().docKey)
         assertEquals(profileB.shard, store.saved.toList().single().shard)
         assertEquals("navigation must not be undone by the save", profileA, editing.ui.value.selection.profile)
+        awaitUntil { editing.ui.value.pids.isNotEmpty() }
+        assertEquals(
+            "B's saved rows must never be published beneath A's heading",
+            listOf("From A"),
+            editing.ui.value.pids.map { it.name },
+        )
+        assertEquals(listOf(profileA.docKey), editing.ui.value.pids.map { it.docKey }.distinct())
     }
 
     @Test
@@ -148,6 +155,7 @@ class CatalogEditingTest {
 
         awaitUntil { editing.ui.value.message != null }
         assertEquals("Divisor must not be zero.", editing.ui.value.message)
+        awaitUntil { !editing.ui.value.saving }
         assertFalse("a rejected save must not report success", saved.get())
         assertEquals("the selection must be untouched", profileA, editing.ui.value.selection.profile)
         assertTrue("nothing may reach the store", store.saved.isEmpty())
@@ -200,6 +208,66 @@ class CatalogEditingTest {
         assertEquals(2.0, written.divisor!!, 0.0)
     }
 
+    @Test
+    fun `saving a pid preserves the active filter`() {
+        val store = BlockingStore().apply { putPid(profileA, name = "Engine speed") }
+        val editing = editingOf(store)
+        editing.selectProfile(profileA)
+        awaitUntil { editing.ui.value.pids.isNotEmpty() }
+        editing.filterPids("rpm")
+        awaitUntil { editing.ui.value.pidQuery == "rpm" }
+
+        editing.savePid(null, PidForm(command = "010C", name = "Engine speed"))
+        awaitUntil { store.saved.isNotEmpty() && store.pidFilters.lastOrNull() == "rpm" }
+
+        assertEquals("rpm", editing.ui.value.pidQuery)
+        assertEquals("rpm", store.pidFilters.last())
+    }
+
+    @Test
+    fun `dtc results keep the executed query and expose a genuine empty result`() {
+        val editing = editingOf(BlockingStore())
+        editing.findDtc("p0301")
+        awaitUntil { editing.ui.value.dtcQuery == "P0301" && !editing.ui.value.loading }
+
+        assertEquals("P0301", editing.ui.value.dtcQuery)
+        assertTrue("the completed lookup has no descriptions", editing.ui.value.dtcResults.isEmpty())
+    }
+
+    @Test
+    fun `deleted records leave the lists they were shown in`() {
+        val store = BlockingStore()
+        store.models += listOf(VehicleModel(1, 1, "Kept"), VehicleModel(2, 1, "Doomed"))
+        store.profiles += listOf(profileA, profileB)
+        store.dtcs += listOf(DtcRecord("S", 0, "P0301", "Kept"), DtcRecord("S", 1, "P0301", "Doomed"))
+        val editing = editingOf(store)
+        editing.selectBrand(Brand(1, "Test brand"))
+        awaitUntil { editing.ui.value.models.size == 2 }
+        editing.deleteModel(store.models[1])
+        awaitUntil { editing.ui.value.models.map { it.name } == listOf("Kept") }
+
+        editing.selectModel(store.models[0])
+        awaitUntil { editing.ui.value.profiles.size == 2 }
+        editing.removeProfile(profileB)
+        awaitUntil { editing.ui.value.profiles == listOf(profileA) }
+        assertEquals("the profile is taken off the model it was shown under", listOf(1L to profileB), store.removedProfiles.toList())
+
+        editing.findDtc("P0301")
+        awaitUntil { editing.ui.value.dtcResults.size == 2 }
+        editing.deleteDtc(store.dtcs[1])
+        awaitUntil { editing.ui.value.dtcResults.map { it.description } == listOf("Kept") }
+    }
+
+    @Test
+    fun `a rejected delete keeps the row and its dialog`() {
+        val store = BlockingStore().apply { failDelete = "That brand no longer exists." }
+        val editing = editingOf(store)
+        val closed = AtomicBoolean(false)
+        editing.deleteBrand(Brand(1, "Test brand")) { closed.set(true) }
+        awaitUntil { editing.ui.value.message == "That brand no longer exists." && !editing.ui.value.saving }
+        assertFalse(closed.get())
+    }
+
     private fun editingOf(store: CatalogStore) = CatalogEditing(store, scope, Dispatchers.Default)
 
     private fun ProfileSummary.key(): Pair<Int, String> = shard to docKey
@@ -220,10 +288,18 @@ class CatalogEditingTest {
         val started: MutableSet<Pair<Int, String>> = ConcurrentHashMap.newKeySet()
         val finished: MutableSet<Pair<Int, String>> = ConcurrentHashMap.newKeySet()
         val saved = java.util.Collections.synchronizedList(mutableListOf<PidRecord>())
+        val pidFilters = java.util.Collections.synchronizedList(mutableListOf<String>())
         val inside = AtomicInteger(0)
         val brands = java.util.Collections.synchronizedList(mutableListOf<String>())
 
+        val models = java.util.concurrent.CopyOnWriteArrayList<VehicleModel>()
+        val profiles = java.util.concurrent.CopyOnWriteArrayList<ProfileSummary>()
+        val dtcs = java.util.concurrent.CopyOnWriteArrayList<DtcRecord>()
+        val removedProfiles = java.util.concurrent.CopyOnWriteArrayList<Pair<Long, ProfileSummary>>()
+
         @Volatile var failSave: String? = null
+
+        @Volatile var failDelete: String? = null
 
         fun putPid(profile: ProfileSummary, name: String) {
             rows[profile.key()] = mutableListOf(
@@ -245,12 +321,14 @@ class CatalogEditingTest {
             brands.toList().filter { it.contains(filter, ignoreCase = true) }.mapIndexed { i, name -> Brand(i + 1L, name) }
                 .ifEmpty { listOf(Brand(1, "Test brand")) }
 
-        override fun models(brandId: Long, filter: String): List<VehicleModel> = listOf(VehicleModel(1, brandId, "Test model"))
+        override fun models(brandId: Long, filter: String): List<VehicleModel> =
+            models.toList().ifEmpty { listOf(VehicleModel(1, brandId, "Test model")) }
 
-        override fun profilesForModel(modelId: Long): List<ProfileSummary> = emptyList()
+        override fun profilesForModel(modelId: Long): List<ProfileSummary> = profiles.toList()
 
         override fun pids(shard: Int, docKey: String, filter: String): List<PidRecord> {
             val key = shard to docKey
+            pidFilters += filter
             inside.incrementAndGet()
             try {
                 started += key
@@ -262,7 +340,7 @@ class CatalogEditingTest {
             }
         }
 
-        override fun findDtc(code: String): List<DtcRecord> = emptyList()
+        override fun findDtc(code: String): List<DtcRecord> = dtcs.toList()
 
         override fun addBrand(name: String): Long {
             brands += name
@@ -285,6 +363,23 @@ class CatalogEditingTest {
         }
 
         override fun deletePid(record: PidRecord) = Unit
+
+        override fun deleteBrand(id: Long) {
+            failDelete?.let { throw IllegalStateException(it) }
+        }
+
+        override fun deleteModel(id: Long) {
+            models.removeIf { it.id == id }
+        }
+
+        override fun removeProfile(modelId: Long, profile: ProfileSummary) {
+            removedProfiles += modelId to profile
+            profiles -= profile
+        }
+
+        override fun deleteDtc(record: DtcRecord) {
+            dtcs -= record
+        }
 
         override fun addDtc(source: String, code: String, description: String): DtcRecord =
             DtcRecord(source, 0, code, description)

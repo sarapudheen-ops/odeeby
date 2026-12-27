@@ -81,6 +81,56 @@ object ObdPids {
     private fun o2LambdaCurrent(data: ByteArray): String =
         "λ %.3f · %.2f mA".format(Locale.ROOT, lambda(u16(data, 0)), u16(data, 2) / 256.0 - 128.0)
 
+    /** 0x03: one byte per fuel system; the second is zero when there is only one. */
+    private fun fuelSystems(data: ByteArray): String {
+        val first = fuelSystem(u8(data, 0))
+        val second = u8(data, 1)
+        return if (second == 0) first else "$first · system 2: ${fuelSystem(second)}"
+    }
+
+    private fun fuelSystem(code: Int): String = when (code) {
+        0x00 -> "Not running"
+        0x01 -> "Open loop, engine cold"
+        0x02 -> "Closed loop"
+        0x04 -> "Open loop, load or deceleration"
+        0x08 -> "Open loop, system fault"
+        0x10 -> "Closed loop, one O2 sensor fault"
+        else -> unknownCode(code)
+    }
+
+    /** 0x1C. Numbers outside this list are shown as they are. */
+    private fun obdStandard(data: ByteArray): String = when (val code = u8(data, 0)) {
+        1 -> "OBD-II (California ARB)"
+        2 -> "OBD (US EPA)"
+        3 -> "OBD and OBD-II"
+        4 -> "OBD-I"
+        5 -> "Not OBD compliant"
+        6 -> "EOBD (Europe)"
+        7 -> "EOBD and OBD-II"
+        8 -> "EOBD and OBD"
+        9 -> "EOBD, OBD and OBD-II"
+        10 -> "JOBD (Japan)"
+        11 -> "JOBD and OBD-II"
+        12 -> "JOBD and EOBD"
+        13 -> "JOBD, EOBD and OBD-II"
+        else -> unknownCode(code)
+    }
+
+    /** 0x51. Numbers outside this list are shown as they are. */
+    private fun fuelType(data: ByteArray): String = when (val code = u8(data, 0)) {
+        1 -> "Gasoline"
+        2 -> "Methanol"
+        3 -> "Ethanol"
+        4 -> "Diesel"
+        5 -> "LPG"
+        6 -> "CNG"
+        7 -> "Propane"
+        8 -> "Electric"
+        else -> unknownCode(code)
+    }
+
+    private fun unknownCode(code: Int): String = "Code %02X".format(code)
+
     /** 0x55-0x58: two independent secondary O2 trims in one message. */
     private fun secondaryTrim(data: ByteArray): String =
         "%.1f %% · %.1f %%".format(Locale.ROOT, fuelTrim(u8(data, 0)), fuelTrim(u8(data, 1)))
@@ -88,7 +138,7 @@ object ObdPids {
     val mode01: Map<Int, PidDef> = listOf(
         PidDef(0x01, "Monitor status since DTCs cleared", "bitfield", 4, { null }),
         PidDef(0x02, "Freeze DTC", "dtc", 2, { null }),
-        PidDef(0x03, "Fuel system status", "bitfield", 2, { null }),
+        PidDef(0x03, "Fuel system status", "bitfield", 2, { null }, formatRaw = { fuelSystems(it) }),
         PidDef(0x04, "Calculated engine load", "%", 1, { percent(u8(it, 0)) }),
         PidDef(0x05, "Engine coolant temperature", "°C", 1, { temp(u8(it, 0)) }, { "%.0f".format(it) }),
         PidDef(0x06, "Short term fuel trim — bank 1", "%", 1, { fuelTrim(u8(it, 0)) }),
@@ -113,7 +163,7 @@ object ObdPids {
         PidDef(0x19, "O2 sensor 6 voltage / trim", "V", 2, { u8(it, 0) / 200.0 }, formatRaw = { o2VoltageTrim(it) }),
         PidDef(0x1A, "O2 sensor 7 voltage / trim", "V", 2, { u8(it, 0) / 200.0 }, formatRaw = { o2VoltageTrim(it) }),
         PidDef(0x1B, "O2 sensor 8 voltage / trim", "V", 2, { u8(it, 0) / 200.0 }, formatRaw = { o2VoltageTrim(it) }),
-        PidDef(0x1C, "OBD standards this vehicle conforms to", "enum", 1, { u8(it, 0).toDouble() }),
+        PidDef(0x1C, "OBD standards this vehicle conforms to", "enum", 1, { u8(it, 0).toDouble() }, formatRaw = { obdStandard(it) }),
         PidDef(0x1D, "Oxygen sensors present (4 banks)", "bitfield", 1, { null }),
         PidDef(0x1E, "Auxiliary input status", "bitfield", 1, { null }),
         PidDef(0x1F, "Run time since engine start", "s", 2, { u16(it, 0).toDouble() }),
@@ -166,7 +216,7 @@ object ObdPids {
         PidDef(0x4E, "Time since trouble codes cleared", "min", 2, { u16(it, 0).toDouble() }),
         PidDef(0x4F, "Max values for lambda/O2/current/intake", "raw", 4, { null }),
         PidDef(0x50, "Maximum MAF", "g/s", 4, { u8(it, 0) * 10.0 }),
-        PidDef(0x51, "Fuel type", "enum", 1, { u8(it, 0).toDouble() }),
+        PidDef(0x51, "Fuel type", "enum", 1, { u8(it, 0).toDouble() }, formatRaw = { fuelType(it) }),
         PidDef(0x52, "Ethanol fuel percentage", "%", 1, { percent(u8(it, 0)) }),
         PidDef(0x53, "Absolute evap system vapour pressure", "kPa", 2, { u16(it, 0) / 200.0 }),
         PidDef(0x54, "Evap system vapour pressure 2", "Pa", 2, { u16(it, 0) - 32767.0 }, { "%.0f".format(it) }),
@@ -187,8 +237,9 @@ object ObdPids {
         val def = mode01[pid] ?: return null
         val value = if (data.size >= def.bytes) def.decode(data) else null
         val formatted = when {
-            value == null -> Hex.encode(data)
+            data.size < def.bytes -> Hex.encode(data)
             def.formatRaw != null -> def.formatRaw.invoke(data)
+            value == null -> Hex.encode(data)
             def.unit == "bitfield" || def.unit == "enum" || def.unit == "dtc" || def.unit == "raw" ->
                 Hex.encode(data)
             else -> "${def.format(value)} ${def.unit}"

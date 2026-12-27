@@ -14,7 +14,7 @@ import androidx.core.app.NotificationCompat
 import com.odeeby.app.MainActivity
 import com.odeeby.app.OdeebyApp
 import com.odeeby.app.adapter.AdapterConnectionManager
-import com.odeeby.core.obd.LinkState
+import com.odeeby.core.obd.isDown
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -54,7 +54,7 @@ class AdapterService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // The screens own connecting and disconnecting. A DISCONNECT intent
         // just closes the shared link; the watcher then stops the service.
-        if (intent?.action == ACTION_DISCONNECT) scope.launch { connections.disconnect() }
+        if (intent?.action == ACTION_DISCONNECT) connections.requestDisconnect()
         return START_NOT_STICKY
     }
 
@@ -64,13 +64,10 @@ class AdapterService : Service() {
      * foreground notification.
      */
     private suspend fun watchConnection() {
-        // The service can be started a moment before the link reports
-        // CONNECTED, so it only stops after it has seen a live connection.
-        var seenLive = connections.adapter.state.value.link != LinkState.DISCONNECTED
+        // The service is only ever started after a connection opened, so a link
+        // that is down has been lost, whether it dropped or failed.
         connections.adapter.state.collect { state ->
-            notify(AdapterNotificationText.describe(state))
-            if (state.link != LinkState.DISCONNECTED) seenLive = true
-            if (state.link == LinkState.DISCONNECTED && seenLive) stopSelf()
+            if (state.link.isDown) stopSelf() else notify(AdapterNotificationText.describe(state))
         }
     }
 
@@ -109,6 +106,12 @@ class AdapterService : Service() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val disconnect = PendingIntent.getService(
+            this,
+            1,
+            disconnectIntent(this),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setContentTitle("Odeeby adapter")
@@ -116,6 +119,7 @@ class AdapterService : Service() {
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(open)
+            .addAction(0, "Disconnect", disconnect)
             .build()
     }
 

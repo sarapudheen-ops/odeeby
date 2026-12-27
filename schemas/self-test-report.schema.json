@@ -39,6 +39,10 @@
     "finishedAtMs": {
       "type": "integer"
     },
+    "problem": {
+      "type": "string",
+      "description": "Why the sweep is incomplete; absent when everything ran."
+    },
     "entries": {
       "type": "array",
       "items": {

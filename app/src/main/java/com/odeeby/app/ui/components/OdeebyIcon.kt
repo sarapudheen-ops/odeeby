@@ -41,6 +41,7 @@ enum class OdeebyIcon {
     Folder,
     Send,
     Plus,
+    Trash,
 }
 
 @Composable
@@ -92,6 +93,13 @@ private fun DrawScope.drawIcon(
         OdeebyIcon.Plus -> {
             line(color, p(12f, 5.5f), p(12f, 18.5f), stroke)
             line(color, p(5.5f, 12f), p(18.5f, 12f), stroke)
+        }
+        OdeebyIcon.Trash -> {
+            line(color, p(5f, 7f), p(19f, 7f), stroke)
+            line(color, p(9.5f, 4f), p(14.5f, 4f), stroke)
+            line(color, p(7f, 7f), p(8f, 20f), stroke)
+            line(color, p(17f, 7f), p(16f, 20f), stroke)
+            line(color, p(8f, 20f), p(16f, 20f), stroke)
         }
     }
 }

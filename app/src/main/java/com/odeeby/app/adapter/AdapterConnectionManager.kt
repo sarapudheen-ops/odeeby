@@ -9,11 +9,13 @@ import com.odeeby.core.obd.LinkState
 import com.odeeby.core.obd.SelfTestEntry
 import com.odeeby.core.obd.SelfTestReport
 import com.odeeby.core.obd.Transport
+import com.odeeby.core.obd.isDown
 import com.odeeby.core.transportbt.BleTransport
 import com.odeeby.core.transportbt.SppTransport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -49,9 +51,16 @@ class AdapterConnectionManager(private val context: Context) {
         // dropped socket does not stay open until the next connect.
         scope.launch {
             adapter.state.collect { state ->
-                if (state.link == LinkState.DISCONNECTED || state.link == LinkState.FAILED) {
-                    activeLink?.let { link -> runCatching { link.close() } }
-                    activeLink = null
+                if (state.link.isDown) {
+                    connectMutex.withLock {
+                        // connect() reports DISCONNECTED first and opens the new
+                        // link right after. Judged by the old state, this closed
+                        // the link that had only just been opened.
+                        if (adapter.state.value.link.isDown) {
+                            activeLink?.let { link -> runCatching { link.close() } }
+                            activeLink = null
+                        }
+                    }
                 }
             }
         }
@@ -105,7 +114,7 @@ class AdapterConnectionManager(private val context: Context) {
                 }
                 ok
             } catch (e: CancellationException) {
-                runCatching { disconnectLocked() }
+                withContext(NonCancellable) { runCatching { disconnectLocked() } }
                 throw e
             } catch (e: Exception) {
                 runCatching { disconnectLocked() }
@@ -125,6 +134,11 @@ class AdapterConnectionManager(private val context: Context) {
     }
 
     suspend fun disconnect() = connectMutex.withLock { disconnectLocked() }
+
+    /** Disconnects without tying the work to a caller that may stop half way. */
+    fun requestDisconnect() {
+        scope.launch { disconnect() }
+    }
 
     private suspend fun disconnectLocked() {
         val wasOpen = activeLink != null || adapter.state.value.link != LinkState.DISCONNECTED

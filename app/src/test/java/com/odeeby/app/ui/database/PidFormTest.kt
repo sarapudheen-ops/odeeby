@@ -64,6 +64,30 @@ class PidFormTest {
     }
 
     @Test
+    fun `clear actions remove stored numeric metadata explicitly`() {
+        val existing = PidDetails(
+            unit = 14,
+            multiplier = 0.25,
+            divisor = 2.0,
+            offset = -1.0,
+            minimum = 0.0,
+            maximum = 100.0,
+        )
+        val record = PidForm(
+            command = "010C",
+            name = "Engine speed",
+            clearFields = PidNumericField.entries.toSet(),
+        ).toRecord(profile, seq = 0, existing = existing)
+
+        assertNull(record.details.unit)
+        assertNull(record.details.multiplier)
+        assertNull(record.details.divisor)
+        assertNull(record.details.offset)
+        assertNull(record.details.minimum)
+        assertNull(record.details.maximum)
+    }
+
+    @Test
     fun `a new pid with every numeric box blank has no metadata`() {
         val record = PidForm(command = "010C", name = "Engine speed").toRecord(profile, seq = -1)
 
@@ -110,5 +134,20 @@ class PidFormTest {
     fun `an empty range box still checks against the stored other bound`() {
         val existing = PidDetails(maximum = 1.0)
         PidForm(command = "010C", name = "Engine speed", minimum = "10").toRecord(profile, seq = 0, existing = existing)
+    }
+
+    @Test
+    fun `a reversed range that was already stored does not block other edits`() {
+        // 852 bundled PIDs look like this.
+        val existing = PidDetails(minimum = 100.0, maximum = 0.0)
+        val untouched = PidForm(command = "010C", name = "New name", minimum = "100.0", maximum = "0.0")
+        val record = untouched.toRecord(profile, seq = 0, existing = existing)
+        assertEquals("New name", record.name)
+        assertEquals(100.0, record.details.minimum!!, 0.0)
+
+        val corrected = untouched.copy(minimum = "0", maximum = "100").toRecord(profile, seq = 0, existing = existing)
+        assertEquals(100.0, corrected.details.maximum!!, 0.0)
+        val stillWrong = runCatching { untouched.copy(maximum = "50").toRecord(profile, seq = 0, existing = existing) }
+        assertEquals("Minimum must not be greater than maximum.", stillWrong.exceptionOrNull()?.message)
     }
 }

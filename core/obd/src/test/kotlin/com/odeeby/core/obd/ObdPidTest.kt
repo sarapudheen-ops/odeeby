@@ -161,4 +161,17 @@ class ObdPidTest {
         assertEquals(0.0, v.value!!, 0.001)
         assertEquals("0.0 % · -100.0 %", v.formatted)
     }
+
+    @Test
+    fun `coded values read as text`() {
+        assertEquals("Closed loop", ObdPids.decode(0x03, byteArrayOf(2, 0))!!.formatted)
+        assertEquals(
+            "Closed loop · system 2: Open loop, system fault",
+            ObdPids.decode(0x03, byteArrayOf(2, 8))!!.formatted,
+        )
+        assertEquals("EOBD (Europe)", ObdPids.decode(0x1C, byteArrayOf(6))!!.formatted)
+        assertEquals("Diesel", ObdPids.decode(0x51, byteArrayOf(4))!!.formatted)
+        assertEquals("an unlisted number is not guessed at", "Code 2A", ObdPids.decode(0x1C, byteArrayOf(0x2A))!!.formatted)
+        assertEquals("too short to decode", "02", ObdPids.decode(0x03, byteArrayOf(2))!!.formatted)
+    }
 }

@@ -40,4 +40,15 @@ class SelfTestProbeTest {
         assertFalse(selfTest.probeAnswered(response("CAFE00"), BusFamily.J1939, "CAFE00"))
         assertFalse(selfTest.probeAnswered(response("18FECB00 00 00 FF FF FF FF FF FF"), BusFamily.J1939, "CAFE00"))
     }
+
+    @Test
+    fun `DM1 is recognised in both header formats and when announced`() {
+        fun answered(line: String) = selfTest.probeAnswered(response(line), BusFamily.J1939, "CAFE00")
+        // ATJHF1, the default: priority, PGN, source address.
+        assertTrue(answered("6 0FECA 00 00 00 FF FF FF FF FF FF"))
+        assertFalse(answered("6 0FECB 00 00 00 FF FF FF FF FF FF"))
+        // More than one code: the broadcast announcement names the PGN.
+        assertTrue(answered("18ECFF00 20 0E 00 02 FF CA FE 00"))
+        assertFalse(answered("18ECFF00 20 0E 00 02 FF CB FE 00"))
+    }
 }

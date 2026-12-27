@@ -31,5 +31,9 @@ interface CatalogStore {
     fun addProfile(modelId: Long, alias: String): ProfileSummary
     fun savePid(record: PidRecord)
     fun deletePid(record: PidRecord)
+    fun deleteBrand(id: Long)
+    fun deleteModel(id: Long)
+    fun removeProfile(modelId: Long, profile: ProfileSummary)
+    fun deleteDtc(record: DtcRecord)
     fun addDtc(source: String, code: String, description: String): DtcRecord
 }

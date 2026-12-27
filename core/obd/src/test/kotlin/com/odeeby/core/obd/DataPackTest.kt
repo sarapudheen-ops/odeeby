@@ -1,6 +1,8 @@
 package com.odeeby.core.obd
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -69,6 +71,12 @@ class DataPackTest {
           ]
         }
     """.trimIndent()
+
+    private fun withDuplicatedItem(key: String): String {
+        val root = Json.parseToJsonElement(valid).jsonObject
+        val item = root.getValue(key).jsonArray.single()
+        return JsonObject(root.toMap() + (key to JsonArray(listOf(item, item)))).toString()
+    }
 
     @Test
     fun `valid pack imports`() {
@@ -152,6 +160,50 @@ class DataPackTest {
         val result = DataPackValidator.validate(invalid)
         assertTrue(result is ImportResult.Rejected)
         assertTrue((result as ImportResult.Rejected).errors.any { it.path == "$.modules[0].address" })
+    }
+
+    @Test
+    fun `duplicate definition identifiers are rejected`() {
+        listOf("pids" to "id", "dtcs" to "code", "modules" to "id").forEach { (key, identifier) ->
+            val result = DataPackValidator.validate(withDuplicatedItem(key))
+            assertTrue("$key must be rejected", result is ImportResult.Rejected)
+            val errors = (result as ImportResult.Rejected).errors
+            assertTrue(errors.any { it.path == "$.$key[1].$identifier" && "Duplicates" in it.message })
+        }
+    }
+
+    @Test
+    fun `PID width must match its mode`() {
+        val shortUdsPid = valid.replace("\"mode\": \"01\"", "\"mode\": \"22\"")
+        val result = DataPackValidator.validate(shortUdsPid)
+        assertTrue(result is ImportResult.Rejected)
+        assertTrue((result as ImportResult.Rejected).errors.any { it.path == "$.pids[0].pid" })
+
+        val longObdPid = valid.replace("\"pid\": \"0C\"", "\"pid\": \"F190\"")
+        val obdResult = DataPackValidator.validate(longObdPid)
+        assertTrue(obdResult is ImportResult.Rejected)
+        assertTrue((obdResult as ImportResult.Rejected).errors.any { it.path == "$.pids[0].pid" })
+    }
+
+    @Test
+    fun `inverted PID limits are rejected`() {
+        val invalid = valid.replace(
+            "\"formula\": \"((A*256)+B)/4\",",
+            "\"formula\": \"((A*256)+B)/4\", \"minValue\": 100, \"maxValue\": 50,",
+        )
+        val result = DataPackValidator.validate(invalid)
+        assertTrue(result is ImportResult.Rejected)
+        assertTrue((result as ImportResult.Rejected).errors.any { it.path == "$.pids[0].minValue" })
+    }
+
+    @Test
+    fun `formula accepts arithmetic but rejects executable or malformed text`() {
+        listOf("A;DELETE", "Runtime.exec(A)", "((A+B)", "1234").forEach { formula ->
+            val invalid = valid.replace("\"formula\": \"((A*256)+B)/4\"", "\"formula\": \"$formula\"")
+            val result = DataPackValidator.validate(invalid)
+            assertTrue("$formula must be rejected", result is ImportResult.Rejected)
+            assertTrue((result as ImportResult.Rejected).errors.any { it.path == "$.pids[0].formula" })
+        }
     }
 
     @Test

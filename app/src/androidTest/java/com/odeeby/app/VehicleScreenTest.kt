@@ -43,9 +43,9 @@ class VehicleScreenTest {
             .performScrollToNode(hasText(text, substring = true))
     }
 
-    private fun shows(text: String) {
+    private fun shows(text: String, substring: Boolean = false) {
         scrollTo(text)
-        compose.onNodeWithText(text).assertIsDisplayed()
+        compose.onNodeWithText(text, substring = substring).assertIsDisplayed()
     }
 
     @Test
@@ -153,11 +153,87 @@ class VehicleScreenTest {
             }
         }
         shows("On-board monitor tests (mode 06)")
-        shows("MID 01 · TID 01 · 100 (limits 80..200) · ECU 7E8")
+        shows("100 km/h (limits 80..200 km/h)", substring = true)
         shows("Module identity")
         shows("ECU name: ECM")
         shows("Calibration IDs: CAL-001")
         shows("CVNs: 12345678")
+    }
+
+    @Test
+    fun shows_mode_06_read_failures_even_without_results() {
+        val problem = "The supported mode 06 tests could not be read."
+        compose.setContent {
+            OdeebyTheme {
+                VehicleScreen(
+                    snapshot = DiagnosticsRepository.Snapshot(mode06Problem = problem),
+                    connected = true,
+                    actions = noActions,
+                )
+            }
+        }
+        shows("On-board monitor tests (mode 06)")
+        shows(problem)
+    }
+
+    @Test
+    fun failed_sections_are_unavailable_instead_of_fake_empty_results() {
+        compose.setContent {
+            OdeebyTheme {
+                VehicleScreen(
+                    snapshot = DiagnosticsRepository.Snapshot(
+                        vin = "PREVIOUS-VIN",
+                        supported = setOf(0x0C),
+                        storedCodes = listOf(DiagnosticsRepository.CodeEntry("P0301", "7E8")),
+                        failedReads = setOf(
+                            DiagnosticsRepository.ReadSection.SUPPORTED_PIDS,
+                            DiagnosticsRepository.ReadSection.VEHICLE_INFO,
+                            DiagnosticsRepository.ReadSection.STORED_CODES,
+                        ),
+                    ),
+                    connected = true,
+                    actions = noActions,
+                )
+            }
+        }
+        shows("stored unavailable", substring = true)
+        shows("VIN read failed")
+        shows("PIDs unavailable")
+    }
+
+    @Test
+    fun names_the_module_behind_the_light_and_a_list_the_car_does_not_have() {
+        compose.setContent {
+            OdeebyTheme {
+                VehicleScreen(
+                    snapshot = DiagnosticsRepository.Snapshot(
+                        milOn = true,
+                        milEcuIds = listOf("7E9"),
+                        notOffered = setOf(DiagnosticsRepository.ReadSection.PERMANENT_CODES),
+                    ),
+                    connected = true,
+                    actions = noActions,
+                )
+            }
+        }
+        shows("Requested by ECU 7E9")
+        shows("permanent not offered by this car", substring = true)
+    }
+
+    @Test
+    fun decodes_vin_details_offline() {
+        compose.setContent {
+            OdeebyTheme {
+                VehicleScreen(
+                    snapshot = DiagnosticsRepository.Snapshot(vin = "1HGCM82633A004352"),
+                    connected = true,
+                    actions = noActions,
+                )
+            }
+        }
+        shows("Honda · United States")
+        shows("Model year: 2003 or 2033")
+        shows("Check digit: valid")
     }
 
     @Test

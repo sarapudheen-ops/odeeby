@@ -197,12 +197,14 @@ class VehicleCatalog(context: Context) : Closeable {
      */
     @Synchronized
     fun savePid(record: PidRecord) {
-        require(record.command?.isNotBlank() == true) { "A command is required." }
         require(record.name?.isNotBlank() == true) { "A PID name is required." }
         inTransaction {
             requireProfile(record)
             val seq = if (record.seq < 0) nextPidSeq(record.shard, record.docKey) else record.seq
             val existing = if (record.seq >= 0) readExistingPid(record) else null
+            // Some bundled rows have no command. They can still be renamed, but
+            // a new PID needs one and an existing one cannot be blanked.
+            require(record.command?.isNotBlank() == true || existing?.command?.isBlank() == true) { "A command is required." }
             val effective = record.copy(
                 seq = seq,
                 details = record.details.copy(
@@ -239,6 +241,68 @@ class VehicleCatalog(context: Context) : Closeable {
             check(deleted == 1) { "That PID no longer exists." }
             updatePidCount(record.shard, record.docKey)
         }
+    }
+
+    /** Deletes a brand with its models and the profiles only those models used. */
+    @Synchronized
+    fun deleteBrand(id: Long) {
+        inTransaction {
+            val models = query("SELECT id FROM models WHERE brand_id = ?", arrayOf(id.toString())) { it.long("id") }
+            models.forEach(::deleteModelRows)
+            check(database.delete("brands", "id = ?", arrayOf(id.toString())) == 1) { "That brand no longer exists." }
+        }
+    }
+
+    /** Deletes a model and the profiles only it used. */
+    @Synchronized
+    fun deleteModel(id: Long) {
+        inTransaction {
+            check(deleteModelRows(id) == 1) { "That model no longer exists." }
+        }
+    }
+
+    /**
+     * Removes a profile from one model.
+     *
+     * Most bundled profiles serve several models, so the profile and its PIDs
+     * are deleted only when no other model uses them any more.
+     */
+    @Synchronized
+    fun removeProfile(modelId: Long, shard: Int, docKey: String) {
+        inTransaction {
+            val unlinked = database.delete(
+                "catalog",
+                "model_id = ? AND alias IN (SELECT alias FROM profile_aliases WHERE shard = ? AND doc_key = ?)",
+                arrayOf(modelId.toString(), shard.toString(), docKey),
+            )
+            check(unlinked > 0) { "That profile no longer belongs to this model." }
+            deleteProfileIfUnused(shard, docKey)
+        }
+    }
+
+    @Synchronized
+    fun deleteDtc(source: String, seq: Int) {
+        val deleted = database.delete("dtcs", "source = ? AND seq = ?", arrayOf(source, seq.toString()))
+        check(deleted == 1) { "That description no longer exists." }
+    }
+
+    private fun deleteModelRows(modelId: Long): Int {
+        val id = arrayOf(modelId.toString())
+        val profiles = profilesForModel(modelId)
+        database.delete("catalog", "model_id = ?", id)
+        profiles.forEach { deleteProfileIfUnused(it.shard, it.docKey) }
+        return database.delete("models", "id = ?", id)
+    }
+
+    /** Children first: pids and profile_aliases both reference the profile. */
+    private fun deleteProfileIfUnused(shard: Int, docKey: String) {
+        val key = arrayOf(shard.toString(), docKey)
+        val users = scalarLong(
+            "SELECT count(*) FROM profile_aliases pa JOIN catalog c ON c.alias = pa.alias WHERE pa.shard = ? AND pa.doc_key = ?",
+            key,
+        )
+        if (users > 0) return
+        listOf("pids", "profile_aliases", "profiles").forEach { database.delete(it, "shard = ? AND doc_key = ?", key) }
     }
 
     @Synchronized
@@ -305,18 +369,19 @@ class VehicleCatalog(context: Context) : Closeable {
     }
 
     private fun readExistingPid(record: PidRecord): ExistingPid? = database.rawQuery(
-        "SELECT pid_id, tp, raw_json FROM pids WHERE shard = ? AND doc_key = ? AND seq = ?",
+        "SELECT pid_id, tp, cmd, raw_json FROM pids WHERE shard = ? AND doc_key = ? AND seq = ?",
         arrayOf(record.shard.toString(), record.docKey, record.seq.toString()),
     ).use { cursor ->
         if (!cursor.moveToFirst()) return@use null
         ExistingPid(
             pidId = cursor.nullableLong("pid_id"),
             type = cursor.nullableInt("tp"),
+            command = cursor.nullableString("cmd").orEmpty(),
             rawJson = cursor.string("raw_json"),
         )
     }
 
-    private data class ExistingPid(val pidId: Long?, val type: Int?, val rawJson: String)
+    private data class ExistingPid(val pidId: Long?, val type: Int?, val command: String, val rawJson: String)
 
     /** Runs [block] as one transaction; any failure rolls the whole write back. */
     private inline fun inTransaction(block: () -> Unit) {

@@ -34,6 +34,8 @@ class FakeAdapter(
             ObdEcu(protocolId = "elm-${selection.atSp.lowercase()}", name = "Transmission", canResponseId = "7E9"),
         )
     },
+    /** Test hook for exercising caller cancellation while a response is pending. */
+    private val beforeResponse: suspend (String) -> Unit = {},
 ) : AdapterLink {
 
     data class ProtocolSelection(
@@ -105,6 +107,7 @@ class FakeAdapter(
             val line = raw.trim()
             if (line.isEmpty()) continue
             if (echo) emitRaw(line)
+            beforeResponse(line)
             respond(line)
         }
         emitPrompt()
@@ -150,9 +153,14 @@ class FakeAdapter(
 
     private fun handleSystemCommand(upper: String): Boolean {
         when (upper) {
-            "ATZ", "ATD", "ATWS" -> {
+            "ATZ", "ATWS" -> {
                 resetToDefaults()
                 emit("ELM327 v1.5")
+            }
+            // Defaults without a restart: no banner, just OK.
+            "ATD" -> {
+                resetToDefaults()
+                emit("OK")
             }
             "ATE0" -> {
                 echo = false

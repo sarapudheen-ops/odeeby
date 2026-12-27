@@ -33,6 +33,9 @@ class VehicleCatalogTest {
         databaseFile.delete()
         SQLiteDatabase.openOrCreateDatabase(databaseFile, null).use { database ->
             SCHEMA.forEach(database::execSQL)
+            // These editing tests use an already-current database, not the
+            // large packaged-asset upgrade path covered by CatalogMergeTest.
+            database.execSQL("PRAGMA user_version = 1")
         }
     }
 
@@ -197,6 +200,86 @@ class VehicleCatalogTest {
         } finally {
             catalog.close()
         }
+    }
+
+    @Test
+    fun a_bundled_pid_without_a_command_can_be_renamed_but_no_command_can_be_erased() {
+        val catalog = VehicleCatalog(context)
+        val modelId = catalog.addModel(catalog.addBrand("Test brand"), "Test model")
+        val profile = catalog.createProfile(modelId, "alias")
+        catalog.savePid(pid(profile, seq = -1, command = "010C", name = "Engine speed"))
+        assertRejected("A command is required.") { catalog.savePid(pid(profile, seq = 0, command = "", name = "Engine speed")) }
+        assertRejected("A command is required.") { catalog.savePid(pid(profile, seq = -1, command = " ", name = "New")) }
+
+        edit("UPDATE pids SET cmd = ''")
+        catalog.savePid(pid(profile, seq = 0, command = "", name = "Renamed"))
+        assertEquals("Renamed", catalog.pids(profile.shard, profile.docKey).single().name)
+        catalog.close()
+    }
+
+    @Test
+    fun a_shared_profile_survives_until_its_last_model_is_gone() {
+        val catalog = VehicleCatalog(context)
+        val brandId = catalog.addBrand("Test brand")
+        val first = catalog.addModel(brandId, "First")
+        val second = catalog.addModel(brandId, "Second")
+        val profile = catalog.createProfile(first, "shared")
+        catalog.savePid(pid(profile, seq = -1, command = "010C", name = "Engine speed"))
+        edit("INSERT INTO catalog VALUES ($second, 'shared')")
+
+        catalog.removeProfile(first, profile.shard, profile.docKey)
+        assertTrue(catalog.profilesForModel(first).isEmpty())
+        assertEquals(1, catalog.profilesForModel(second).single().pidCount)
+        assertRejected("That profile no longer belongs to this model.") {
+            catalog.removeProfile(first, profile.shard, profile.docKey)
+        }
+
+        catalog.deleteModel(second)
+        assertEquals(CatalogStats(brands = 1, models = 1, profiles = 0, pids = 0, dtcCodes = 0), catalog.stats())
+        assertRejected("That model no longer exists.") { catalog.deleteModel(second) }
+        catalog.close()
+    }
+
+    @Test
+    fun deleting_a_brand_takes_its_models_and_nothing_of_another_brand() {
+        val catalog = VehicleCatalog(context)
+        val doomed = catalog.addBrand("Doomed")
+        val kept = catalog.addBrand("Kept")
+        val doomedModel = catalog.addModel(doomed, "Doomed model")
+        val keptModel = catalog.addModel(kept, "Kept model")
+        catalog.createProfile(doomedModel, "own")
+        val shared = catalog.createProfile(doomedModel, "shared")
+        catalog.savePid(pid(shared, seq = -1, command = "010C", name = "Engine speed"))
+        edit("INSERT INTO catalog VALUES ($keptModel, 'shared')")
+
+        catalog.deleteBrand(doomed)
+
+        assertEquals(listOf("Kept"), catalog.brands().map { it.name })
+        assertEquals(CatalogStats(brands = 1, models = 1, profiles = 1, pids = 1, dtcCodes = 0), catalog.stats())
+        assertEquals(listOf("shared"), catalog.profilesForModel(keptModel).single().aliases)
+        assertRejected("That brand no longer exists.") { catalog.deleteBrand(doomed) }
+        catalog.close()
+    }
+
+    @Test
+    fun one_dtc_description_is_deleted_and_the_others_stay() {
+        val catalog = VehicleCatalog(context)
+        catalog.addDtc("custom", "P1234", "Wrong")
+        catalog.addDtc("custom", "P1234", "Right")
+        val wrong = catalog.findDtc("P1234").first { it.description == "Wrong" }
+        catalog.deleteDtc(wrong.source, wrong.seq)
+        assertEquals(listOf("Right"), catalog.findDtc("P1234").map { it.description })
+        assertRejected("That description no longer exists.") { catalog.deleteDtc(wrong.source, wrong.seq) }
+        catalog.close()
+    }
+
+    private fun edit(sql: String) {
+        SQLiteDatabase.openDatabase(databaseFile.path, null, SQLiteDatabase.OPEN_READWRITE).use { it.execSQL(sql) }
+    }
+
+    private fun assertRejected(message: String, block: () -> Unit) {
+        val error = runCatching(block).exceptionOrNull()
+        assertEquals(message, error?.message)
     }
 
     private fun pid(profile: ProfileSummary, seq: Int, command: String, name: String) = PidRecord(

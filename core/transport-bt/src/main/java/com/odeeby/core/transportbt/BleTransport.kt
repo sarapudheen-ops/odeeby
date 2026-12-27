@@ -40,10 +40,12 @@ class BleTransport(
     private val linkStateFlow = MutableStateFlow(LinkState.DISCONNECTED)
     override val connectionState: Flow<LinkState> = linkStateFlow.asStateFlow()
 
-    private val incomingFlow = MutableSharedFlow<ByteArray>(
-        extraBufferCapacity = 256,
-        onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST,
-    )
+    /**
+     * Without a limit, because a dropped chunk cuts bytes out of the middle of an
+     * answer and nothing downstream can tell. The buffer only grows while the
+     * reader is behind, and an adapter sends a few kilobytes per answer.
+     */
+    private val incomingFlow = MutableSharedFlow<ByteArray>(extraBufferCapacity = Int.MAX_VALUE)
 
     private val writeMutex = Mutex()
     private var gatt: BluetoothGatt? = null
@@ -80,7 +82,12 @@ class BleTransport(
             close()
             return false
         }
-        linkStateFlow.value = LinkState.CONNECTED
+        // The adapter can drop off while the last setup steps run, and a refused
+        // MTU does not fail them. The callback has then already left CONNECTING.
+        if (!linkStateFlow.compareAndSet(LinkState.CONNECTING, LinkState.CONNECTED)) {
+            close()
+            return false
+        }
         return true
     }
 

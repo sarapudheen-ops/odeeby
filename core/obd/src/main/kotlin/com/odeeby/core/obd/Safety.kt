@@ -80,7 +80,7 @@ object CommandBlocklist {
      */
     private val allowedReadPrefixes = listOf(
         // Show the adapter's own state.
-        "ATRV", "ATDP", "ATI", "AT@1", "AT@2",
+        "ATRV", "ATDP", "AT@1", "AT@2",
         // CAN addressing: changing these changes routing, not the vehicle, and
         // a mechanic needs them to talk to one module. What is deliberately not
         // here: ATFCS* (frame authoring, blocked above), and the ATCF family -
@@ -89,13 +89,16 @@ object CommandBlocklist {
         // ATCFC1 itself in restoreNeutralState(); the terminal does not need it.
         "ATSH", "ATCP", "ATCRA", "ATCM", "ATCEA", "ATAR",
         // Timing and formatting that only affects how answers are printed.
-        "ATST", "ATAT", "ATAL", "ATCAF",
+        "ATST", "ATAT", "ATAL",
         // ELM protocol selection (ATSP0..C); the reset forms are blocked above.
         "ATSP",
         // STN read-only queries.
-        "STVR", "STDI", "STI", "STIX", "STSN", "STBC", "STCAF",
-        "STCFCPA", "STCFCP", "STCSEGR", "STCSEGT", "STCSWM", "STCTR",
-        "STFA", "STPX", "STPTO", "STPTRQ", "STPRS",
+        "STVR", "STDI", "STSN", "STPRS",
+        // Receive assembly and timing only. Not here on purpose: STCAF changes
+        // the addressing mode and STCSEGT how a message is sent, so the typed
+        // bytes would no longer mean what they were judged on; STCFCP* authors
+        // flow-control pairs; STPX sends any message with its own header.
+        "STCSEGR", "STPTO", "STPTRQ",
         // Explicit STN protocol preset selection: "STP" followed by digits.
         "STP3", "STP4", "STP5", "STP6", "STP7", "STP8",
         // Vgate read-only version and test-state queries.
@@ -103,24 +106,57 @@ object CommandBlocklist {
     )
 
     /**
+     * Commands allowed only exactly as written, because a longer command that
+     * starts the same way does something else: STIFI sends a frame of its own,
+     * STIP and ATIIA change how a module is woken up, and STCTR and STCSWM with
+     * a value change the bit timing and the line drive on a live bus. STFA turns
+     * automatic filtering on, while STFAFC and its relatives write filters.
+     */
+    private val allowedExact = setOf("ATI", "STI", "STIX", "STCTR", "STCTRR", "STCSWM", "STFA", "ATCAF1")
+
+    /** `STPTO 0` makes the adapter wait for an answer forever. */
+    private val endlessTimeout = Regex("^STPTO0+$")
+
+    /**
      * True when a raw command line must not be sent from the terminal.
      *
      * Read-only diagnostic requests (a bare hex payload such as "0100" or
      * "22F190") are always allowed — they are the whole point of the tool.
+     *
+     * [rawFrames] says the adapter may be sending the typed bytes unframed. The
+     * first byte is then a length and not the service, so `0104` would clear
+     * the codes instead of reading the engine load.
      */
-    fun isBlocked(rawCommand: String): Boolean {
+    fun isBlocked(rawCommand: String, rawFrames: Boolean = false): Boolean {
         val cmd = rawCommand.trim().uppercase().replace(" ", "")
-        if (cmd.isEmpty()) return false
+        if (cmd.isEmpty() || cmd in allowedExact) return false
         // Explicit block wins over any read-prefix allowance.
-        if (cmd in exact) return true
+        if (cmd in exact || endlessTimeout.matches(cmd)) return true
         if (fragments.any { cmd.contains(it.replace(" ", "")) }) return true
         // Unknown AT/ST/VT commands are refused: the terminal is a diagnostic
         // tool, not a general adapter console. Bare read-only payloads pass.
         if (cmd.startsWith("AT") || cmd.startsWith("ST") || cmd.startsWith("VT")) {
             return allowedReadPrefixes.none { cmd == it || cmd.startsWith(it) }
         }
-        return !isDiagnosticPayload(cmd)
+        return !isDiagnosticPayload(cmd) || (rawFrames && !isReadOnlyRawFrame(cmd))
     }
+
+    /**
+     * True when the bytes are one complete ISO-TP single frame that reads.
+     *
+     * Longer messages are refused, since their parts cannot be judged one by
+     * one. Anything behind the declared length has to be padding, so a frame
+     * cannot carry a second meaning for a module that counts differently.
+     */
+    private fun isReadOnlyRawFrame(cmd: String): Boolean {
+        val bytes = cmd.chunked(2)
+        val length = bytes.first().toIntOrNull(16) ?: return false
+        if (length !in 1..7 || bytes.size !in length + 1..8) return false
+        return bytes[1] in READ_ONLY_SERVICES && bytes.drop(length + 1).all { it in RAW_PADDING }
+    }
+
+    /** Filler bytes car makers and adapters put behind a short frame. */
+    private val RAW_PADDING = setOf("00", "55", "AA", "CC", "FF")
 
     /**
      * True when the payload's OBD/UDS/KWP service is one the terminal may send
@@ -153,9 +189,15 @@ object CommandBlocklist {
     )
 
     /** Human-readable explanation for the terminal when a command is refused. */
-    fun reasonFor(rawCommand: String): String {
+    fun reasonFor(rawCommand: String, rawFrames: Boolean = false): String {
         val cmd = rawCommand.trim().uppercase().replace(" ", "")
         return when {
+            rawFrames && isDiagnosticPayload(cmd) ->
+                "This protocol sends raw frames: the first byte is the length and the second the service. " +
+                    "Only a single read-only frame is allowed, for example 0322F190."
+            rawFrames && cmd.startsWith("04") ->
+                "04 clears codes when the adapter adds the length itself, so a raw frame of four bytes is not sent."
+            endlessTimeout.matches(cmd) -> "A timeout of zero makes the adapter wait forever for an answer."
             cmd.startsWith("10") ->
                 "DiagnosticSessionControl changes ECU state and is not read-only. " +
                     "Use a named, safety-gated diagnostic session feature instead."

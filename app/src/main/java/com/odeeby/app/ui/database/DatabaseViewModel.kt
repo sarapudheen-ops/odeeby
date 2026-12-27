@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.odeeby.app.OdeebyApp
 import com.odeeby.core.data.vehicle.Brand
+import com.odeeby.core.data.vehicle.DtcRecord
 import com.odeeby.core.data.vehicle.PidRecord
 import com.odeeby.core.data.vehicle.ProfileSummary
 import com.odeeby.core.data.vehicle.VehicleModel
@@ -69,6 +70,14 @@ class DatabaseViewModel(application: Application) : AndroidViewModel(application
         editing.savePid(existing, form, onSuccess)
 
     fun deletePid(record: PidRecord, onSuccess: () -> Unit = {}): Job = editing.deletePid(record, onSuccess)
+
+    fun deleteBrand(brand: Brand, onSuccess: () -> Unit = {}): Job = editing.deleteBrand(brand, onSuccess)
+
+    fun deleteModel(model: VehicleModel, onSuccess: () -> Unit = {}): Job = editing.deleteModel(model, onSuccess)
+
+    fun removeProfile(profile: ProfileSummary, onSuccess: () -> Unit = {}): Job = editing.removeProfile(profile, onSuccess)
+
+    fun deleteDtc(record: DtcRecord, onSuccess: () -> Unit = {}): Job = editing.deleteDtc(record, onSuccess)
 
     fun addDtc(source: String, code: String, description: String, onSuccess: () -> Unit = {}): Job =
         editing.addDtc(source, code, description, onSuccess)

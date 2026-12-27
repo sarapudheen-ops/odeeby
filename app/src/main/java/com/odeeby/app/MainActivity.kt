@@ -1,9 +1,12 @@
 package com.odeeby.app
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -30,6 +33,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -38,8 +42,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.odeeby.app.ui.adapter.AdapterActions
@@ -116,6 +123,14 @@ private fun OdeebyAppContent(viewModel: AdapterViewModel = viewModel()) {
             ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED
         }
         if (missing.isNotEmpty()) permissionLauncher.launch(missing.toTypedArray())
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) viewModel.refresh()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
     }
 
     val connected = ui.adapter.link == LinkState.CONNECTED
@@ -219,6 +234,7 @@ private fun TabContent(
     ui: AdapterUiState,
     onNavigate: (AppTab) -> Unit,
 ) {
+    val context = LocalContext.current
     val connected = ui.adapter.link == LinkState.CONNECTED
     when (tab) {
         AppTab.Adapter -> AdapterScreen(
@@ -239,6 +255,13 @@ private fun TabContent(
                 onTerminal = { onNavigate(AppTab.Terminal) },
                 onVehicle = { onNavigate(AppTab.Vehicle) },
                 onDatabase = { onNavigate(AppTab.Database) },
+                onPermissions = {
+                    val intent = Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", context.packageName, null),
+                    )
+                    context.startActivity(intent)
+                },
             ),
         )
         AppTab.Vehicle -> {
@@ -260,7 +283,7 @@ private fun TabContent(
                     onRefresh = { viewModel.readVehicle() },
                     onBack = { onNavigate(AppTab.Adapter) },
                 ),
-                busLabel = ui.adapter.protocol?.displayName,
+                busLabel = ui.adapter.protocolLabel,
             )
         }
         AppTab.Terminal -> {
@@ -279,21 +302,25 @@ private fun TabContent(
             running = ui.selfTestRunning,
             progress = ui.selfTestProgress,
             onRun = viewModel::runSelfTest,
+            connected = connected,
+            problem = ui.problem,
         )
-        AppTab.Database -> DatabaseScreen(onBack = { onNavigate(AppTab.Adapter) })
+        AppTab.Database -> DatabaseScreen(connected = connected)
     }
 }
 
 private const val POLL_INTERVAL_MS = 2_000L
 
-private val BLUETOOTH_PERMISSIONS: List<String> = buildList {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+internal fun bluetoothPermissionsFor(sdkInt: Int): List<String> = buildList {
+    if (sdkInt >= Build.VERSION_CODES.S) {
         add(Manifest.permission.BLUETOOTH_SCAN)
         add(Manifest.permission.BLUETOOTH_CONNECT)
     } else {
         add(Manifest.permission.ACCESS_FINE_LOCATION)
+        if (sdkInt < Build.VERSION_CODES.Q) add(Manifest.permission.ACCESS_COARSE_LOCATION)
     }
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-        add(Manifest.permission.POST_NOTIFICATIONS)
-    }
+    if (sdkInt >= Build.VERSION_CODES.TIRAMISU) add(Manifest.permission.POST_NOTIFICATIONS)
 }
+
+private val BLUETOOTH_PERMISSIONS: List<String>
+    get() = bluetoothPermissionsFor(Build.VERSION.SDK_INT)

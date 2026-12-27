@@ -243,4 +243,40 @@ class SafetyGateTest {
         assertTrue(CommandBlocklist.reasonFor("VTFACT").contains("Factory"))
         assertTrue(CommandBlocklist.reasonFor("STSL").contains("Sleep"))
     }
+
+    @Test
+    fun `terminal refuses commands that only start like a read`() {
+        listOf(
+            // STIFI sends a frame, STIP and ATIIA change how a module is woken.
+            "STIFI 81", "STIP 4", "ATIIA 13",
+            // With a value these change the live bus.
+            "STCTR 031A00", "STCSWM 2", "STFAFC", "STFAP 7E8,7FF",
+            // These change what the typed bytes mean or who sends them.
+            "ATCAF0", "STCAF 1", "STCSEGT 0", "STCFCPA 7E0,7E8", "STPX H:7E0,D:04", "ATPB C001",
+            "ATWM 04", "ATRTR", "STPTO 0", "STPTO 00",
+        ).forEach { assertTrue("$it should be blocked", CommandBlocklist.isBlocked(it)) }
+        assertTrue(CommandBlocklist.reasonFor("STPTO 0").contains("forever"))
+        listOf("ATI", "STI", "STIX", "STCTR", "STCTRR", "STCSWM", "STFA", "ATCAF1", "STPTO 100").forEach {
+            assertFalse("$it should be allowed", CommandBlocklist.isBlocked(it))
+        }
+    }
+
+    @Test
+    fun `on a raw protocol the second byte is the service`() {
+        fun blocked(line: String) = CommandBlocklist.isBlocked(line, rawFrames = true)
+        // One byte of payload, service 04: this clears the codes.
+        assertFalse(CommandBlocklist.isBlocked("0104"))
+        assertTrue(blocked("0104"))
+        assertTrue(CommandBlocklist.reasonFor("0104", rawFrames = true).contains("raw frames"))
+        assertTrue("clear DTC", blocked("0414FFFFFF"))
+        assertTrue("write DID", blocked("052EF19001"))
+        assertTrue("first frame of a longer message", blocked("1014221234"))
+        assertTrue("fewer bytes than declared", blocked("0322F1"))
+        assertTrue("a second meaning behind the message", blocked("0201000414FFFFFF"))
+        assertTrue("longer than a CAN frame", blocked("0322F1900000000000"))
+        assertFalse(blocked("0322F190"))
+        assertFalse(blocked("02 01 00 55 55 55 55 55"))
+        assertFalse(blocked("0103"))
+        assertFalse("adapter commands are judged as before", blocked("ATRV"))
+    }
 }
