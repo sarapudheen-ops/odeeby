@@ -5,6 +5,21 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// Robolectric normally downloads the Android SDK jar from Maven Central during the test run,
+// which fails on flaky networks. Resolving it through Gradle instead keeps the download inside
+// the build (with retries and caching) and hands the jar to Robolectric from disk.
+val robolectricSdkJars by configurations.creating {
+    isCanBeConsumed = false
+    isCanBeResolved = true
+}
+
+val robolectricSdkDir = layout.buildDirectory.dir("robolectric-sdk")
+
+val copyRobolectricSdk = tasks.register<Copy>("copyRobolectricSdkJars") {
+    from(robolectricSdkJars)
+    into(robolectricSdkDir)
+}
+
 android {
     namespace = "com.odeeby.app"
     compileSdk = 35
@@ -90,6 +105,7 @@ dependencies {
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(project(":core:simulator"))
     testImplementation(libs.robolectric)
+    robolectricSdkJars("org.robolectric:android-all-instrumented:15-robolectric-12650502-i7")
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.androidx.test.rules)
@@ -97,4 +113,9 @@ dependencies {
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
+}
+
+tasks.withType<Test>().configureEach {
+    dependsOn(copyRobolectricSdk)
+    systemProperty("robolectric.dependency.dir", robolectricSdkDir.get().asFile.absolutePath)
 }
