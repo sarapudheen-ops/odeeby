@@ -190,3 +190,16 @@ jobs:
             **/build/reports/detekt/**
             **/build/reports/ktlint/**
           if-no-files-found: ignore
+
+  catalog:
+    name: Catalog matches the raw pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Pure stdlib Python: no SDK, no Gradle. The script is read-only and
+      # compares every bundled record with the archived Car Scanner pack.
+      - name: Compare the bundled catalog with the raw 2.2.64 pack
+        run: python3 tools/compare_catalog.py
