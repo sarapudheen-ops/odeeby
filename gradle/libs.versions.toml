@@ -15,6 +15,11 @@ androidxTestExt = "1.2.1"
 espresso = "3.6.1"
 turbine = "1.2.0"
 robolectric = "4.14.1"
+# The Android SDK jar Robolectric 4.14.1 requests for @Config(sdk = [35]) / targetSdk 35.
+# The jar and the robolectric version are coupled: bump them together. Both modules
+# prefetch this jar and point robolectric.dependency.dir at it, so a mismatch now fails
+# the build hard instead of quietly falling back to a test-time download.
+robolectricSdk = "15-robolectric-12650502-i7"
 detekt = "1.23.7"
 ktlint = "12.1.1"
 ksp = "2.0.21-1.0.28"
@@ -48,6 +53,7 @@ androidx-compose-ui-test-manifest = { module = "androidx.compose.ui:ui-test-mani
 androidx-test-espresso-core = { module = "androidx.test.espresso:espresso-core", version.ref = "espresso" }
 turbine = { module = "app.cash.turbine:turbine", version.ref = "turbine" }
 robolectric = { module = "org.robolectric:robolectric", version.ref = "robolectric" }
+robolectric-android-all-instrumented = { module = "org.robolectric:android-all-instrumented", version.ref = "robolectricSdk" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

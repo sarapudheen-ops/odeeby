@@ -56,7 +56,7 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.robolectric)
-    robolectricSdkJars("org.robolectric:android-all-instrumented:15-robolectric-12650502-i7")
+    robolectricSdkJars(libs.robolectric.android.all.instrumented)
     androidTestImplementation(libs.androidx.test.ext.junit)
     androidTestImplementation(libs.androidx.test.espresso.core)
 }
